@@ -23,13 +23,49 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+
+      # Qodana's JVM linter imports the project with IntelliJ's Maven
+      # integration and reads its local repository from the cache mount, which
+      # the container sees as /data/cache/.m2. Nothing populated it, so every
+      # import failed to resolve its roots and the scan fell back to "sanity"
+      # inspections — which report against a project with NO classpath, i.e.
+      # findings on code the PR never touched. Resolve the dependencies on the
+      # runner, straight into that directory, BEFORE the scan. See CLAUDE.md
+      # ("Qodana must import the project, or every finding is noise").
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          # Matches ci.yml / the Dockerfile. Only used to run the resolve below;
+          # the scan itself imports under qodana.yaml's projectJDK.
+          java-version: "25"
+
+      # Content-keyed on the POM alone, with no restore-keys: a partial or
+      # stale Maven repository is the failure mode this whole job is fixing, so
+      # a changed POM takes a cold, complete download rather than a near-miss.
+      - name: Cache the Maven repository Qodana imports from
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/qodana/caches/.m2
+          key: ${{ runner.os }}-qodana-m2-${{ hashFiles('pom.xml') }}
+
+      - name: Resolve dependencies into Qodana's Maven repository
+        run: |
+          ./mvnw -B -ntp \
+            -Dmaven.repo.local="${{ runner.temp }}/qodana/caches/.m2" \
+            dependency:go-offline
+
       - name: 'Qodana Scan'
         uses: JetBrains/qodana-action@3e8d76ff0e0241618abd808682f426afe84bab3f # v2026.2.2
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
         with:
           pr-mode: false
-          use-caches: true
+          # OFF deliberately. The GitHub-cached Qodana cache is one opaque blob
+          # of IDE indexes, project caches and .m2 together, restored across
+          # linter versions; a stale one is indistinguishable from a good one
+          # and reproduces the failed import. The step above caches the one
+          # thing that is worth caching, keyed on content.
+          use-caches: false
           post-pr-comment: true
           use-annotations: true
           upload-result: false

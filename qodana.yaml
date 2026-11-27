@@ -13,4 +13,11 @@ failureConditions:
     fresh: 70
     total: 50
 
-linter: jetbrains/qodana-jvm-community:2025.3
+# MUST match the Qodana CLI that JetBrains/qodana-action bundles (the pinned
+# action's common/cli.json; v2026.2.2 ships CLI 2026.2.2). A mismatch is only a
+# ##[warning] in the log — "You are using a non-compatible Qodana linter ...
+# with the current CLI" — and the scan then fails to import the project and
+# reports sanity findings instead of real ones, while the job still goes green.
+# Move this line in the SAME PR as any qodana-action bump, Dependabot's
+# included, and check the log for the warning afterwards.
+linter: jetbrains/qodana-jvm-community:2026.2

@@ -68,5 +68,5 @@ jobs:
           use-caches: false
           post-pr-comment: true
           use-annotations: true
-          upload-result: false
+          upload-result: true
           push-fixes: 'none'

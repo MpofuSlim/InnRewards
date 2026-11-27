@@ -3,11 +3,14 @@ package com.innbucks.loyaltyservice.service;
 import com.innbucks.loyaltyservice.config.LoyaltyProperties;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.FraudAttempt;
+import com.innbucks.loyaltyservice.entity.LoyaltyRule;
 import com.innbucks.loyaltyservice.entity.LoyaltyUser;
 import com.innbucks.loyaltyservice.entity.Merchant;
+import com.innbucks.loyaltyservice.entity.Tenant;
 import com.innbucks.loyaltyservice.entity.TransactionType;
 import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.entity.VoucherBatch;
+import com.innbucks.loyaltyservice.entity.VoucherRedeemScope;
 import com.innbucks.loyaltyservice.entity.VoucherRedemption;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.exception.VoucherCodeGuessException;
@@ -620,9 +623,7 @@ public class VoucherService {
         }
 
         String code = uniqueCode();
-        IssueTerms terms = new IssueTerms(resolvedCurrency,
-                fx.toBaseWithRate(tenantId, value, resolvedCurrency),
-                resolveExpiry(tenantId, merchant));
+        IssueTerms terms = termsFor(tenantId, merchant, value, resolvedCurrency);
         return buildVoucher(tenantId, merchant, batchId, assignedUserId, assigneePhone, assigneeName,
                 senderName, senderPhone, channel, campaign, value, type, usageLimit, terms, code);
     }
@@ -632,15 +633,59 @@ public class VoucherService {
      * the currency, the USD worth frozen at the in-force rate, and the expiry.
      * Bulk issue resolves it once for the whole batch.
      */
-    private record IssueTerms(String currency, ExchangeRateService.Conversion base, Instant expiresAt) {
+    private record IssueTerms(String currency, ExchangeRateService.Conversion base, Instant expiresAt,
+                              VoucherRedeemScope redeemScope, java.util.List<UUID> excludedMerchantIds) {
     }
 
     private IssueTerms resolveTerms(UUID tenantId, Merchant merchant, BigDecimal value, String currency) {
         requirePositiveValue(value);
-        String resolvedCurrency = resolveCurrency(merchant, currency);
+        return termsFor(tenantId, merchant, value, resolveCurrency(merchant, currency));
+    }
+
+    /**
+     * Builds the terms every voucher of one issue shares, from a SINGLE rules
+     * read: the expiry and the brand exclusions both resolve from it, so a bulk
+     * batch pays for it once (the quadratic-cost lesson) and the two can never
+     * disagree about which rules were in force.
+     */
+    private IssueTerms termsFor(UUID tenantId, Merchant merchant, BigDecimal value, String resolvedCurrency) {
+        java.util.List<LoyaltyRule> applicable =
+                rules.findApplicable(tenantId, merchant.getId(), TransactionType.PURCHASE);
+        Instant now = Instant.now();
         return new IssueTerms(resolvedCurrency,
                 fx.toBaseWithRate(tenantId, value, resolvedCurrency),
-                resolveExpiry(tenantId, merchant));
+                resolveExpiry(applicable, now),
+                resolveScope(tenantId, merchant),
+                EffectiveFees.resolveVoucherExclusions(applicable, now));
+    }
+
+    /**
+     * The scope a voucher issued now carries (V72), read ONCE and frozen onto
+     * the row. Two merchants never get BRAND whatever the tenant says:
+     *
+     * <ul>
+     *   <li>an ESCROW merchant's vouchers are the partner's to fund and settle,
+     *       so widening them would put value in circulation that no funding leg
+     *       paid into holding;</li>
+     *   <li>a cell with no TenantRepository wired (a VoucherService built by
+     *       hand in a unit test) issues merchant-scoped, exactly as before V72.</li>
+     * </ul>
+     */
+    private VoucherRedeemScope resolveScope(UUID tenantId, Merchant merchant) {
+        if (merchant.isEscrowMode() || tenants == null) {
+            return VoucherRedeemScope.MERCHANT;
+        }
+        return tenants.findById(tenantId)
+                .map(Tenant::getVoucherRedeemScope)
+                .orElse(VoucherRedeemScope.MERCHANT);
+    }
+
+    private com.innbucks.loyaltyservice.repository.TenantRepository tenants;
+
+    /** Setter-injected so a VoucherService built by hand in a unit test issues merchant-scoped. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTenants(com.innbucks.loyaltyservice.repository.TenantRepository tenants) {
+        this.tenants = tenants;
     }
 
     private static void requirePositiveValue(BigDecimal value) {
@@ -669,10 +714,17 @@ public class VoucherService {
      * to the NEXT voucher, never retroactively. Null means no expiry.
      */
     private Instant resolveExpiry(UUID tenantId, Merchant merchant) {
-        int validity = EffectiveFees.resolveVoucherValidityDays(
-                rules.findApplicable(tenantId, merchant.getId(), TransactionType.PURCHASE),
-                Instant.now(), defaultValidityDays);
-        return validity > 0 ? Instant.now().plus(validity, ChronoUnit.DAYS) : null;
+        return resolveExpiry(rules.findApplicable(tenantId, merchant.getId(), TransactionType.PURCHASE),
+                Instant.now());
+    }
+
+    /**
+     * The expiry from rules already read. One {@code now} for the window filter
+     * AND the deadline, where the two-argument form read the clock twice.
+     */
+    private Instant resolveExpiry(java.util.List<LoyaltyRule> applicable, Instant now) {
+        int validity = EffectiveFees.resolveVoucherValidityDays(applicable, now, defaultValidityDays);
+        return validity > 0 ? now.plus(validity, ChronoUnit.DAYS) : null;
     }
 
     private Voucher buildVoucher(UUID tenantId, Merchant merchant, UUID batchId,
@@ -702,6 +754,12 @@ public class VoucherService {
         // Stamp WHO issued it (and from which outlet) from the caller's JWT, so
         // reports carry a real issuer number alongside the receiver. All null
         // when there's no authenticated caller (internal / system issuance).
+        // Where it may be spent, frozen now (V72). The membership behind BRAND
+        // is resolved live at redeem, so a merchant onboarded later accepts
+        // this voucher without it being rewritten. Empty exclusions are stored
+        // NULL: the column means "every merchant of the brand" when absent.
+        v.setRedeemScope(terms.redeemScope());
+        v.setExcludedMerchantIds(terms.excludedMerchantIds().isEmpty() ? null : terms.excludedMerchantIds());
         v.setShopId(CallerDetails.currentShopId());
         v.setIssuerUserId(CallerDetails.currentUserId());
         v.setIssuerPhone(CallerDetails.currentPhoneNumber());
@@ -1021,14 +1079,26 @@ public class VoucherService {
      * Only partner vouchers carry such a list, and they are redeemed through
      * their partner only, so a till never meets one.
      */
-    static boolean usableAt(Voucher v, UUID tenantId, UUID merchantId) {
+    static boolean usableAt(Voucher v, UUID tenantId, UUID merchantId, boolean brandScopeAllowed) {
         if (merchantId == null) {
             return false;
         }
         if (merchantId.equals(v.getMerchantId())) {
             return v.getTenantId().equals(tenantId);
         }
-        return v.getRedeemableMerchantIds() != null && v.getRedeemableMerchantIds().contains(merchantId);
+        if (v.getRedeemableMerchantIds() != null && v.getRedeemableMerchantIds().contains(merchantId)) {
+            return true;
+        }
+        // V72: every merchant of the voucher's OWN brand, less the issuer's
+        // exclusions. The tenant equality is load-bearing — brand scope means
+        // THIS brand and never reaches another tenant, which is what V68's
+        // redeemableAt is for. `brandScopeAllowed` is the caller's: the partner
+        // surface passes false, because a partner voucher's reach is
+        // redeemableAt's alone to decide and nothing else may widen it.
+        return brandScopeAllowed
+                && v.getRedeemScope() == VoucherRedeemScope.BRAND
+                && v.getTenantId().equals(tenantId)
+                && (v.getExcludedMerchantIds() == null || !v.getExcludedMerchantIds().contains(merchantId));
     }
 
     /** Refusal code: a partner's own voucher presented at a merchant it can't be used at. */
@@ -1118,7 +1188,7 @@ public class VoucherService {
         if (v == null || !scope.partnerId().equals(v.getPartnerId())) {
             throw VoucherCodeGuessException.unknownCode();
         }
-        if (!usableAt(v, tenantId, merchantId)) {
+        if (!usableAt(v, tenantId, merchantId, false)) {
             throw notRedeemableHere();
         }
         if (scope.bindToHolderPhone() && !samePhone(scope.endUserPhone(), holderPhone(v))) {
@@ -1175,12 +1245,12 @@ public class VoucherService {
         // still counted toward the lockout like an unknown code. Anything that is
         // not the partner's own stays an unknown code.
         if (v != null && partner != null && partner.partnerId().equals(v.getPartnerId())
-                && !usableAt(v, tenantId, merchantId)) {
+                && !usableAt(v, tenantId, merchantId, false)) {
             recordAttempt(tenantId, req, merchantId, v.getCode(), FraudAttempt.Reason.WRONG_MERCHANT,
                     "partner voucher not usable at " + merchantId);
             throw notRedeemableHere();
         }
-        if (v == null || !(v.getTenantId().equals(tenantId) || (partner != null && usableAt(v, tenantId, merchantId)))) {
+        if (v == null || !(v.getTenantId().equals(tenantId) || (partner != null && usableAt(v, tenantId, merchantId, false)))) {
             // A voucher of another tenant is known here only to a partner, and
             // only where that voucher can be used (V68 redeemableAt).
             // The CANONICAL spelling, so one guessed code is one fraud_attempts
@@ -1200,7 +1270,7 @@ public class VoucherService {
         // the till, the app and the public surface learn nothing about a partner
         // voucher, and a partner learns nothing about anyone else's.
         if (partner == null ? v.getPartnerId() != null
-                : !partner.partnerId().equals(v.getPartnerId()) || !usableAt(v, tenantId, merchantId)) {
+                : !partner.partnerId().equals(v.getPartnerId()) || !usableAt(v, tenantId, merchantId, false)) {
             recordAttempt(tenantId, req, merchantId, v.getCode(),
                     FraudAttempt.Reason.INVALID_CODE, partner == null
                             ? "partner voucher presented off the partner API" : "not this partner's voucher");
@@ -1343,7 +1413,17 @@ public class VoucherService {
             throw LoyaltyException.conflict("ALREADY_REDEEMED", "This voucher has already been fully redeemed.");
         }
 
-        if (v.getMerchantId() != null && !usableAt(v, tenantId, merchantId)) {
+        // Brand scope (V72) applies to this path only. The acceptor is looked up
+        // ONLY for a BRAND voucher presented away from its own merchant — the
+        // rare case — so an ordinary redeem pays for no extra query. An ESCROW
+        // merchant is a partner's storefront, not part of the brand's voucher
+        // pool: discharging a brand voucher there would owe its value from
+        // holding with no funding leg having paid it in, which the V70
+        // reconciliation reports as LEDGER_MISMATCH and pages on.
+        boolean brandScopeAllowed = v.getRedeemScope() == VoucherRedeemScope.BRAND
+                && !merchantId.equals(v.getMerchantId())
+                && !isEscrowMerchant(tenantId, merchantId);
+        if (v.getMerchantId() != null && !usableAt(v, tenantId, merchantId, brandScopeAllowed)) {
             recordAttempt(tenantId, req, merchantId, v.getCode(),
                     FraudAttempt.Reason.WRONG_MERCHANT,
                     "expected " + v.getMerchantId() + " got " + merchantId);
@@ -1602,6 +1682,17 @@ public class VoucherService {
      * note in {@link #doRedeem} for why the two differ. One method, so the fresh
      * use and the idempotent replay cannot drift apart.
      */
+    /**
+     * Whether the merchant being redeemed AT holds its vouchers in escrow for a
+     * partner (V62). Reached only from the brand-scope branch above, after the
+     * cheap tests, so it costs a lookup only on a cross-merchant brand redeem.
+     * The merchant is already known to exist here: requireMayRedeemAt resolved
+     * it before the voucher was read.
+     */
+    private boolean isEscrowMerchant(UUID tenantId, UUID merchantId) {
+        return merchants.requireMerchant(tenantId, merchantId).isEscrowMode();
+    }
+
     private void requireMayRedeemAt(UUID tenantId, UUID merchantId, boolean staffCaller) {
         if (staffCaller) {
             merchantAuthz.requireCallerAdministersMerchant(tenantId, merchantId);

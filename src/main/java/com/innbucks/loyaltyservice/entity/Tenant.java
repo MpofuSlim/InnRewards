@@ -46,5 +46,19 @@ public class Tenant extends Auditable {
     @Column(name = "organization_id")
     private UUID organizationId;
 
+    /**
+     * Whether a voucher issued by one of this brand's merchants may be spent at
+     * the others (V72). BRAND for tenants created after V72; every tenant that
+     * existed then was set to MERCHANT by the migration, so no voucher in
+     * circulation changed reach, and a brand is switched over deliberately.
+     *
+     * <p>Read ONCE per issue and stamped onto the voucher
+     * ({@code vouchers.redeem_scope}) — never consulted at redeem, so turning
+     * this back to MERCHANT narrows new vouchers only.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "voucher_redeem_scope", nullable = false, length = 16)
+    private VoucherRedeemScope voucherRedeemScope = VoucherRedeemScope.MERCHANT;
+
     public enum Status { ACTIVE, SUSPENDED, INACTIVE }
 }

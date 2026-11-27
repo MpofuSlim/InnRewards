@@ -1472,7 +1472,8 @@ public class ReportingService {
                 redemptionCount, redemptions,
                 (purchase == null ? VoucherReportFilters.PaymentMethod.FREE : purchase.method()).name(),
                 purchase == null ? null : purchase.orderRef(),
-                v.getRemainingBalance());
+                v.getRemainingBalance(),
+                v.getRedeemScope() == null ? null : v.getRedeemScope().name());
     }
 
     /** How one voucher was paid for, read from its purchase order. */
@@ -1533,7 +1534,7 @@ public class ReportingService {
                     + "voucherType,faceValue,currency,usesRemaining,deliveryChannel,campaignSource,"
                     + "issuedAt,deliveredAt,viewedAt,redeemedAt,expiresAt,expired,redemptionCount,"
                     + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone,"
-                    + "paymentMethod,orderRef,remainingBalance\n";
+                    + "paymentMethod,orderRef,remainingBalance,redeemScope\n";
 
     /**
      * CSV export — one fully-detailed row per voucher. {@code level} selects the
@@ -1667,7 +1668,8 @@ public class ReportingService {
                         .append(csvField(d.transferredFromPhone())).append(',')
                         .append(csvField(d.paymentMethod())).append(',')
                         .append(csvField(d.orderRef())).append(',')
-                        .append(csvField(d.remainingBalance()))
+                        .append(csvField(d.remainingBalance())).append(',')
+                        .append(csvField(d.redeemScope()))
                         .append('\n');
             }
             write(out, sb);

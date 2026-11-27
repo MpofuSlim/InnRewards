@@ -180,6 +180,25 @@ public class TenantService {
         return toResponse(t);
     }
 
+    /**
+     * Whether this brand's merchants accept each other's vouchers (V72).
+     *
+     * <p>Takes effect for vouchers issued FROM NOW ON. The scope is frozen onto
+     * each voucher at issue, so switching back to MERCHANT narrows only what is
+     * issued afterwards and never a voucher a customer already holds — and the
+     * message they were sent stays true for its life.
+     *
+     * <p>Idempotent. Evicts the tenant cache, since the issue path reads the
+     * tenant to stamp the scope.
+     */
+    @CacheEvict(value = CacheConfig.CACHE_TENANTS, key = "#id")
+    public Dtos.TenantResponse setVoucherRedeemScope(UUID id,
+            com.innbucks.loyaltyservice.entity.VoucherRedeemScope scope) {
+        Tenant t = tenants.findById(id).orElseThrow(() -> LoyaltyException.notFound("tenant"));
+        t.setVoucherRedeemScope(scope);
+        return toResponse(t);
+    }
+
     @CacheEvict(value = CacheConfig.CACHE_TENANTS, key = "#id")
     public Dtos.TenantResponse activate(UUID id) {
         Tenant t = tenants.findById(id).orElseThrow(() -> LoyaltyException.notFound("tenant"));
@@ -240,7 +259,8 @@ public class TenantService {
     }
 
     public static Dtos.TenantResponse toResponse(Tenant t) {
-        return new Dtos.TenantResponse(t.getId(), t.getCode(), t.getName(), t.getStatus().name());
+        return new Dtos.TenantResponse(t.getId(), t.getCode(), t.getName(), t.getStatus().name(),
+                t.getVoucherRedeemScope() == null ? null : t.getVoucherRedeemScope().name());
     }
 
     public static Dtos.TenantMemberResponse toMemberResponse(TenantMember m) {

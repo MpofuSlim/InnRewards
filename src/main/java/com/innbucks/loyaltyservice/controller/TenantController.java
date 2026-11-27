@@ -315,6 +315,65 @@ public class TenantController {
         return ResponseEntity.ok(ApiResult.ok("Tenant suspended successfully", data));
     }
 
+    @PutMapping("/{id}/voucher-redeem-scope")
+    @Operation(summary = "Set whether this brand's merchants accept each other's vouchers (SUPER_ADMIN)",
+            description = "MERCHANT — a voucher is spent only at the merchant that issued it, which is " +
+                          "how every tenant behaved before V72. BRAND — at every merchant of this brand, " +
+                          "less the issuing merchant's own exclusions (its rule's " +
+                          "voucherExcludedMerchantIds) and never a merchant holding its vouchers in " +
+                          "escrow for a partner.\n\n" +
+                          "Applies to vouchers issued FROM NOW ON. The scope is frozen onto each voucher " +
+                          "at issue, so switching back to MERCHANT narrows only what is issued afterwards " +
+                          "— a voucher already in a customer's hands keeps working where the message they " +
+                          "were sent said it would. The membership behind BRAND is resolved live at " +
+                          "redeem, so a merchant onboarded later accepts every brand voucher already in " +
+                          "circulation. Idempotent.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200", description = "Scope set",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "Voucher redeem scope updated",
+                                      "data": {
+                                        "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                        "code": "simbisa-brands",
+                                        "name": "Simbisa Brands",
+                                        "status": "ACTIVE",
+                                        "voucherRedeemScope": "BRAND"
+                                      }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "400", description = "Missing or unknown scope",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "scope": "must not be null" }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "404", description = "No such tenant",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "code": "404 NOT_FOUND",
+                                      "message": "tenant not found",
+                                      "data": null
+                                    }
+                                    """)))
+    })
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public ResponseEntity<ApiResult<Dtos.TenantResponse>> setVoucherRedeemScope(
+            @PathVariable UUID id, @Valid @RequestBody Dtos.VoucherRedeemScopeRequest body) {
+        log.info("PUT /loyalty/tenants/{}/voucher-redeem-scope scope={}", id, body.scope());
+        Dtos.TenantResponse data = tenantService.setVoucherRedeemScope(id, body.scope());
+        return ResponseEntity.ok(ApiResult.ok("Voucher redeem scope updated", data));
+    }
+
     @PostMapping("/{id}/activate")
     @Operation(summary = "Reactivate a suspended tenant",
             description = "Reverses /suspend by setting status back to ACTIVE. Idempotent — safe to call " +

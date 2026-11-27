@@ -2167,6 +2167,7 @@ public class VoucherService {
                 v.getIssuedAt(), v.getDeliveredAt(), v.getViewedAt(),
                 v.getRedeemedAt(), v.getTransferredAt(), v.getExpiresAt(),
                 v.getTransferredFromUserId(), v.getTransferredFromPhone(),
-                v.getRemainingBalance(), v.getTenantId());
+                v.getRemainingBalance(), v.getTenantId(),
+                v.getRedeemScope() == null ? null : v.getRedeemScope().name());
     }
 }

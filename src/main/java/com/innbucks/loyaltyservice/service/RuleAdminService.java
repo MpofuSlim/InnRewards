@@ -201,6 +201,14 @@ public class RuleAdminService {
                     "voucherValidityDays must be greater than zero when set.");
         }
         r.setVoucherValidityDays(req.voucherValidityDays());
+        // Issuer-side brand exclusions (V72). Nulls and duplicates are dropped
+        // so the stored list is what EffectiveFees will compare against, and an
+        // empty list is stored as null — "not configured at this level", which
+        // inherits, exactly as a null voucherValidityDays does.
+        java.util.List<java.util.UUID> excluded = req.voucherExcludedMerchantIds() == null ? null
+                : req.voucherExcludedMerchantIds().stream()
+                        .filter(java.util.Objects::nonNull).distinct().toList();
+        r.setVoucherExcludedMerchantIds(excluded == null || excluded.isEmpty() ? null : excluded);
         return r;
     }
 

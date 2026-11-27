@@ -4019,19 +4019,78 @@ Invariants — weakening any needs a deliberate, called-out reason:
   as truthy on this private repo, so the job ran and failed), so the `if` now
   uses the canonical `repository.private` boolean AND `continue-on-error`
   guarantees the "not supported" error can never red a PR even if the metadata
-  is wrong again. **This repo is now PUBLIC** (it was private when the gate was
-  written), so the job no longer self-skips — the auto-re-enable has already
-  fired and `dependency-review` runs here normally, as it does on
-  `ticketing-system`. The gate and `continue-on-error` stay: they cost nothing
-  while public and are what stops every PR reddening if the repo is ever made
-  private again.
+  is wrong again. **This repo is PRIVATE** (confirmed 2026-11-27), so the gate
+  fires and `dependency-review` reports `skipped` on every PR — PR #257
+  included. **There is no PR-time SCA here today.** An earlier revision of this
+  section claimed the repo had been made public and that the job "runs here
+  normally, as it does on `ticketing-system`"; it did not, and a reader was
+  being told a control was live that reports `skipped` on every run. If the repo
+  is ever made public, or GitHub Advanced Security is licensed for it, the job
+  re-enables itself with no edit here — the `if` is evaluated per run. Until
+  then, a PR introducing a High/Critical dependency is caught only by Trivy on
+  Release, i.e. after merge. The gate and `continue-on-error` stay: they cost
+  nothing and are what keeps the "not supported" error off every PR.
 
-  **Being public is worth remembering when you write a test fixture or an
-  example.** Anything committed here is world-readable, and git history keeps it
-  after a later scrub. A stub transcribed verbatim from a live response once put
-  a real customer's name and bank account number in this repo on exactly that
-  basis — see `InnbucksSessionClientContractTest`, where the shape is real and
-  the values are now placeholders.
+  **Fixture hygiene does not depend on the repo being private.** Read access is
+  always wider than whoever is in the room — collaborators, future org members,
+  any CI or analysis service with a token, and anyone the repo is later opened
+  to — and git history is permanent, so a value committed once survives a later
+  scrub and travels with every clone. A stub transcribed verbatim from a live
+  response once put a real customer's name and bank account number in this repo
+  on exactly that basis — see `InnbucksSessionClientContractTest`, where the
+  shape is real and the values are now placeholders. Private is not a reason to
+  relax it; it only means a mistake is caught later rather than sooner.
+
+### Qodana must import the project, or every finding is noise
+
+`qodana_code_quality.yml` + `qodana.yaml`. **A green Qodana job proves
+nothing on its own — read the log.** Two lines mean the scan had no classpath:
+
+```
+Roots jar:///data/cache/.m2/.../<some>.jar!/ ... were not resolved
+Qodana - Sanity summary
+```
+
+`Roots ... were not resolved` is the failed Maven import; `Sanity summary` is
+the fallback that follows it. Qodana's "sanity" inspections run against a
+project with no dependencies, so what they report is invented: on PR #257 the
+job posted "8 new problems" including `Call to 'BigDecimal' method without a
+rounding mode argument` for a diff that contains no `BigDecimal`. **Do not fix
+findings from such a run** — re-read whatever the scan reports once the import
+works, and judge those on their merits.
+
+Two things keep the import working, and **the log is the only proof of
+either**:
+
+- **The linter in `qodana.yaml` must match the CLI the pinned action bundles**
+  (`common/cli.json` in `JetBrains/qodana-action`; v2026.2.2 ships CLI
+  2026.2.2, so the linter is `jetbrains/qodana-jvm-community:2026.2`). A
+  mismatch is only a `##[warning]You are using a non-compatible Qodana linter
+  ... with the current CLI`, and the job still passes. **Dependabot bumps the
+  action and never touches `qodana.yaml`**, so its PR re-breaks this unless the
+  linter moves in the same PR — the open
+  `dependabot/github_actions/JetBrains/qodana-action-2026.3.1` needs linter
+  `2026.3` merged with it, not after it.
+- **The dependencies must be on the runner before the scan**, resolved straight
+  into the directory the linter reads its local repository from: the action's
+  `cache-dir` (`${{ runner.temp }}/qodana/caches`), which the container sees as
+  `/data/cache`. Hence the `dependency:go-offline` step with
+  `-Dmaven.repo.local=${{ runner.temp }}/qodana/caches/.m2`, and a plain
+  `actions/cache` of that path keyed on `pom.xml` with **no `restore-keys`** —
+  a near-miss restore is a partial Maven repository, which is the failure
+  itself.
+
+`use-caches: false` is deliberate: the action's own GitHub cache is one opaque
+blob of IDE indexes, project caches and `.m2` restored across linter versions,
+and a stale one is indistinguishable from a good one. Both this section and the
+settings it describes landed 2026-11-27; before that the repo had no Qodana
+notes at all, which is how a 2025.3 linter sat against a 2026.2.2 CLI
+unnoticed.
+
+`pr-mode: false` keeps PR scans whole-project. Worth keeping that way: a
+changed-files scan of a broken import can stay quiet while the full scan on
+`master` reports dozens of phantom problems, which hides the breakage in
+exactly the place it would be noticed.
 
 ## Local build (no Docker in some sandboxes)
 

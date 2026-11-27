@@ -144,9 +144,26 @@ jobs:
       # the token and near-always succeeds. The RETRY step has NO
       # continue-on-error, so a genuine attestation failure still fails the job —
       # the OWASP A08 provenance guarantee is preserved, not weakened.
+      #
+      # Both steps are gated on the repo being PUBLIC. GitHub does not offer
+      # build-provenance attestations for user-owned PRIVATE repositories:
+      #   Failed to persist attestation: Feature not available for user-owned
+      #   private repositories. To enable this feature, please make this
+      #   repository public.
+      # That is a permanent capability gap, not the transient blip the retry
+      # wrapper was built for, so the retry failed on EVERY run — which reds the
+      # whole Release workflow AFTER the image has already been scanned and
+      # pushed (the #255 and #256 merges both failed exactly this way, at the
+      # last step, with the image sitting in GHCR).
+      #
+      # Called-out A08 note: this removes only the GITHUB-NATIVE attestation
+      # (`gh attestation verify oci://...`). The image is still pushed with
+      # buildx SLSA provenance (`provenance: mode=max`) and an SBOM attached in
+      # the registry, and Trivy still gates the push. Auto-re-enables if the
+      # repo goes public again or moves to an organisation.
       - name: Attest build provenance
         id: attest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event.repository.private == false
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -155,7 +172,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest build provenance (retry on transient OIDC failure)
-        if: github.event_name != 'pull_request' && steps.attest.outcome == 'failure'
+        if: github.event_name != 'pull_request' && github.event.repository.private == false && steps.attest.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/loyalty-service

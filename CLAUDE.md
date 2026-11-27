@@ -3995,6 +3995,28 @@ Invariants — weakening any needs a deliberate, called-out reason:
   push; only then is the image pushed with SLSA provenance + SBOM
   (`provenance: mode=max`, `sbom: true`) and a GitHub-native build-provenance
   attestation (with the OIDC retry step for transient token flakiness).
+
+  **Called-out exception (this repo is PRIVATE):** the two
+  `attest-build-provenance` steps are gated on
+  `github.event.repository.private == false`. GitHub does not offer
+  build-provenance attestations for **user-owned private** repos — the step
+  fails `Failed to persist attestation: Feature not available for user-owned
+  private repositories`. That is a permanent capability gap, not the transient
+  OIDC blip the retry wrapper was built for, so the retry (which deliberately
+  has no `continue-on-error`) failed on every run and **red-lined the whole
+  Release workflow after the image was already scanned and pushed** — the #255
+  and #256 merges both failed exactly that way, at the final step, with the
+  image in GHCR. Only the GitHub-native attestation is lost: images still ship
+  with buildx SLSA provenance (`provenance: mode=max`) + SBOM, and Trivy still
+  gates the push. `gh attestation verify` will not work here until the repo is
+  public or org-owned. The gate costs nothing once it is, and re-enables itself
+  with no edit — same shape as `dependency-review`'s, and the same one
+  `ticketing-system` carries.
+
+  **So a red Release run no longer implies a missing image.** Check whether the
+  `Push image + attach provenance & SBOM` step itself succeeded before
+  concluding a deploy is blocked — on both of those merges it had, and the
+  `sha-<commit>` tag was pullable the whole time the workflow showed failed.
 - **`.trivyignore` is a governed waiver list** — every entry needs an owner +
   reason + review-date comment. Prefer fixing/upgrading over waiving; POM CVE
   overrides live in `pom.xml`.

@@ -77,6 +77,9 @@ class VoucherResponseMappingTest {
         v.setTransferredFromUserId(TRANSFERRED_FROM);
         v.setTransferredFromPhone("+263771234567");
         v.setTenantId(TENANT);
+        // V72. BRAND rather than the MERCHANT default, so a mapping that
+        // dropped the component or hard-coded it would show.
+        v.setRedeemScope(com.innbucks.loyaltyservice.entity.VoucherRedeemScope.BRAND);
         return v;
     }
 
@@ -122,6 +125,10 @@ class VoucherResponseMappingTest {
 
         assertThat(r.remainingBalance()).isEqualByComparingTo("2.2500");
         assertThat(r.tenantId()).isEqualTo(TENANT);
+        // V72: where it may be spent, so a till reading a customer's voucher
+        // list can tell which of them it may accept. Appended last, like
+        // tenantId and remainingBalance before it.
+        assertThat(r.redeemScope()).isEqualTo("BRAND");
     }
 
     @Test
@@ -197,7 +204,7 @@ class VoucherResponseMappingTest {
                 full.issuedAt(), full.deliveredAt(), full.viewedAt(),
                 full.redeemedAt(), full.transferredAt(), full.expiresAt(),
                 full.transferredFromUserId(), full.transferredFromPhone(), full.remainingBalance(),
-                full.tenantId()));
+                full.tenantId(), full.redeemScope()));
         assertThat(redacted.remainingBalance()).isEqualByComparingTo("2.2500");
         assertThat(redacted.tenantId()).isEqualTo(TENANT);
     }

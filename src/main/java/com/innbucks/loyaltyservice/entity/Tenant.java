@@ -52,13 +52,20 @@ public class Tenant extends Auditable {
      * existed then was set to MERCHANT by the migration, so no voucher in
      * circulation changed reach, and a brand is switched over deliberately.
      *
+     * <p>The FIELD default has to match the column default, and it is the one
+     * that actually decides. JPA names every column in its INSERT, so a tenant
+     * created through the API never takes the database default at all — it
+     * takes this. With the two out of step, V72's "new tenants are BRAND" held
+     * only for a row inserted by hand in SQL, which is nothing the application
+     * ever does.
+     *
      * <p>Read ONCE per issue and stamped onto the voucher
      * ({@code vouchers.redeem_scope}) — never consulted at redeem, so turning
      * this back to MERCHANT narrows new vouchers only.
      */
     @Enumerated(EnumType.STRING)
     @Column(name = "voucher_redeem_scope", nullable = false, length = 16)
-    private VoucherRedeemScope voucherRedeemScope = VoucherRedeemScope.MERCHANT;
+    private VoucherRedeemScope voucherRedeemScope = VoucherRedeemScope.BRAND;
 
     public enum Status { ACTIVE, SUSPENDED, INACTIVE }
 }

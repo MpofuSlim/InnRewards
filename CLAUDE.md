@@ -3203,6 +3203,27 @@ that, so each refuses:
 Never add a path that issues, moves or spends an escrow merchant's voucher
 without going through the partner flow.
 
+**The till surface and the partner surface share three things, so a change to
+one is a change to both.** `VoucherService.usableAt`, `requireMayRedeemAt` and
+the `voucher_redemptions` row are common to an ordinary till redeem and a
+partner redeem, so anything touching them needs a deliberate "what does this do
+to the partner surface" pass BEFORE it ships — and the answer usually has to be
+"nothing", because a partner's integration guide is signed off and its money is
+held in escrow per voucher. Two directions to check every time, because they
+fail differently:
+- **a partner's voucher widening**: anything that grants reach other than
+  `redeemableAt` contradicts what the partner was told its vouchers can do;
+- **a partner's merchant accepting more**: a voucher with no funding leg behind
+  it, discharged at an escrow merchant, leaves a use owed from holding that
+  nothing paid in — which the V70 reconciliation reports as `LEDGER_MISMATCH`
+  and pages on.
+
+Twice now a change aimed only at the till has come close: the escrow refusals
+above, and the brand-wide redemption design (every merchant of a tenant
+accepting each other's vouchers), where partner vouchers must be stamped
+merchant-locked AND escrow merchants must be excluded as acceptors. Neither was
+obvious from the till side alone.
+
 ### Authentication (`VoucherPartnerAuthFilter` + `PartnerRequestVerifier`)
 
 - **The body is one compact JWS** (`Content-Type: application/jose`, ≤ 16 KB),

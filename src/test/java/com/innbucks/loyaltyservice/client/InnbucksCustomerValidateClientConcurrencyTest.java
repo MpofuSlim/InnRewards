@@ -61,7 +61,7 @@ class InnbucksCustomerValidateClientConcurrencyTest {
         return new InnbucksCustomerValidateClient(TestOutboundHttp.POOL,
                 "http://localhost:" + wireMock.port(), "key", "svc-user", "svc-pass",
                 LOGIN, "/auth/client-service/msisdn/{msisdn}/validate",
-                "00,000,0", 480, 500, readTimeoutMs, new ObjectMapper());
+                "00,000,0", "", 480, 500, readTimeoutMs, new ObjectMapper());
     }
 
     private List<InnbucksCustomerValidateClient.CustomerCheckOutcome> runConcurrently(

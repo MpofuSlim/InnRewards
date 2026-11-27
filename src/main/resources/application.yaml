@@ -296,6 +296,20 @@ loyalty:
       # Platform success codes: business failures ride HTTP 200 with a
       # non-success responseCode, so the code is checked as well as the status.
       success-codes: ${LOYALTY_INNBUCKS_VALIDATE_SUCCESS_CODES:00,000,0}
+      # Platform codes on a NON-2xx that mean "this msisdn is not a customer"
+      # rather than "we could not answer". EMPTY by default, deliberately: the
+      # meaning of a code belongs to the ENDPOINT, and validate-path above is
+      # per-cell config, so a status mapping baked in here would assert
+      # something about an endpoint nobody has measured. Measured on the ZW
+      # staging cell (2026-11-27) against the account-details endpoint that
+      # host is pointed at, an unknown msisdn is HTTP 400 with
+      # {"code":"10","msg":"Invalid Mobile"} — hence
+      # LOYALTY_INNBUCKS_VALIDATE_NOT_CUSTOMER_CODES=10 in that host's
+      # gitignored cell.<iso>.local.env. A code that is NOT listed stays
+      # Unavailable and is logged with its value, so a new refusal reason (a
+      # rejected query parameter, a withdrawn permission) surfaces as an outage
+      # to investigate instead of silently reading as "nobody is a customer".
+      not-customer-codes: ${LOYALTY_INNBUCKS_VALIDATE_NOT_CUSTOMER_CODES:}
       # Fallback bearer lifetime when the login JWT carries no parseable exp.
       token-ttl-seconds: ${LOYALTY_INNBUCKS_VALIDATE_TOKEN_TTL_SECONDS:480}
       connect-timeout-ms: ${LOYALTY_INNBUCKS_VALIDATE_CONNECT_TIMEOUT_MS:3000}

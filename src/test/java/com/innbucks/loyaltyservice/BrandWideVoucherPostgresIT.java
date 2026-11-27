@@ -104,6 +104,15 @@ class BrandWideVoucherPostgresIT extends PostgresIntegrationTestBase {
         tenantService.setVoucherRedeemScope(tenantId, VoucherRedeemScope.BRAND);
     }
 
+    /**
+     * A test that needs the pre-V72 behaviour says so, rather than leaning on
+     * the starting value: a tenant created through the API now defaults to
+     * BRAND, which is the whole point of the setting.
+     */
+    private void merchantScoped() {
+        tenantService.setVoucherRedeemScope(tenantId, VoucherRedeemScope.MERCHANT);
+    }
+
     private Dtos.VoucherResponse issueAt(UUID merchant) {
         return voucherService.issue(tenantId, new Dtos.IssueVoucherRequest(merchant, null,
                 new BigDecimal("50.00"), "USD", null, null, null, userId,
@@ -131,7 +140,10 @@ class BrandWideVoucherPostgresIT extends PostgresIntegrationTestBase {
 
     @Test
     void aVoucherIssuedBeforeTheSwitchStaysMerchantLocked() {
-        // Issued while the brand was still MERCHANT-scoped...
+        // Issued while the brand was still MERCHANT-scoped. Set explicitly: a
+        // new tenant is BRAND-scoped by default, so this case has to put the
+        // brand back to where it would have been before the switch.
+        merchantScoped();
         Dtos.VoucherResponse v = issueAt(chickenInn);
         assertThat(v.redeemScope()).isEqualTo("MERCHANT");
 
@@ -248,7 +260,7 @@ class BrandWideVoucherPostgresIT extends PostgresIntegrationTestBase {
         // is NOT NULL; this inserts the legacy shape and reads the default back.
         UUID legacyVoucher = UUID.randomUUID();
         jdbc.update("INSERT INTO vouchers (id, tenant_id, merchant_id, code, signature, status, "
-                        + "uses_remaining, value, currency, issued_at) "
+                        + "uses_remaining, face_value, currency, issued_at) "
                         + "VALUES (?, ?, ?, ?, 'sig', 'ISSUED', 1, 10.0000, 'USD', now())",
                 legacyVoucher, tenantId, chickenInn, "LEGACY" + System.nanoTime());
         assertThat(jdbc.queryForObject(

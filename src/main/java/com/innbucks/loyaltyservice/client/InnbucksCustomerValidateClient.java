@@ -60,9 +60,13 @@ import java.util.Set;
  *       this endpoint): a path misconfiguration would surface as every check
  *       failing {@code http_404}, which is why the reason string is distinct —
  *       watch {@code loyalty.registration.backlog.checked{outcome="not_customer"}}
- *       and the logs after any config change.</li>
+ *       and the logs after any config change. A 4xx carrying a platform code
+ *       listed in {@code not-customer-codes} is also a verdict — see
+ *       {@link #classifyRefusal}, which explains why that list is
+ *       configuration rather than a hard-coded status.</li>
  *   <li>{@link Unavailable} — no usable answer: connect/read failure, 5xx, an
- *       unexpected 4xx, a login failure, our own credentials refused, or a 2xx
+ *       unexpected 4xx (one whose platform code is NOT configured as a
+ *       not-customer code), a login failure, our own credentials refused, or a 2xx
  *       whose body is not a JSON object (the WAF-block-page lesson: bot
  *       mitigation serves text/html with HTTP 200). Never a verdict; callers
  *       retry later and register nothing.</li>
@@ -99,6 +103,7 @@ public class InnbucksCustomerValidateClient {
     private final String loginPath;
     private final String validatePath;
     private final Set<String> successCodes;
+    private final Set<String> notCustomerCodes;
     private final Duration tokenTtl;
 
     /**
@@ -118,6 +123,7 @@ public class InnbucksCustomerValidateClient {
             @Value("${loyalty.registration.innbucks-validate.login-path:/auth/third-party}") String loginPath,
             @Value("${loyalty.registration.innbucks-validate.validate-path:/auth/client-service/msisdn/{msisdn}/validate}") String validatePath,
             @Value("${loyalty.registration.innbucks-validate.success-codes:00,000,0}") String successCodes,
+            @Value("${loyalty.registration.innbucks-validate.not-customer-codes:}") String notCustomerCodes,
             @Value("${loyalty.registration.innbucks-validate.token-ttl-seconds:480}") long tokenTtlSeconds,
             @Value("${loyalty.registration.innbucks-validate.connect-timeout-ms:3000}") int connectTimeoutMs,
             @Value("${loyalty.registration.innbucks-validate.read-timeout-ms:6000}") int readTimeoutMs,
@@ -128,9 +134,8 @@ public class InnbucksCustomerValidateClient {
         this.password = password == null ? "" : password.trim();
         this.loginPath = loginPath == null ? "" : loginPath.trim();
         this.validatePath = validatePath == null ? "" : validatePath.trim();
-        this.successCodes = new LinkedHashSet<>(Arrays.stream(
-                        (successCodes == null ? "" : successCodes).split(","))
-                .map(String::trim).filter(s -> !s.isEmpty()).toList());
+        this.successCodes = codeSet(successCodes);
+        this.notCustomerCodes = codeSet(notCustomerCodes);
         this.tokenTtl = Duration.ofSeconds(Math.max(30, tokenTtlSeconds));
         this.objectMapper = objectMapper;
         // Built unconditionally so a blank config can never fail a boot; a blank
@@ -143,6 +148,12 @@ public class InnbucksCustomerValidateClient {
                 Duration.ofMillis((long) Math.max(0, connectTimeoutMs) + Math.max(0, readTimeoutMs))
                         .plus(LOGIN_WAIT_MARGIN),
                 () -> new LoginFailedException("login_timeout"));
+    }
+
+    /** A comma-separated platform code list, trimmed, blanks dropped, order kept. */
+    private static Set<String> codeSet(String csv) {
+        return new LinkedHashSet<>(Arrays.stream((csv == null ? "" : csv).split(","))
+                .map(String::trim).filter(c -> !c.isEmpty()).toList());
     }
 
     /**
@@ -229,10 +240,7 @@ public class InnbucksCustomerValidateClient {
             return new NotACustomer("http_404");
         }
         if (!response.getStatusCode().is2xxSuccessful()) {
-            // 5xx, or a 4xx we did not expect (a malformed request is OUR bug).
-            // Neither says anything about the msisdn.
-            log.warn("InnBucks validate: unexpected status={}", status);
-            return new Unavailable("http_" + status);
+            return classifyRefusal(status, response.getBody());
         }
 
         JsonNode node;
@@ -264,6 +272,76 @@ public class InnbucksCustomerValidateClient {
             return new NotACustomer("code_" + code.trim());
         }
         return new Customer(code.trim());
+    }
+
+    /**
+     * A non-2xx that is not 401/403/404 — a 4xx, or a 5xx. Measured on the ZW
+     * staging cell (2026-11-27) against the account-details endpoint this cell
+     * is configured with, the platform answers a business refusal in its own
+     * envelope, and <b>the field name differs from the success envelope's</b>:
+     *
+     * <pre>
+     * 200 -&gt; {"responseCode":"000","responseMessage":null}
+     * 400 -&gt; {"code":"10","msg":"Invalid Mobile"}
+     * </pre>
+     *
+     * So a refusal is read for {@code code} first and {@code responseCode}
+     * second.
+     *
+     * <p><b>Whether a code means "not a customer" is a property of the
+     * ENDPOINT, and the endpoint is per-cell configuration</b>
+     * ({@code validate-path}). The committed default still points at
+     * {@code /validate}, whose codes nobody has measured, so the mapping is
+     * configured beside the path ({@code not-customer-codes}, EMPTY by
+     * default) instead of being inferred from the status. Reading
+     * {@code 400 = not a customer} into every endpoint would repeat exactly
+     * the mistake the {@code 404} branch above already records as an
+     * assumption.
+     *
+     * <p><b>Anything else stays {@link Unavailable}, and the code is logged.</b>
+     * If the platform starts refusing for a NEW reason — a rejected query
+     * parameter, a withdrawn permission — that has to surface as an outage
+     * somebody investigates, not be read as "none of your customers exist",
+     * which would stop the whole eligibility mechanism while every counter
+     * looked healthy. The accompanying {@code msg} is deliberately NOT logged:
+     * it is upstream free text and may quote the msisdn.
+     */
+    private CustomerCheckOutcome classifyRefusal(int status, String body) {
+        // A 5xx is the platform failing, not answering — so it is never a
+        // verdict even if some error page happens to carry a code field.
+        boolean clientError = status >= 400 && status < 500;
+        String code = refusalCode(body);
+        if (clientError && code != null && notCustomerCodes.contains(code)) {
+            return new NotACustomer("code_" + code);
+        }
+        if (code == null) {
+            log.warn("InnBucks validate: unexpected status={}", status);
+        } else {
+            log.warn("InnBucks validate: unexpected status={} code={} — not a verdict "
+                    + "(not-customer-codes={})", status, code, notCustomerCodes);
+        }
+        return new Unavailable("http_" + status);
+    }
+
+    /**
+     * {@code code}, else {@code responseCode}, from a JSON-object body — null
+     * when the body is absent, unparseable, not an object, or carries neither.
+     */
+    private String refusalCode(String body) {
+        JsonNode node;
+        try {
+            node = body == null ? null : objectMapper.readTree(body);
+        } catch (Exception e) {
+            return null;
+        }
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        String code = node.path("code").asText(null);
+        if (code == null || code.isBlank()) {
+            code = node.path("responseCode").asText(null);
+        }
+        return code == null || code.isBlank() ? null : code.trim();
     }
 
     /** One GET to the validate path; null means an I/O-level failure. */

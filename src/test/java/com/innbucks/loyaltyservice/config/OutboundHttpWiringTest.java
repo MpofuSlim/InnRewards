@@ -32,7 +32,7 @@ class OutboundHttpWiringTest {
     @DisplayName("InnbucksCustomerValidateClient: pooled, with its configured connect/read timeouts")
     void validateClient() {
         var c = new InnbucksCustomerValidateClient(POOL, "http://x", "k", "u", "p", "/login",
-                "/v/{msisdn}", "00", 480, 3100, 6100, JSON);
+                "/v/{msisdn}", "00", "", 480, 3100, 6100, JSON);
         assertPooled(field(c), 3100, 6100);
     }
 

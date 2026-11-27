@@ -81,11 +81,19 @@ class InnbucksCustomerValidateClientContractTest {
         return new InnbucksCustomerValidateClient(TestOutboundHttp.POOL,
                 baseUrl, API_KEY, "svc-user", "svc-pass",
                 LOGIN, "/auth/client-service/msisdn/{msisdn}/validate",
-                "00,000,0", 480, 500, 2000, new ObjectMapper());
+                "00,000,0", "", 480, 500, 2000, new ObjectMapper());
     }
 
     private InnbucksCustomerValidateClient client() {
         return newClient("http://localhost:" + wireMock.port());
+    }
+
+    /** The same client as {@link #client()}, plus a cell's configured not-customer codes. */
+    private InnbucksCustomerValidateClient clientWithNotCustomerCodes(String codes) {
+        return new InnbucksCustomerValidateClient(TestOutboundHttp.POOL,
+                "http://localhost:" + wireMock.port(), API_KEY, "svc-user", "svc-pass",
+                LOGIN, "/auth/client-service/msisdn/{msisdn}/validate",
+                "00,000,0", codes, 480, 500, 2000, new ObjectMapper());
     }
 
     private void stubLogin(String token) {
@@ -315,6 +323,122 @@ class InnbucksCustomerValidateClientContractTest {
     }
 
     @Test
+    @DisplayName("400 + a CONFIGURED platform code is NotACustomer — the measured 'Invalid Mobile' shape")
+    void check_400WithConfiguredCode_isNotACustomer() {
+        // Transcribed verbatim from the ZW staging cell (2026-11-27), asking the
+        // account-details endpoint that cell is configured with about a number
+        // that is not a customer. The field is "code" — NOT the success
+        // envelope's "responseCode" — and reading only the latter is exactly
+        // what made every non-customer look like an outage.
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "msg" : "Invalid Mobile",
+                                  "code" : "10"
+                                }""")));
+
+        assertThat(clientWithNotCustomerCodes("10").checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.NotACustomer("code_10"));
+    }
+
+    @Test
+    @DisplayName("the SAME 400 stays Unavailable when no not-customer codes are configured (the default)")
+    void check_400WithNoCodesConfigured_staysUnavailable() {
+        // The committed default is an empty list on purpose: what a code MEANS
+        // belongs to the endpoint, and validate-path is per-cell config. A cell
+        // whose endpoint nobody has measured keeps the old cautious behaviour.
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"msg\":\"Invalid Mobile\",\"code\":\"10\"}")));
+
+        assertThat(client().checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.Unavailable("http_400"));
+    }
+
+    @Test
+    @DisplayName("a 4xx carrying an UNLISTED code is Unavailable — a new refusal reason is an outage, not a verdict")
+    void check_400WithUnlistedCode_isUnavailable() {
+        // The failure mode this guards: the platform starts rejecting something
+        // else (a query parameter, a withdrawn permission). Reading that as "not
+        // a customer" would mark every phone a non-customer and quietly stop the
+        // whole eligibility mechanism while every counter still looked healthy.
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"msg\":\"Invalid Currency\",\"code\":\"23\"}")));
+
+        assertThat(clientWithNotCustomerCodes("10").checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.Unavailable("http_400"));
+    }
+
+    @Test
+    @DisplayName("a 4xx with no readable code is Unavailable, whatever is configured")
+    void check_400WithoutACode_isUnavailable() {
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "text/html")
+                        .withBody("<html><body>Bad Request</body></html>")));
+
+        assertThat(clientWithNotCustomerCodes("10").checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.Unavailable("http_400"));
+    }
+
+    @Test
+    @DisplayName("a 5xx is never a verdict, even carrying a configured code")
+    void check_5xxWithConfiguredCode_staysUnavailable() {
+        // The platform FAILING is not the platform ANSWERING.
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(503)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"msg\":\"upstream unavailable\",\"code\":\"10\"}")));
+
+        assertThat(clientWithNotCustomerCodes("10").checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.Unavailable("http_503"));
+    }
+
+    @Test
+    @DisplayName("a 4xx carrying responseCode instead of code is read too (documented fallback, not a measured shape)")
+    void check_400WithResponseCodeField_isRead() {
+        // NOT transcribed from anything: the /validate endpoint's refusal shape
+        // has never been measured. This pins the documented fallback so the
+        // mapping keeps working if a cell is pointed back at it and that
+        // endpoint turns out to use the success envelope's field name.
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"responseCode\":\"07\",\"responseMessage\":\"unknown msisdn\"}")));
+
+        assertThat(clientWithNotCustomerCodes("07").checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.NotACustomer("code_07"));
+    }
+
+    @Test
+    @DisplayName("the account-details endpoint's measured 200 envelope is a Customer")
+    void check_accountDetailsSuccessEnvelope_isCustomer() {
+        // Measured on the ZW staging cell (2026-11-27) for a real customer. The
+        // success envelope keeps "responseCode" (000) while the refusal envelope
+        // above says "code" — the two are not interchangeable, which is the
+        // whole reason this class reads both.
+        stubLogin("tok-1");
+        wireMock.stubFor(get(urlEqualTo(VALIDATE))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"responseCode\":\"000\",\"responseMessage\":null}")));
+
+        assertThat(client().checkCustomer(E164))
+                .isEqualTo(new InnbucksCustomerValidateClient.Customer("000"));
+    }
+
+    @Test
     @DisplayName("a 2xx WAF block page (200 + text/html) is Unavailable, never NotACustomer")
     void check_htmlBlockPage_isUnavailable() {
         // The EcoCash edge lesson: bot mitigation serves its block page with
@@ -392,7 +516,7 @@ class InnbucksCustomerValidateClientContractTest {
     void check_unconfigured_isUnavailable() {
         InnbucksCustomerValidateClient unconfigured = new InnbucksCustomerValidateClient(TestOutboundHttp.POOL,
                 "", "", "", "", LOGIN, "/auth/client-service/msisdn/{msisdn}/validate",
-                "00", 480, 300, 300, new ObjectMapper());
+                "00", "", 480, 300, 300, new ObjectMapper());
 
         assertThat(unconfigured.checkCustomer(E164))
                 .isEqualTo(new InnbucksCustomerValidateClient.Unavailable("unconfigured"));
@@ -405,17 +529,17 @@ class InnbucksCustomerValidateClientContractTest {
     void isConfigured_needsEverything() {
         ObjectMapper m = new ObjectMapper();
         String vp = "/auth/client-service/msisdn/{msisdn}/validate";
-        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "", API_KEY, "u", "p", LOGIN, vp, "00", 480, 300, 300, m)
+        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "", API_KEY, "u", "p", LOGIN, vp, "00", "", 480, 300, 300, m)
                 .isConfigured()).isFalse();
-        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", "", "u", "p", LOGIN, vp, "00", 480, 300, 300, m)
+        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", "", "u", "p", LOGIN, vp, "00", "", 480, 300, 300, m)
                 .isConfigured()).isFalse();
-        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "", "p", LOGIN, vp, "00", 480, 300, 300, m)
+        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "", "p", LOGIN, vp, "00", "", 480, 300, 300, m)
                 .isConfigured()).isFalse();
-        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "u", "", LOGIN, vp, "00", 480, 300, 300, m)
+        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "u", "", LOGIN, vp, "00", "", 480, 300, 300, m)
                 .isConfigured()).isFalse();
-        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "u", "p", "", vp, "00", 480, 300, 300, m)
+        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "u", "p", "", vp, "00", "", 480, 300, 300, m)
                 .isConfigured()).isFalse();
-        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "u", "p", LOGIN, "", "00", 480, 300, 300, m)
+        assertThat(new InnbucksCustomerValidateClient(TestOutboundHttp.POOL, "http://x", API_KEY, "u", "p", LOGIN, "", "00", "", 480, 300, 300, m)
                 .isConfigured()).isFalse();
         assertThat(client().isConfigured()).isTrue();
     }
@@ -430,7 +554,7 @@ class InnbucksCustomerValidateClientContractTest {
         ObjectMapper m = new ObjectMapper();
         InnbucksCustomerValidateClient noPlaceholder = new InnbucksCustomerValidateClient(TestOutboundHttp.POOL,
                 "http://localhost:" + wireMock.port(), API_KEY, "u", "p", LOGIN,
-                "/auth/client-service/validate", "00", 480, 300, 300, m);
+                "/auth/client-service/validate", "00", "", 480, 300, 300, m);
 
         assertThat(noPlaceholder.isConfigured()).isFalse();
         assertThat(noPlaceholder.checkCustomer(E164))

@@ -84,10 +84,52 @@ public class NotificationGateway {
 
     /** The issuer's name, then any partner merchant's (V68): "Pizza Inn", or "MWOS or Bola Bet". */
     private String everyMerchant(Voucher voucher, String issuerName) {
+        // BRAND-scoped (V72): the voucher spends at every merchant of its brand,
+        // and the brand's membership is resolved at redeem — so there is no list
+        // to enumerate here, and naming today's merchants would go stale the
+        // moment one is onboarded. Name the BRAND instead, which stays true for
+        // the voucher's life. Falls back to the issuing merchant when the brand
+        // has no usable name, so the message never loses its "where" entirely.
+        if (voucher.getRedeemScope() == com.innbucks.loyaltyservice.entity.VoucherRedeemScope.BRAND) {
+            String brand = brandName(voucher);
+            if (brand != null) {
+                return brand;
+            }
+        }
         java.util.List<String> all = new java.util.ArrayList<>();
         all.add(issuerName);
         otherMerchantNames(voucher).stream().filter(n -> !n.equals(issuerName)).forEach(all::add);
         return joinOr(all);
+    }
+
+    /**
+     * The brand (tenant) a voucher belongs to, by name. Best-effort exactly like
+     * {@link #merchantName}: a failed lookup costs the name, never the message.
+     */
+    private String brandName(Voucher voucher) {
+        if (voucher.getTenantId() == null || tenants == null) {
+            return null;
+        }
+        try {
+            return tenants.findById(voucher.getTenantId())
+                    .map(com.innbucks.loyaltyservice.entity.Tenant::getName)
+                    .map(String::trim)
+                    .filter(n -> !n.isEmpty())
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Voucher id={} brand name lookup failed; message sent without it: {}",
+                    voucher.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private com.innbucks.loyaltyservice.repository.TenantRepository tenants;
+
+    /** Setter-injected, like every other best-effort lookup here: a gateway built
+     *  by hand in a unit test names the merchant, as before V72. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTenants(com.innbucks.loyaltyservice.repository.TenantRepository tenants) {
+        this.tenants = tenants;
     }
 
     /** "A", "A or B", "A, B or C": read out the way a person lists places. */

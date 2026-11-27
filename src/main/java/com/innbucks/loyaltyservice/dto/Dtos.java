@@ -39,7 +39,22 @@ public class Dtos {
             @NotBlank @Size(max = 200) String name
     ) {}
 
-    public record TenantResponse(UUID id, String code, String name, String status) {}
+    public record TenantResponse(UUID id, String code, String name, String status,
+                                 String voucherRedeemScope) {
+        /** Back-compat constructor for the pre-V72 shape. */
+        public TenantResponse(UUID id, String code, String name, String status) {
+            this(id, code, name, status, null);
+        }
+    }
+
+    /** Body of PUT /loyalty/tenants/{id}/voucher-redeem-scope (V72). */
+    public record VoucherRedeemScopeRequest(
+            @Schema(example = "BRAND", description = "MERCHANT — a voucher is spent only at the merchant "
+                    + "that issued it. BRAND — at every merchant of this brand, less the issuing merchant's "
+                    + "own exclusions. Applies to vouchers issued FROM NOW ON: the scope is frozen on each "
+                    + "voucher at issue, so switching back to MERCHANT never narrows one already in a "
+                    + "customer's hands.")
+            @NotNull com.innbucks.loyaltyservice.entity.VoucherRedeemScope scope) {}
 
     public record TenantMemberResponse(UUID id, UUID tenantId, UUID userId, String email, Instant joinedAt) {}
 
@@ -520,14 +535,31 @@ public class Dtos {
                             + "template's validityDays). On a GLOBAL rule this is the tenant STANDARD; on a "
                             + "merchant rule it overrides the standard for that merchant. Null = inherit; "
                             + "null everywhere = the platform default (365).")
-            @Positive Integer voucherValidityDays
+            @Positive Integer voucherValidityDays,
+            @Schema(nullable = true,
+                    description = "Merchants of this brand where vouchers issued by THIS merchant must NOT be "
+                            + "spent, despite the brand being BRAND-scoped (V72). Null or empty — the usual "
+                            + "case — means every merchant of the brand. On a GLOBAL rule this is the tenant "
+                            + "standard; on a merchant rule it overrides it. Ignored while the tenant is "
+                            + "MERCHANT-scoped, since nothing is shared to exclude from.")
+            java.util.List<UUID> voucherExcludedMerchantIds
     ) {
+        /** Back-compat constructor for the pre-V72 shape (no brand exclusions). */
+        public RuleRequest(UUID merchantId, TransactionType transactionType, BigDecimal pointsPerUnit,
+                           BigDecimal multiplier, BigDecimal maxPointsPerTxn, String pocket,
+                           Instant startsAt, Instant endsAt, BigDecimal minTransactionAmount,
+                           FeeModel feeIssued, FeeModel feeRedeemed, Integer voucherValidityDays) {
+            this(merchantId, transactionType, pointsPerUnit, multiplier, maxPointsPerTxn,
+                    pocket, startsAt, endsAt, minTransactionAmount, feeIssued, feeRedeemed,
+                    voucherValidityDays, null);
+        }
+
         /** Back-compat constructor for the pre-V29 shape (no floor, no rule-level fees). */
         public RuleRequest(UUID merchantId, TransactionType transactionType, BigDecimal pointsPerUnit,
                            BigDecimal multiplier, BigDecimal maxPointsPerTxn, String pocket,
                            Instant startsAt, Instant endsAt) {
             this(merchantId, transactionType, pointsPerUnit, multiplier, maxPointsPerTxn,
-                    pocket, startsAt, endsAt, null, null, null, null);
+                    pocket, startsAt, endsAt, null, null, null, (Integer) null);
         }
 
         /** Back-compat constructor for the pre-V45 shape (no voucher validity). */
@@ -1071,7 +1103,17 @@ public class Dtos {
                                   @Schema(example = "0a571c1c-7c75-4000-a000-000000000001",
                                           description = "The loyalty program the voucher belongs to. Send it "
                                                   + "as `X-Tenant-Id` to redeem or transfer this voucher.")
-                                  UUID tenantId) {
+                                  UUID tenantId,
+                                  // Where it may be spent (V72). Appended last, like tenantId.
+                                  @Schema(example = "BRAND", nullable = true,
+                                          description = "MERCHANT — this voucher is spent only at the "
+                                                  + "merchant that issued it. BRAND — at every merchant of "
+                                                  + "its brand, less that merchant's own exclusions. Frozen "
+                                                  + "when the voucher was issued, so it never changes under "
+                                                  + "the holder. Show it beside the merchant name: a till "
+                                                  + "listing a customer's vouchers cannot otherwise tell "
+                                                  + "which of them it may accept.")
+                                  String redeemScope) {
 
         /** The component list before {@code tenantId} — kept so callers built
          *  against it compile; the tenant reads as unknown (null). */
@@ -1089,7 +1131,7 @@ public class Dtos {
                     assignedUserId, assigneePhone, assigneeName, senderName, senderPhone,
                     issuerUserId, issuerPhone, issuerEmail, usesRemaining, value, currency, baseValue,
                     issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
-                    transferredFromUserId, transferredFromPhone, remainingBalance, null);
+                    transferredFromUserId, transferredFromPhone, remainingBalance, null, null);
         }
 
         /** The pre-V61 component list (no {@code remainingBalance}) — kept so callers
@@ -1107,7 +1149,7 @@ public class Dtos {
                     assignedUserId, assigneePhone, assigneeName, senderName, senderPhone,
                     issuerUserId, issuerPhone, issuerEmail, usesRemaining, value, currency, baseValue,
                     issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
-                    transferredFromUserId, transferredFromPhone, null, null);
+                    transferredFromUserId, transferredFromPhone, null, null, null);
         }
 
         /** Copy with the {@code code} nulled out — for views where the caller must
@@ -1122,7 +1164,8 @@ public class Dtos {
                     issuerUserId, issuerPhone, issuerEmail,
                     usesRemaining, value, currency, baseValue,
                     issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
-                    transferredFromUserId, transferredFromPhone, remainingBalance, tenantId);
+                    transferredFromUserId, transferredFromPhone, remainingBalance, tenantId,
+                    redeemScope);
         }
     }
 

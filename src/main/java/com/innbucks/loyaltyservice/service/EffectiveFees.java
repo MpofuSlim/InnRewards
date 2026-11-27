@@ -128,11 +128,7 @@ public final class EffectiveFees {
      * their {@code startsAt}/{@code endsAt} window or inactive are ignored.
      */
     public static EffectiveFees resolve(Merchant merchant, List<LoyaltyRule> applicableRules, Instant now) {
-        List<LoyaltyRule> timeValid = applicableRules == null ? List.of() : applicableRules.stream()
-                .filter(LoyaltyRule::isActive)
-                .filter(r -> r.getStartsAt() == null || !now.isBefore(r.getStartsAt()))
-                .filter(r -> r.getEndsAt() == null || !now.isAfter(r.getEndsAt()))
-                .toList();
+        List<LoyaltyRule> timeValid = timeValidRules(applicableRules, now);
         return new EffectiveFees(
                 resolveSide(timeValid, merchant, true),
                 resolveSide(timeValid, merchant, false));
@@ -266,11 +262,7 @@ public final class EffectiveFees {
      */
     public static int resolveVoucherValidityDays(List<LoyaltyRule> applicableRules,
                                                  Instant now, int defaultDays) {
-        List<LoyaltyRule> timeValid = applicableRules == null ? List.of() : applicableRules.stream()
-                .filter(LoyaltyRule::isActive)
-                .filter(r -> r.getStartsAt() == null || !now.isBefore(r.getStartsAt()))
-                .filter(r -> r.getEndsAt() == null || !now.isAfter(r.getEndsAt()))
-                .toList();
+        List<LoyaltyRule> timeValid = timeValidRules(applicableRules, now);
         Integer merchantLevel = firstValidity(timeValid, false);
         if (merchantLevel != null) {
             return merchantLevel;
@@ -279,11 +271,61 @@ public final class EffectiveFees {
         return globalLevel != null ? globalLevel : defaultDays;
     }
 
+    /**
+     * The rules in force right now: active, started, not ended. ONE definition,
+     * shared by the fee sides, the validity days and the voucher exclusions, so
+     * they can never disagree about which rules apply.
+     */
+    private static List<LoyaltyRule> timeValidRules(List<LoyaltyRule> applicableRules, Instant now) {
+        return applicableRules == null ? List.of() : applicableRules.stream()
+                .filter(LoyaltyRule::isActive)
+                .filter(r -> r.getStartsAt() == null || !now.isBefore(r.getStartsAt()))
+                .filter(r -> r.getEndsAt() == null || !now.isAfter(r.getEndsAt()))
+                .toList();
+    }
+
     private static Integer firstValidity(List<LoyaltyRule> rules, boolean global) {
         return rules.stream()
                 .filter(r -> global == (r.getMerchantId() == null))
                 .map(LoyaltyRule::getVoucherValidityDays)
                 .filter(v -> v != null && v > 0)
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * The merchants where vouchers issued by this merchant must NOT be spent,
+     * despite its brand being BRAND-scoped (V72). Same two-tier inheritance and
+     * the same time-validity filter as {@link #resolveVoucherValidityDays}:
+     * merchant rule -> tenant global rule -> none.
+     *
+     * <p>Resolved ONCE per issue and stamped onto the voucher, so editing the
+     * list later never narrows a voucher already in a customer's hands. An
+     * empty result — the usual case — means every merchant of the brand.
+     *
+     * <p>A merchant rule that sets an empty list is "no exclusions at this
+     * level" and falls through to the global rule, exactly as a null
+     * {@code voucherValidityDays} does. Overriding the brand's exclusions back
+     * to none is not expressible, deliberately: an exclusion is the issuer
+     * protecting its own liability, and nothing below it should be able to
+     * switch that off silently.
+     */
+    public static List<UUID> resolveVoucherExclusions(List<LoyaltyRule> applicableRules, Instant now) {
+        List<LoyaltyRule> timeValid = timeValidRules(applicableRules, now);
+        List<UUID> merchantLevel = firstExclusions(timeValid, false);
+        if (merchantLevel != null) {
+            return merchantLevel;
+        }
+        List<UUID> globalLevel = firstExclusions(timeValid, true);
+        return globalLevel != null ? globalLevel : List.of();
+    }
+
+    private static List<UUID> firstExclusions(List<LoyaltyRule> rules, boolean global) {
+        return rules.stream()
+                .filter(r -> global == (r.getMerchantId() == null))
+                .map(LoyaltyRule::getVoucherExcludedMerchantIds)
+                .filter(v -> v != null && !v.isEmpty())
+                .map(v -> v.stream().filter(java.util.Objects::nonNull).distinct().toList())
+                .filter(v -> !v.isEmpty())
                 .findFirst().orElse(null);
     }
 

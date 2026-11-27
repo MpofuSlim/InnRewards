@@ -138,7 +138,14 @@ public final class VoucherReportDtos {
             @Schema(example = "0.0000", nullable = true,
                     description = "What is left to spend, in `currency`. Equals faceValue until the first use; "
                             + "0 once fully redeemed. Null only on a legacy non-money voucher.")
-            BigDecimal remainingBalance
+            BigDecimal remainingBalance,
+            // V72 — where it may be spent. APPENDED, like the three above, so the
+            // CSV (which appends the same column at its end) keeps old columns in place.
+            @Schema(example = "BRAND", nullable = true,
+                    description = "MERCHANT = spendable only at the merchant that issued it. BRAND = at "
+                            + "every merchant of its brand, less that merchant's own exclusions. Frozen "
+                            + "when the voucher was issued.")
+            String redeemScope
     ) {
         /**
          * The same row with {@code code} null, for a reader who must not hold a
@@ -157,7 +164,7 @@ public final class VoucherReportDtos {
                     senderName, senderPhone,
                     transferredAt, transferredFromUserId, transferredFromPhone,
                     redemptionCount, redemptions,
-                    paymentMethod, orderRef, remainingBalance);
+                    paymentMethod, orderRef, remainingBalance, redeemScope);
         }
     }
 

@@ -67,6 +67,20 @@ public class LoyaltyRule extends Auditable {
     @Column(name = "voucher_validity_days")
     private Integer voucherValidityDays;
 
+    /**
+     * Merchants of this brand where vouchers issued by THIS merchant must not
+     * be spent, despite the tenant being BRAND-scoped (V72). Null or empty —
+     * the usual case — means every merchant of the brand.
+     *
+     * <p>Issuer-side by the owner's decision: the merchant whose vouchers these
+     * are says where they must not go. Resolved merchant rule -> tenant global
+     * rule -> none, like {@link #voucherValidityDays}, and stamped onto the
+     * voucher at issue, so editing this never narrows a voucher already out.
+     */
+    @Convert(converter = UuidListConverter.class)
+    @Column(name = "voucher_excluded_merchant_ids", columnDefinition = "TEXT")
+    private java.util.List<java.util.UUID> voucherExcludedMerchantIds;
+
     // Voucher fee schedules at rule level (V29) — the tenant STANDARD when set
     // on a global rule, a per-merchant override when set on a merchant rule.
     // All nullable: null type = "not configured at this level, inherit"

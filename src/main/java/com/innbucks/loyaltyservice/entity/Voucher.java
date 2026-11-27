@@ -237,6 +237,35 @@ public class Voucher {
     @Column(name = "redeemable_merchant_ids", columnDefinition = "TEXT")
     private java.util.List<UUID> redeemableMerchantIds;
 
+    /**
+     * Where this voucher may be spent, frozen when it was issued (V72):
+     * MERCHANT (the issuer only) or BRAND (every merchant of its tenant). Read
+     * from the tenant's own setting at issue and never re-read, so a tenant
+     * switching back to MERCHANT narrows only vouchers issued afterwards.
+     *
+     * <p>Distinct from {@link #redeemableMerchantIds}, which is the partner
+     * surface's per-voucher list (V68) and is never set by an ordinary issue.
+     * A partner voucher is always MERCHANT here: its reach is redeemableAt's
+     * to decide, and nothing else may widen it.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "redeem_scope", nullable = false, length = 16)
+    private VoucherRedeemScope redeemScope = VoucherRedeemScope.MERCHANT;
+
+    /**
+     * Merchants of this brand where this voucher must NOT be spent, stamped at
+     * issue from the issuing merchant's rule (V72). Null or empty — the usual
+     * case — means every merchant of the brand. Only consulted under BRAND
+     * scope.
+     *
+     * <p>The exclusions are stored rather than the allow-list so a merchant the
+     * brand onboards later is included automatically, and so almost every row
+     * carries nothing.
+     */
+    @Convert(converter = UuidListConverter.class)
+    @Column(name = "excluded_merchant_ids", columnDefinition = "TEXT")
+    private java.util.List<UUID> excludedMerchantIds;
+
     // Single-hop p2p transfer (V34). A voucher may change hands exactly once:
     // issued -> transferred -> redeemed. `transferredAt == null` IS the
     // "may still be transferred" test — see VoucherService.transfer.

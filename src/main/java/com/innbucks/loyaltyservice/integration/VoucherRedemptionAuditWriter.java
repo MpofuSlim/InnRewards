@@ -89,6 +89,9 @@ public class VoucherRedemptionAuditWriter {
             r.setDeviceFingerprint(e.deviceFingerprint());
             r.setResult(VoucherRedemption.Result.REJECTED);
             r.setReason(e.reason());
+            r.setRedeemedBy(e.redeemedBy());
+            r.setShopId(e.shopId());
+            r.setPostedByStaff(e.postedByStaff());
             redemptions.saveAndFlush(r);
 
             if (e.markExpired()) {

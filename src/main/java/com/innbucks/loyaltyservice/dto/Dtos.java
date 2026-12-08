@@ -1297,10 +1297,13 @@ public class Dtos {
             // Bounded by voucher_redemptions.reference VARCHAR(100); keep in lock-step.
             @Schema(example = "TILL3-RCPT-88412", nullable = true, maxLength = 100,
                     description = "Optional idempotency key for this use, unique per merchant — e.g. the till's "
-                            + "receipt number. A retry with the same reference for the same voucher returns the "
+                            + "receipt number. A retry with the same reference for the same voucher, from the till "
+                            + "that made the use (the same key or login, or another of the same shop), returns the "
                             + "ORIGINAL result with `replayed: true` and spends nothing again, even after the "
-                            + "voucher is fully used; the same reference on a different voucher is 409 "
-                            + "DUPLICATE_REFERENCE. Without one, every call is a new use.")
+                            + "voucher is fully used; the same reference on a different voucher, or on a use a "
+                            + "customer or another shop made, is 409 DUPLICATE_REFERENCE. A CUSTOMER's reference "
+                            + "is kept as their own (`C:<loyalty account id>:<reference>`), never the merchant's. "
+                            + "Without one, every call is a new use.")
             @Size(max = 100, message = "reference must be at most 100 characters")
             String reference,
             // Checked against the voucher, never stored: the use is recorded in

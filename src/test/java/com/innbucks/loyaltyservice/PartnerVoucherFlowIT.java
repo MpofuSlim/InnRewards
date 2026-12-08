@@ -316,6 +316,15 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
         Call changed = partner("redeem", redeem(code, "6.00", "BET-1", phone));
         assertThat(changed.status()).isEqualTo(422);
         assertThat(changed.code()).isEqualTo("IDEMPOTENCY_MISMATCH");
+        // FC-91: a partner's use keeps its reference as sent and carries no token
+        // attribution (V75); its replay above is the partner's own rule, not a till's.
+        VoucherRedemption bet1 = redemptionRepository.findAll().stream()
+                .filter(r -> r.getVoucherId().equals(voucherId) && "BET-1".equals(r.getReference()))
+                .findFirst().orElseThrow();
+        assertThat(bet1.getPartnerId()).isEqualTo(partnerId);
+        assertThat(bet1.getRedeemedBy()).isNull();
+        assertThat(bet1.getShopId()).isNull();
+        assertThat(bet1.getPostedByStaff()).isNull();
 
         Call rest = partner("redeem", redeem(code, null, "BET-2", phone));
         assertThat(rest.status()).isEqualTo(200);

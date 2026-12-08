@@ -43,6 +43,9 @@ class VoucherRedemptionAuditWriterTest {
     private static final UUID VOUCHER = UUID.randomUUID();
     private static final UUID MERCHANT = UUID.randomUUID();
     private static final UUID CLAIMED_USER = UUID.randomUUID();
+    /** Who was refused, from the token (V75): a cashier's account and shop. */
+    private static final UUID CASHIER = UUID.randomUUID();
+    private static final UUID SHOP = UUID.randomUUID();
 
     private VoucherRedemptionRepository redemptions;
     private VoucherRepository vouchers;
@@ -59,7 +62,7 @@ class VoucherRedemptionAuditWriterTest {
 
     private static VoucherRedemptionRejectedEvent event(String reason, boolean markExpired) {
         return new VoucherRedemptionRejectedEvent(TENANT, VOUCHER, CLAIMED_USER, MERCHANT,
-                "WESTGATE", "192.168.1.100", "abc123def456", reason, markExpired);
+                "WESTGATE", "192.168.1.100", "abc123def456", reason, markExpired, CASHIER, SHOP, Boolean.TRUE);
     }
 
     // =====================================================================
@@ -85,6 +88,10 @@ class VoucherRedemptionAuditWriterTest {
         assertThat(r.getOutletCode()).isEqualTo("WESTGATE");
         assertThat(r.getIpAddress()).isEqualTo("192.168.1.100");
         assertThat(r.getDeviceFingerprint()).isEqualTo("abc123def456");
+        // Who was refused (V75, FC-91), as the event read it from the token.
+        assertThat(r.getRedeemedBy()).isEqualTo(CASHIER);
+        assertThat(r.getShopId()).isEqualTo(SHOP);
+        assertThat(r.getPostedByStaff()).isTrue();
     }
 
     // =====================================================================

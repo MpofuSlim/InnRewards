@@ -1198,7 +1198,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V74**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V75**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -3621,12 +3621,9 @@ reads are unchanged, and nothing in POS guide v2.4 changes.
   points_delta > -1 AND shop_id IS NULL` (a 0-point or sub-point burn from no till).
 - Every user-service token carries `userUuid`. A staff token without one would
   share the NULL poster with the S2S paths.
-- **Not changed here:** voucher redemption references (`voucher_redemptions`,
-  their own `(merchant, reference)`). A customer may redeem their own voucher under
-  a till's next receipt; the till's later redeem of that voucher under it replays
-  the customer's use, whose `value` is what that use took, so a till that applies
-  the returned value gives nothing extra; another voucher under it is a 409. A 0-point burn is
-  still accepted (an amount that rounds to 0 points). Both are follow-ups for the
+- **Voucher redemption references** (`voucher_redemptions`, their own
+  `(merchant, reference)`) got the same fix in FC-91, next section. A 0-point
+  burn is still accepted (an amount that rounds to 0 points): a follow-up for the
   owner.
 
 **Deploy:** loyalty-service alone. V74 adds one nullable BOOLEAN with no default
@@ -3648,6 +3645,119 @@ shopless token's checkout replays on the URL's shop and is a 409 at another),
 plus the ticketing bridge), `MerchantReferencesTest` (the rules and
 `currentPosterIsStaff`), `PostedByStaffWriterSitesTest` and
 `MerchantReferenceNamespaceTest`.
+
+## A till's voucher-redeem reference is the till's own too (FC-91, 2026-12-08)
+
+**The voucher half of FC-78 (owner's go, 2026-12-08).** `(merchant_id,
+reference)` is also the idempotency key of a voucher USE
+(`uq_voucher_redemption_merchant_reference`, V61), and `POST
+/loyalty/vouchers/redeem` answers a retry under it from the use already there.
+Before this a customer could redeem their own voucher for a cent at the till's
+merchant under the till's NEXT receipt number; the till's redeem of that voucher
+under that receipt then came back `replayed: true` with the customer's use
+(`value` 0.01, nothing spent this time). A till that follows guide v2.4 §6.3
+("always deduct `value`") took a cent off a bill the customer meant to pay with
+the voucher; one that applied the amount it asked for gave the bill away. And a
+till redeeming ANOTHER customer's voucher under that receipt got 409, i.e. a
+nuisance the customer could repeat at every visit.
+
+1. **A customer's own reference is kept in their own namespace**: stored as
+   `C:<loyalty account id>:<reference>` through FC-78's
+   `MerchantReferences.customerScoped` (hashed past the column). "Customer" is
+   `CallerDetails.isPlainCustomer()` on a non-partner redeem (the app and the
+   public-test surface). The account is the voucher HOLDER's
+   (`VoucherService.customerNamespace` → `holderAccount`): a customer redeems
+   only a voucher held by the phone their token proves, and issuing to a phone
+   creates its (PENDING) account, so it is there for every holder voucher; a
+   legacy voucher whose phone never had an account in the program falls back to
+   the voucher's own id, just as stable. **Not the caller's `userUuid`**: a
+   loyalty-session token has none. **The response echoes the reference the
+   caller SENT**, never the stored form, so the app's answer does not change
+   shape. The customer's same reference on another of their vouchers is still a
+   409 (one namespace per customer, not per voucher).
+2. **A customer's own retry replays on the namespace alone**: no poster check,
+   because only that customer (or a till typing that exact `C:` string at the
+   same merchant) can write under it, and a replay of their own voucher's use
+   moves nothing. So a retry under another of their token types still replays.
+3. **A till's replay answers only a use that till made**
+   (`MerchantReferences.replayableByCaller(VoucherRedemption)`), the same three
+   halves as the burn: the same poster (`redeemed_by` = the token's
+   `userUuid`), the same shop (`shop_id` = the token's), or, for a business or
+   staff token that names NO shop (a merchant-wide key that named none, a
+   merchant admin, SUPER_ADMIN), a use a business or staff token made
+   (`posted_by_staff` TRUE). The staff half is safe because the replay has
+   already run `requireMayRedeemAt` (a staff caller must administer the
+   merchant). Anything else is the existing `409 DUPLICATE_REFERENCE` "This
+   reference was already used for another voucher redemption." (same code and
+   message as another voucher's use, so a reference says nothing about who used
+   it). Guide §6.3 answers it with "use a new reference", which is only safe
+   because a till's own retry, after a key rotation at the same shop included,
+   always replays.
+4. **A use with no marker (before V75, or no token behind it) replays only for
+   a caller with no token either** (an in-process call), never for a till:
+   stricter than the burn, whose pre-V74 rows keep poster-or-shop. A pre-V75
+   row has neither a shop nor a poster, so "same poster" would be NULL = NULL,
+   which a token without a `userUuid` matches. So a customer's pre-deploy plant
+   never replays for any till.
+5. **V75 adds `voucher_redemptions.redeemed_by`, `shop_id`, `posted_by_staff`**
+   (nullable, no default, no backfill, no index, `lock_timeout` 10s). Set from
+   the verified token (`CallerDetails.currentUserId()` / `currentShopId()` /
+   `currentPosterIsStaff()`), never a request field: on every successful
+   non-partner use (`recordSuccessfulUse`) and on every REFUSED attempt (the
+   values ride `VoucherRedemptionRejectedEvent`, read when it is published).
+   **A partner's use carries none** (named by `partner_id`, `end_user_ref`,
+   `terminal_id`; the partner API is excluded from `JwtFilter` anyway).
+   FC-82 traces uses by `redeemed_by` / `shop_id`.
+
+**The partner API is unchanged:** it never namespaces, never reads the
+attribution, and keeps its own replay rule (`requireSamePartnerUse`, 422
+`IDEMPOTENCY_MISMATCH`). `usableAt` / `requireMayRedeemAt` are untouched.
+
+**Rules not to break:**
+- A till replay checks the voucher, then who made the use; never `(merchant,
+  reference, voucher)` alone.
+- The three V75 columns come from the token only, and every `new
+  VoucherRedemption()` stamps them (`PostedByStaffWriterSitesTest` counts the
+  two writers and checks the event's publish site).
+- Never echo the stored `C:` form back to the customer, and never namespace a
+  partner's or a till's reference.
+
+**Accepted, stated:**
+- **A till's use made before the deploy, retried after it, is a 409**, and
+  §6.3's "use a new reference" then spends the voucher again for that bill. It
+  needs a retry spanning the deploy (seconds); the alternative would let every
+  old customer plant replay.
+- Uses customers planted before the deploy stay under their receipts: a till
+  meeting one gets a 409 for that receipt (a nuisance, never a replay). Finding
+  them: `SELECT … FROM voucher_redemptions WHERE result = 'SUCCESS' AND
+  reference IS NOT NULL AND posted_by_staff IS NULL AND partner_id IS NULL AND
+  amount < 1` (a sub-dollar use with no attribution).
+- A shopless staff caller replays any staff-made use of that voucher at that
+  merchant under the reference, another shop's included (as for the burn).
+
+**Swagger:** `POST /loyalty/vouchers/redeem` (description and 409),
+`RedeemVoucherRequest.reference`, the public-test redeem. **Guide v2.4 text is
+unchanged** (§6.3's retry and 409 rows still hold).
+
+**Deploy:** loyalty-service alone; V75 runs on startup (catalogue-only ALTER,
+fails fast after 10s rather than queue redeems). **Rollback** is a clean `set
+image`: the old build ignores the columns and reads a `C:` reference as one no
+till sends. A customer's retry spanning the rollback would not find its own
+row; uses the old build writes have no markers, which the new build treats like
+pre-V75 rows (a till's retry spanning a roll-forward is the 409 above).
+
+Pinned by `VoucherReferencePlantingTest` (the till: a planted or customer use
+is a 409 for a shop key, a shopless key and a merchant admin, a pre-V75 use
+never replays for a token without a `userUuid`, a tokenless call still replays
+an unattributed use, the own retry, another key of the same shop, a rotated
+shopless key and another merchant admin replay, another shop is a 409, and what
+a use and a refusal record; the customer: namespaced and echoed, replays under
+another token type, the same reference on another voucher is a 409, the
+voucher-id fallback; the partner: as before, including `IDEMPOTENCY_MISMATCH`),
+`VoucherReferencePlantingIT` (the same against Postgres through real JWTs),
+`PartnerVoucherFlowIT` (the partner's replay and mismatch, and its use carrying
+no attribution), `VoucherRedemptionAuditWriterTest` and
+`PostedByStaffWriterSitesTest`.
 
 ## A voucher is worth its face value, ONCE — MULTI_USE is retired
 
@@ -3783,12 +3893,16 @@ voucher: a $50 voucher can be spent $20 now and $30 later.
 
 **The reference, its position, and concurrency.**
 - `reference` (≤ 100, stripped, blank = none) is keyed per MERCHANT. A repeat
-  for the SAME voucher replays the original use: `replayed: true`, nothing
-  spent, written, counted or sent, and the status, amount and balance come from
-  the original row. So a retry after later uses still describes the use it
-  retries.
-- The same reference on ANOTHER voucher is `409 DUPLICATE_REFERENCE` "This
-  reference was already used for another voucher redemption."
+  for the SAME voucher, by the till that made the use (since FC-91: the same
+  poster, the same shop, or a staff-made use for a till with no shop; a
+  customer's own reference is in their own namespace), replays the original
+  use: `replayed: true`, nothing spent, written, counted or sent, and the
+  status, amount and balance come from the original row. So a retry after later
+  uses still describes the use it retries.
+- The same reference on ANOTHER voucher, or on a use a customer or another
+  shop made, is `409 DUPLICATE_REFERENCE` "This reference was already used for
+  another voucher redemption." (FC-91, "A till's voucher-redeem reference is the
+  till's own too").
 - **The check sits after the signature and the customer-holder check, and
   before expiry / REVOKED / exhausted.**
   - After the holder check, so a reference is never an oracle: a non-holder has

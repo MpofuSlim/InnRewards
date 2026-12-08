@@ -1,6 +1,7 @@
 package com.innbucks.loyaltyservice.service;
 
 import com.innbucks.loyaltyservice.entity.LoyaltyTransaction;
+import com.innbucks.loyaltyservice.entity.VoucherRedemption;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 
 import java.nio.charset.StandardCharsets;
@@ -67,6 +68,36 @@ public final class MerchantReferences {
      */
     public static boolean replayableByCaller(LoyaltyTransaction row) {
         return postedByCaller(row) || atCallersShop(row) || staffWrittenForShoplessCaller(row);
+    }
+
+    /**
+     * The same rule for a voucher use (FC-91, V75): may the current caller have
+     * this use replayed for its retry under the same reference? The three
+     * halves of {@link #replayableByCaller(LoyaltyTransaction)}, read from
+     * {@code redeemed_by}, {@code shop_id} and {@code posted_by_staff}: the same
+     * poster, the use's shop is the token's, or, for a business or staff token
+     * that names no shop, a business or staff token made the use. The redeem has
+     * already refused a staff caller that does not administer or work for the
+     * merchant ({@code VoucherService.requireMayRedeemAt}).
+     *
+     * <p><b>Stricter than the burn on a use with no marker:</b> a use made before
+     * V75, or with no token behind it, replays only for a caller that has no
+     * token either (an in-process call), never for a till. Such a row has no
+     * shop and no poster to tell a till's use from a customer's, so the poster
+     * half would come down to NULL = NULL, which a token without a
+     * {@code userUuid} would match. A partner's use never reaches this. A
+     * customer is never asked this: their reference is in their own namespace
+     * ({@link #customerScoped}), which binds the replay to them.
+     */
+    public static boolean replayableByCaller(VoucherRedemption use) {
+        if (use.getPostedByStaff() == null) {
+            return use.getRedeemedBy() == null && CallerDetails.currentPosterIsStaff() == null;
+        }
+        UUID shop = CallerDetails.currentShopId();
+        return Objects.equals(use.getRedeemedBy(), CallerDetails.currentUserId())
+                || (shop != null && shop.equals(use.getShopId()))
+                || (shop == null && Boolean.TRUE.equals(CallerDetails.currentPosterIsStaff())
+                        && use.getPostedByStaff());
     }
 
     /**

@@ -84,6 +84,12 @@ public class QrService {
         if (req.amount() != null && req.amount().signum() < 0) {
             throw LoyaltyException.badRequest("INVALID_AMOUNT", "amount must not be negative");
         }
+        // A transfer QR is consumed as a points transfer, so it carries the
+        // transfer's rules (FC-84: whole points, at least the floor). Checked
+        // here so a QR that could never be consumed is never minted.
+        if (req.sourceType() == QrToken.SourceType.USER && req.amount() != null) {
+            transferService.requireTransferable(req.amount());
+        }
 
         QrToken q = new QrToken();
         q.setTenantId(tenantId);
@@ -160,21 +166,20 @@ public class QrService {
      *
      * Both run before the token is marked used, so a refusal leaves it
      * consumable by the customer it was shown to (the throw rolls back; the
-     * fraud row is written REQUIRES_NEW and survives).
+     * fraud row is written once the consume's transaction has ended, FC-84).
      */
-    private void requireNotStaffOfIssuingMerchant(UUID tenantId, UUID merchantId, LoyaltyUser recipient) {
+    private void requireNotStaffOfIssuingMerchant(UUID tenantId, UUID merchantId, LoyaltyUser recipient,
+                                                  java.util.List<Evidence> evidence) {
         UUID callerMerchant = com.innbucks.loyaltyservice.security.CallerDetails.currentMerchantId();
         if (selfBlock && callerMerchant != null && callerMerchant.equals(merchantId)) {
-            fraud.record(tenantId, recipient.getId(), merchantId, null,
-                    FraudAttempt.Reason.SELF_EARN, "merchant QR consumed by the merchant's own staff token",
-                    null, null);
+            evidence.add(new Evidence(tenantId, recipient.getId(), merchantId,
+                    FraudAttempt.Reason.SELF_EARN, "merchant QR consumed by the merchant's own staff token"));
             throw LoyaltyException.forbidden("SELF_EARN",
                     "You can't award points to your own account.");
         }
         if (staffRecipientBlock && staffRegistry.isStaffPhone(merchantId, recipient.getPhoneNumber())) {
-            fraud.record(tenantId, recipient.getId(), merchantId, null,
-                    FraudAttempt.Reason.STAFF_RECIPIENT, "merchant QR consumed by a staff member's phone",
-                    null, null);
+            evidence.add(new Evidence(tenantId, recipient.getId(), merchantId,
+                    FraudAttempt.Reason.STAFF_RECIPIENT, "merchant QR consumed by a staff member's phone"));
             throw LoyaltyException.forbidden("STAFF_RECIPIENT",
                     "Points can't be awarded to a staff account of this merchant.");
         }
@@ -207,7 +212,67 @@ public class QrService {
         }
     }
 
+    /**
+     * A refused consume's fraud row, kept until the consume's transaction has
+     * ENDED and written then (FC-84).
+     */
+    record Evidence(UUID tenantId, UUID userId, UUID merchantId, FraudAttempt.Reason reason, String detail) {}
+
+    private org.springframework.transaction.support.TransactionTemplate consumeTransaction;
+
+    /**
+     * Setter-injected so a QrService built by hand in a unit test runs the
+     * consume inline, as before.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTransactionManager(org.springframework.transaction.PlatformTransactionManager transactionManager) {
+        this.consumeTransaction = transactionManager == null ? null
+                : new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+    }
+
+    /**
+     * Consume a QR, then, if it was refused, write the refusal's evidence.
+     *
+     * <p><b>Why the evidence waits (FC-84, security review 2026-12-08).</b> The
+     * refusals used to call {@link FraudService#record} on the spot. That runs
+     * REQUIRES_NEW, which needs a SECOND pooled connection while the consume's
+     * own transaction still holds its first (and the QR row lock). A burst of
+     * bad consumes from one customer token, as many as the pool has
+     * connections, each held one and waited for another: the pool ran dry and
+     * every till's earn and burn waited behind it. Now the consume runs in its
+     * own transaction ({@link #consumeTransaction}), the refusal's row is only
+     * collected, and it is written after that transaction has rolled back and
+     * returned its connection: one connection at a time, and the evidence still
+     * survives the refusal.
+     *
+     * <p>{@code SUPPORTS}, not the class's REQUIRED: called with no transaction
+     * open (the controller, through {@code EligibilityDeferral}), nothing is
+     * held here. Called inside one (a test), it joins it as before.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.SUPPORTS)
     public Dtos.TransactionResponse consume(UUID tenantId, Dtos.QrConsumeRequest req) {
+        java.util.List<Evidence> evidence = new java.util.ArrayList<>();
+        try {
+            return consumeTransaction == null
+                    ? consumeInTransaction(tenantId, req, evidence)
+                    : consumeTransaction.execute(status -> consumeInTransaction(tenantId, req, evidence));
+        } finally {
+            for (Evidence e : evidence) {
+                try {
+                    fraud.record(e.tenantId(), e.userId(), e.merchantId(), null, e.reason(), e.detail(),
+                            null, null);
+                } catch (RuntimeException failed) {
+                    // The refusal stands whatever happens to its evidence row.
+                    org.slf4j.LoggerFactory.getLogger(QrService.class).warn(
+                            "QR consume refusal {} could not be recorded as evidence: {}",
+                            e.reason(), failed.getClass().getSimpleName());
+                }
+            }
+        }
+    }
+
+    private Dtos.TransactionResponse consumeInTransaction(UUID tenantId, Dtos.QrConsumeRequest req,
+                                                          java.util.List<Evidence> evidence) {
         // --- Authorization: the credited/receiving user MUST be the caller. ---
         // consume() awards points (merchant QR) or receives a transfer (P2P QR)
         // TO req.userId(). Without binding that to the authenticated principal, a
@@ -220,31 +285,30 @@ public class QrService {
 
         QrToken q = qrs.lockByToken(req.token())
                 .orElseThrow(() -> {
-                    fraud.record(tenantId, req.userId(), null, null,
-                            FraudAttempt.Reason.INVALID_CODE, "qr token not found",
-                            null, null);
+                    evidence.add(new Evidence(tenantId, req.userId(), null,
+                            FraudAttempt.Reason.INVALID_CODE, "qr token not found"));
                     return unknownQr();
                 });
         if (!q.getTenantId().equals(tenantId)) {
             throw LoyaltyException.forbidden("CROSS_TENANT", "QR belongs to a different tenant");
         }
         if (!signer.verify(payload(q), req.signature())) {
-            fraud.record(tenantId, req.userId(), null, null,
-                    FraudAttempt.Reason.QR_BAD_SIGNATURE, "qr signature mismatch", null, null);
+            evidence.add(new Evidence(tenantId, req.userId(), null,
+                    FraudAttempt.Reason.QR_BAD_SIGNATURE, "qr signature mismatch"));
             throw LoyaltyException.forbidden("BAD_SIGNATURE", "This QR code couldn't be verified.");
         }
         if (q.getUsedAt() != null) {
-            fraud.record(tenantId, req.userId(), null, null,
-                    FraudAttempt.Reason.QR_REUSED, "qr already used", null, null);
+            evidence.add(new Evidence(tenantId, req.userId(), null,
+                    FraudAttempt.Reason.QR_REUSED, "qr already used"));
             throw LoyaltyException.conflict("QR_REUSED", "This QR code has already been used.");
         }
         if (Instant.now().isAfter(q.getExpiresAt())) {
-            fraud.record(tenantId, req.userId(), null, null,
-                    FraudAttempt.Reason.QR_EXPIRED, "qr expired", null, null);
+            evidence.add(new Evidence(tenantId, req.userId(), null,
+                    FraudAttempt.Reason.QR_EXPIRED, "qr expired"));
             throw LoyaltyException.badRequest("QR_EXPIRED", "This QR code has expired.");
         }
         if (q.getSourceType() == QrToken.SourceType.MERCHANT) {
-            requireNotStaffOfIssuingMerchant(tenantId, q.getSourceId(), recipient);
+            requireNotStaffOfIssuingMerchant(tenantId, q.getSourceId(), recipient, evidence);
         }
         q.setUsedAt(Instant.now());
 

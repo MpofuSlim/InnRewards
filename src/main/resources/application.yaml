@@ -394,6 +394,14 @@ loyalty:
     # How long a POS API key may refund (reverse) a sale it posted itself.
     # Older sales, and anything another key or person posted, need a supervisor.
     reversal-window-days: ${LOYALTY_POS_REVERSAL_WINDOW_DAYS:30}
+  transfer:
+    # FC-84: limits on a customer's points transfer (POST /loyalty/transfer and
+    # the transfer QR). Whole points only, at least min-points; at most
+    # max-per-window transfers out of one sender's wallet per window (0 = no
+    # count). A phone recipient must be a mobile number of this cell's country.
+    min-points: ${LOYALTY_TRANSFER_MIN_POINTS:1}
+    max-per-window: ${LOYALTY_TRANSFER_MAX_PER_WINDOW:20}
+    window: ${LOYALTY_TRANSFER_WINDOW:24h}
   adjustment:
     # Ceilings on manual point adjustments (POST /loyalty/transactions/adjust).
     # Adjustment is the ONLY path that mints points from nothing — earning is

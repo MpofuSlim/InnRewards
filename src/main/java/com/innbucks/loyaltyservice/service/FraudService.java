@@ -75,7 +75,7 @@ public class FraudService {
             Instant since = Instant.now().minusSeconds(props.voucher().fraudWindowSeconds());
             long count = fraud.countByDeviceFingerprintAndCreatedAtAfter(deviceFingerprint, since);
             if (count >= props.voucher().fraudVelocityThreshold()) {
-                blockCallerIfSelfService(count, deviceFingerprint);
+                blockCallerIfSelfService(tenantId, count, deviceFingerprint);
             }
         }
         return fa;
@@ -96,9 +96,10 @@ public class FraudService {
      *
      * <p>The rule now is the one that should always have applied to a punitive
      * action: <b>act only on an identity the request has PROVEN</b>. The subject
-     * is resolved from the security context, never from the request body, and is
-     * then checked against the phone claim the ownership guards elsewhere rely
-     * on — so a malformed or stale token cannot name someone else either.
+     * is resolved from the security context, never from the request body: the
+     * plain customer's PROVEN phone, looked up in the attempt's tenant (FC-84) —
+     * the same identity the ownership guards elsewhere rely on — so neither a
+     * body field nor a token's userId claim can name someone else.
      *
      * <p><b>Deliberate narrowing: a staff-operated till now blocks nobody.</b>
      * The velocity signal is keyed by DEVICE, and at a till the device belongs to
@@ -110,39 +111,35 @@ public class FraudService {
      * {@code loyalty.fraud.rejected} are how an operator sees an attack — but the
      * automatic punishment is withheld where it cannot be aimed correctly.
      */
-    private void blockCallerIfSelfService(long count, String deviceFingerprint) {
-        // Staff and admins act on other people's behalf, so "the caller" is not
-        // the person presenting codes. Only a plain customer is both.
-        if (!CallerDetails.hasAnyRole("ROLE_CUSTOMER")
-                || CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN",
-                        "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER")) {
+    private void blockCallerIfSelfService(UUID tenantId, long count, String deviceFingerprint) {
+        // PROVEN (FC-77): only a plain customer's token says who they are, so
+        // only a plain customer can ever be blocked, and only themselves. Staff,
+        // POS keys, mixed tokens and the S2S paths answer null here.
+        String callerPhone = CallerDetails.currentProvenPhone();
+        if (callerPhone == null) {
             log.warn("Velocity threshold hit ({} attempts from device {}) but the caller is not a "
                     + "self-service customer — recording only, blocking nobody", count, deviceFingerprint);
             return;
         }
-        UUID callerId = CallerDetails.currentUserId();
-        // PROVEN (FC-77): only a plain customer's token says who they are, so
-        // only a plain customer can ever be blocked, and only themselves.
-        String callerPhone = CallerDetails.currentProvenPhone();
-        if (callerId == null || callerPhone == null) {
-            log.warn("Velocity threshold hit ({} attempts from device {}) but the caller carries no "
-                    + "usable identity — recording only, blocking nobody", count, deviceFingerprint);
+        if (tenantId == null) {
+            log.warn("Velocity threshold hit ({} attempts from device {}) with no tenant — recording "
+                    + "only, blocking nobody", count, deviceFingerprint);
             return;
         }
-        users.findById(callerId).ifPresent(u -> {
-            // The token said this id; the row has to agree it is the same person.
-            // Mirrors UserService.requireCallerOwns, which is what every other
-            // act-on-your-own-account check in this service uses.
-            if (!callerPhone.equals(u.getPhoneNumber())) {
-                log.warn("Velocity threshold hit but the caller's userId {} does not match their phone "
-                        + "claim — recording only, blocking nobody", callerId);
-                return;
-            }
+        // FC-84 (2026-12-08): the caller's account is found by their PROVEN
+        // phone in this tenant. It used to be users.findById(the token's userId
+        // claim), but that claim is user-service's account uuid (loyalty's own
+        // session tokens carry none), never a loyalty_users.id, so the lookup
+        // found nothing and the auto-block never fired for anyone. The phone is
+        // the identity every other "your own account" check here compares
+        // (UserService.requireCallerOwns), and a row found by it IS the caller's.
+        users.findByTenantIdAndPhoneNumber(tenantId, callerPhone).ifPresentOrElse(u -> {
             if (u.getStatus() != LoyaltyUser.Status.BLOCKED) {
                 u.setStatus(LoyaltyUser.Status.BLOCKED);
-                log.warn("Auto-blocking caller {} after {} attempts from device {}",
-                        callerId, count, deviceFingerprint);
+                log.warn("Auto-blocking caller's loyalty account {} after {} attempts from device {}",
+                        u.getId(), count, deviceFingerprint);
             }
-        });
+        }, () -> log.warn("Velocity threshold hit ({} attempts from device {}) but the caller has no "
+                + "account in tenant {} — recording only, blocking nobody", count, deviceFingerprint, tenantId));
     }
 }

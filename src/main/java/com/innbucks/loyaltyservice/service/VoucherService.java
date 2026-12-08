@@ -1602,7 +1602,7 @@ public class VoucherService {
         // reconciliation reports as LEDGER_MISMATCH and pages on.
         boolean brandScopeAllowed = v.getRedeemScope() == VoucherRedeemScope.BRAND
                 && !merchantId.equals(v.getMerchantId())
-                && !isEscrowMerchant(tenantId, merchantId);
+                && sameBusinessAndNotEscrow(tenantId, v, merchantId);
         if (v.getMerchantId() != null && !usableAt(v, tenantId, merchantId, brandScopeAllowed)) {
             recordAttempt(tenantId, req, merchantId, v.getCode(),
                     FraudAttempt.Reason.WRONG_MERCHANT,
@@ -1863,14 +1863,35 @@ public class VoucherService {
      * use and the idempotent replay cannot drift apart.
      */
     /**
-     * Whether the merchant being redeemed AT holds its vouchers in escrow for a
-     * partner (V62). Reached only from the brand-scope branch above, after the
-     * cheap tests, so it costs a lookup only on a cross-merchant brand redeem.
-     * The merchant is already known to exist here: requireMayRedeemAt resolved
-     * it before the voucher was read.
+     * Whether a BRAND voucher may be spent at {@code acceptorId}, a merchant
+     * other than its issuer. Reached only from the brand-scope branch above,
+     * after the cheap tests, so it costs lookups only on a cross-merchant brand
+     * redeem; the acceptor is already known to exist (requireMayRedeemAt
+     * resolved it before the voucher was read).
+     *
+     * <p>Two conditions. The acceptor is not an ESCROW merchant (V62): it holds
+     * a partner's vouchers, and discharging a brand voucher there would owe
+     * value from holding that no funding leg paid in. AND (FC-84, security
+     * review 2026-12-08) both merchants belong to the
+     * SAME organization ({@code merchants.organization_id}, V51). A tenant can
+     * hold several businesses, and nothing settles a voucher's value between
+     * two of them, so "the brand" is the issuing business, never the tenant. A
+     * merchant with no organization matches nothing but itself (the issuer's
+     * own merchant is matched before this is reached). The refusal is the
+     * existing 403 WRONG_MERCHANT, word for word: no new answer a till sees.
      */
-    private boolean isEscrowMerchant(UUID tenantId, UUID merchantId) {
-        return merchants.requireMerchant(tenantId, merchantId).isEscrowMode();
+    private boolean sameBusinessAndNotEscrow(UUID tenantId, Voucher v, UUID acceptorId) {
+        // Another tenant's voucher is never brand-usable here (usableAt says so
+        // too); checked first so its issuer is never looked up in this tenant.
+        if (v.getMerchantId() == null || !tenantId.equals(v.getTenantId())) {
+            return false;
+        }
+        Merchant acceptor = merchants.requireMerchant(tenantId, acceptorId);
+        if (acceptor.isEscrowMode() || acceptor.getOrganizationId() == null) {
+            return false;
+        }
+        Merchant issuer = merchants.requireMerchant(tenantId, v.getMerchantId());
+        return acceptor.getOrganizationId().equals(issuer.getOrganizationId());
     }
 
     private void requireMayRedeemAt(UUID tenantId, UUID merchantId, boolean staffCaller) {

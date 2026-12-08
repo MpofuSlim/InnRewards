@@ -275,6 +275,16 @@ public class RedemptionService {
         } else {
             pointsToDebit = req.points();
         }
+        // FC-84: a burn that would debit nothing is refused. A small amount
+        // (a few ZWG, or a sub-cent USD amount) converts to 0 whole points, and
+        // a points burn under 0.00005 is stored as 0: either way the till was
+        // told "Points redeemed successfully" and took the discount off the bill
+        // for free. BAD_AMOUNT, the code the till already handles for a missing
+        // amount; checked before anything is written or debited.
+        if (pointsToDebit.setScale(4, java.math.RoundingMode.HALF_UP).signum() <= 0) {
+            throw LoyaltyException.badRequest("BAD_AMOUNT",
+                    "This amount is worth less than one point. Enter a larger amount.");
+        }
         // The liability this burn creates, in USD — the figure the platform
         // actually owes, and the one the outstanding-points valuation sums.
         BigDecimal baseValue = rateService.valueOf(pointsToDebit,

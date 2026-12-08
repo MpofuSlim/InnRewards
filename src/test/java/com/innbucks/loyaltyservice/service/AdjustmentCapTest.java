@@ -179,6 +179,24 @@ class AdjustmentCapTest {
         verify(transactions).sumAbsAdjustmentsByOperatorSince(eq(OPERATOR), any(Instant.class));
     }
 
+    @Test
+    void fc84_theOperatorsLockIsTakenBeforeTheDailySum() {
+        // Without the lock, parallel adjustments each read the same total and all
+        // pass (AdjustmentCeilingRaceIT proves it on Postgres). Fails before FC-84.
+        service.adjust(TENANT, TARGET, MERCHANT, new BigDecimal("100"), "fix");
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(transactions);
+        order.verify(transactions).lockAdjustmentOperator(OPERATOR.toString());
+        order.verify(transactions).sumAbsAdjustmentsByOperatorSince(eq(OPERATOR), any(Instant.class));
+    }
+
+    @Test
+    void fc84_superAdminTakesNoOperatorLock() {
+        authenticateAs("ROLE_SUPER_ADMIN");
+        service.adjust(TENANT, TARGET, MERCHANT, new BigDecimal("100"), "fix");
+        verify(transactions, never()).lockAdjustmentOperator(any());
+    }
+
     // ---- exemptions and edges ----
 
     @Test

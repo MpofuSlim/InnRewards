@@ -75,9 +75,18 @@ public class TillBalanceService {
                 .max(BigDecimal.ZERO)
                 .setScale(0, RoundingMode.DOWN);
         BigDecimal pointsPerUnit = rates.currentRate(SupportedCurrencies.BASE).getPointsPerUnit();
+        Optional<LoyaltyUser> account = users.findByPhone(tenantId, phone);
+        // FC-84 (owner decision 2026-12-08): a phone with no account at this
+        // brand reads 0 points and 0 value. The wallet is global per phone, so
+        // the MAIN balance above is what the customer earned at OTHER brands,
+        // and handing it to any till that types the number made the lookup a
+        // balance oracle for every phone in the country. Nothing else in the
+        // answer changes (status NONE, canSpendHere false, the rate).
+        if (account.isEmpty()) {
+            points = BigDecimal.ZERO.setScale(0, RoundingMode.DOWN);
+        }
         BigDecimal value = spendableValue(tenantId, points, pointsPerUnit, currency);
 
-        Optional<LoyaltyUser> account = users.findByPhone(tenantId, phone);
         String status = account.map(this::statusOf).orElse("NONE");
         metrics.incTillBalanceLookup(account.isPresent()
                 ? LoyaltyMetrics.TILL_LOOKUP_FOUND : LoyaltyMetrics.TILL_LOOKUP_NONE);

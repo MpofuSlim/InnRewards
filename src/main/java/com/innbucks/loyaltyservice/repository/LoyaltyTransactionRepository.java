@@ -113,6 +113,17 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
     BigDecimal sumAbsAdjustmentsByOperatorSince(@Param("postedBy") UUID postedBy,
                                                 @Param("since") Instant since);
 
+    /**
+     * Serialises every capped manual adjustment of one operator for the rest of
+     * the calling transaction (FC-84), so the per-operator daily ceiling is
+     * summed AFTER the previous adjustment committed: parallel requests can no
+     * longer each see room under the cap. Key space {@code adjustment-operator:};
+     * taken before any wallet row lock, and nothing else takes it.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('adjustment-operator:' || :operator, 0))",
+            nativeQuery = true)
+    Integer lockAdjustmentOperator(@Param("operator") String operator);
+
     Page<LoyaltyTransaction> findByTenantIdAndShopIdOrderByCreatedAtDesc(UUID tenantId, UUID shopId, Pageable pageable);
 
     // Detailed per-shop points report: every transaction at a shop within

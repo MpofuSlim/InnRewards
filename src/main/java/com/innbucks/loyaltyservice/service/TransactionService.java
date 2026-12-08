@@ -561,6 +561,10 @@ public class TransactionService {
         // attributed — the per-adjustment cap above still applies, which is the
         // half that bounds a single movement.
         if (dailyCap != null && dailyCap.signum() > 0 && operator != null) {
+            // FC-84: one operator's capped adjustments queue here, so the sum
+            // below sees every adjustment that committed before this one. Without
+            // it, N parallel requests each read the same "already" and all passed.
+            transactions.lockAdjustmentOperator(operator.toString());
             BigDecimal already = transactions.sumAbsAdjustmentsByOperatorSince(
                     operator, Instant.now().minus(24, ChronoUnit.HOURS));
             if (already == null) already = BigDecimal.ZERO;

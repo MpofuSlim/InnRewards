@@ -442,7 +442,8 @@ public class Dtos {
             @Schema(example = "****4567", description = "The phone, last four digits only.")
             String phoneMasked,
             @Schema(example = "970", description = "Points the customer can spend: their MAIN wallet, the one a " +
-                    "burn debits. One wallet per phone across every brand on the platform.")
+                    "burn debits. One wallet per phone across every brand on the platform. Always 0 when " +
+                    "`accountStatus` is NONE: what a phone earned at other brands is not shown here.")
             BigDecimal points,
             @Schema(example = "9.70", description = "The most those points can take off a bill here, in `currency`. " +
                     "Send it as the checkout's `pointsValue` to use them all; it never needs more points than " +

@@ -3066,7 +3066,9 @@ together.
   the 7-arg one only keeps the pre-phone canonical shape compiling. Pinned by
   `PhoneKeyedRedemptionTest`, `RedemptionServiceTest`, `PhoneKeyedBurnIT` and
   `EligibilityDeferralIT`.
-- **A replayed redemption belongs to the customer it debited.** A repeat with the
+- **A replayed redemption belongs to the customer it debited** — and, since
+  FC-78, to the caller that POSTED it (section "A till's reference is the till's
+  own" below). A repeat with the
   same `(merchant, reference)` replays the original — but it used to answer with
   the REQUEST's account's balance without ever comparing it with the stored
   REDEMPTION's `userId`, so a staff caller could resend a known reference with
@@ -3171,9 +3173,10 @@ phone came from a real payment; on this path no payment exists.
   `STAFF_RECIPIENT`) rolls the burn back. `TillSplitCheckoutIT` pins it against
   real Postgres.
 - **`reference` is the idempotency key for both legs** (the burn stores
-  `reference + ":redeem"`). A resend for the same customer returns the original
-  checkout with `replayed: true`, moves nothing and sends no second message;
-  another customer gets `409 DUPLICATE_REFERENCE`. With no reference the server
+  `reference + ":redeem"`). A resend for the same customer from the same caller
+  returns the original checkout with `replayed: true`, moves nothing and sends no
+  second message; another customer, another caller, or a row that is not a
+  checkout's own leg gets `409 DUPLICATE_REFERENCE` (FC-78, below). With no reference the server
   generates one (`SHOP-<uuid>`), so a resend is a second sale.
 - **Both rows carry the path's shop**, including a merchant or super admin's
   burn, which has no shop on its token.
@@ -3230,6 +3233,100 @@ backend could not refund through the API. `TillReversalGuard`, before
   its row lock: none of them changes after the row is written, so no race.
   `loyalty.till.pos_key_reversal{outcome}` counts allowed / not_own / too_old.
 - Pinned by `TillBalanceAndPosReversalIT` (real JWTs and Postgres).
+
+## A till's reference is the till's own: no customer can plant one (FC-78, 2026-12-08)
+
+**`(merchant_id, reference)` is the till's idempotency key. Only the caller that
+posted a row may have it replayed, and a customer's own strings never enter that
+namespace.** Before this, a customer could write into it, and the till's replay
+trusted whatever it found there:
+
+- A plain customer calls `POST /loyalty/redeem` at any merchant of their tenant
+  (a customer is not pinned to a merchant) for a cent, or an amount that rounds
+  to 0.0000 points, with `reference` = the till's NEXT receipt number (they are
+  sequential). The till's real burn for that receipt then "replayed": 200
+  "Points redeemed", the customer's `transactionId`, nothing debited. Every visit.
+- The same burn under `<receipt>:redeem` made the till's guest checkout answer
+  `replayed: true` with neither leg run, so the points part was free. A QR earn or
+  a transfer note of the customer's under `<receipt>` did the same (the replay
+  accepted any non-REDEMPTION type for the earn leg).
+- A transfer `reason` (stored as both legs' `reference`), a QR scanner's
+  `reference`, or a customer's redeem reference made ANOTHER customer's till earn
+  a 409, which the POS guide tells a till to treat as "already landed": that
+  customer silently earned nothing. Or a burn a 409.
+
+**The fix (owner's go on the outline, 2026-12-08).** No migration: the column,
+the index and every response field a till reads are unchanged.
+
+1. **A replay answers only its poster** (`MerchantReferences.postedByCaller`:
+   the row's `posted_by` equals the caller's `userUuid`; NULL equals NULL, which
+   is the service-to-service paths). Applied to the burn replay
+   (`RedemptionService`), the checkout replay (`ShopCheckoutService.replay`,
+   which also requires the earn leg to be PURCHASE or CARD_PAYMENT and the burn
+   leg REDEMPTION, the only types a checkout writes) and the ticketing earn replay
+   (`TicketingLoyaltyService.earn`: an earn, for the same phone's account). A
+   mismatch is the existing `409 DUPLICATE_REFERENCE` "transaction with this
+   merchant reference already exists", never a new code. A POS key's tokens all
+   carry the key's id as `userUuid`, a cashier's carry their account, so a till's
+   own retry replays exactly as POS guide v2.4 says.
+2. **A customer's own string is stored as `C:<loyalty user id>:<value>`**
+   (`MerchantReferences.customerScoped`: readable up to 61 characters, else
+   `C:<id>:#` + the value's SHA-256 in base64url, 83 characters, so it always
+   fits the VARCHAR(100)). It covers a plain customer's redeem `reference`
+   (`CallerDetails.isPlainCustomer()` on the JWT path, the public-test surface
+   included), the `reason` stored in place of a missing reference, and every QR
+   scanner's `reference` (always the scanner's, whatever their role: it is never
+   the issuing merchant's). The customer's own retry finds its own row and
+   replays; a till never sends that shape. The prefixed value is what history,
+   reports and the shop feed show, which tells a merchant reconciling receipts
+   that the row was the customer's, not a till's. Don't strip it for display.
+3. **The namespace is the index's, by type.** Every idempotency pre-check and
+   replay reads `LoyaltyTransactionRepository.findMerchantReference`, which leaves
+   out `OUTSIDE_MERCHANT_REFERENCES` (TRANSFER, ADJUSTMENT): exactly the types
+   V16's `uq_txn_merchant_reference` leaves out (`MerchantReferenceNamespaceTest`
+   ties the two). So a transfer note, an operator's adjustment reason or a
+   reversal's `REV-…` no longer refuses or replays a till's earn or burn.
+   Transfers still store their note as `reference` (it shows in history).
+
+**Rules not to break:**
+- A replay compares the customer AND the poster, never `(merchant, reference,
+  customer)` alone.
+- Never write a customer-chosen string raw into `reference` on a type the index
+  covers. A new customer-reachable writer goes through `customerScoped`.
+- A new pre-check or replay reads `findMerchantReference`. The any-type
+  `findFirstByMerchantIdAndReference` is for tests and display, never an
+  idempotency decision.
+
+**Accepted, stated:**
+- **A till that retries under a DIFFERENT key or login gets the 409** where it
+  used to replay. The realistic case is a key rotated between a call and its
+  retry; the guide then tells the till "nothing was debited, use a new
+  reference", which would burn twice. Rotate keys between sales, not mid-retry.
+- **Rows a customer planted before this deploy stay in the namespace.** A till
+  meeting one now gets a 409 for that receipt (a nuisance, never a free replay).
+  The S2S paths post with no token, and a phone-session customer's token has no
+  `userUuid`, so both are NULL: a legacy plant under a ticketing `<booking>:redeem`
+  or a payment-service `SHOP-<uuid>:redeem` would still replay there. Finding
+  plants: `SELECT … FROM loyalty_transactions WHERE type = 'REDEMPTION' AND
+  points_delta > -1 AND shop_id IS NULL` (a 0-point or sub-point burn from no till).
+- Every user-service token carries `userUuid`. A staff token without one would
+  share the NULL poster with the S2S paths.
+- **Not changed here:** voucher redemption references (`voucher_redemptions`,
+  their own `(merchant, reference)`). A customer may redeem their own voucher under
+  a till's next receipt; the till's later redeem of that voucher under it replays
+  the customer's use, whose `value` is what that use took, so a till that applies
+  the returned value gives nothing extra; another voucher under it is a 409. A 0-point burn is
+  still accepted (an amount that rounds to 0 points). Both are follow-ups for the
+  owner.
+
+**Deploy:** loyalty-service alone, no migration. **Rollback** is a clean `set
+image`: the old build reads a `C:` row as an ordinary reference nobody sends.
+Only a customer's retry spanning the rollback would not find its own row.
+
+Pinned by `ReferencePlantingTest` (burn, checkout, earn and QR, each case
+failing on the old code), `ReferencePlantingIT` (the same end to end against
+Postgres, plus the ticketing bridge), `MerchantReferencesTest` and
+`MerchantReferenceNamespaceTest`.
 
 ## A voucher is worth its face value, ONCE — MULTI_USE is retired
 

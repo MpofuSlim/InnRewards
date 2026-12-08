@@ -209,7 +209,11 @@ public class TransactionService {
         }
 
         if (req.reference() != null) {
-            transactions.findFirstByMerchantIdAndReference(merchantId, req.reference())
+            // The merchant's namespace only (FC-78): a customer's transfer note
+            // or an operator's adjustment reason under the same text used to
+            // refuse a till's earn here, and a till treats an earn's 409 as
+            // "already landed", so the customer silently earned nothing.
+            transactions.findMerchantReference(merchantId, req.reference())
                     .ifPresent(existing -> {
                         throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
                                 "transaction with this merchant reference already exists");

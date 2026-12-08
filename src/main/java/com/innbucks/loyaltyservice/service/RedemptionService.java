@@ -180,14 +180,28 @@ public class RedemptionService {
         // PENDING (not yet registered) users may accrue but not spend.
         users.requireSpendable(u);
 
+        // A plain customer's own strings never enter the merchant's reference
+        // namespace (FC-78). The till's idempotent replay trusts that namespace,
+        // so a customer who burned a few cents under the till's NEXT receipt
+        // number got the till's real burn for that receipt answered as a replay,
+        // with nothing debited, at every visit. Their reference (or the reason
+        // stored in its place) is kept as C:<their user id>:<value> instead: the
+        // customer's own retry still finds its row, and a till never collides
+        // with it. Staff, POS keys and the S2S paths write the merchant's own.
+        boolean customersOwn = enforceCallerOwnership && CallerDetails.isPlainCustomer();
+
         // Idempotency: when the caller supplies a stable reference (e.g. the
         // booking id), a repeat redeem must NOT debit the wallet a second time.
         // A retry (network blip, double-tap) replays the original redemption.
         // The uq_txn_merchant_reference partial unique index (V16, which covers
         // REDEMPTION rows) is the race backstop behind this pre-check.
-        String reference = req.reference();
+        String reference = customersOwn
+                ? MerchantReferences.customerScoped(u.getId(), req.reference())
+                : req.reference();
         if (reference != null) {
-            var existing = transactions.findFirstByMerchantIdAndReference(m.getId(), reference);
+            // The merchant's namespace only: a transfer's note or an
+            // adjustment's reason under the same text is not this reference.
+            var existing = transactions.findMerchantReference(m.getId(), reference);
             if (existing.isPresent()) {
                 LoyaltyTransaction prior = existing.get();
                 if (prior.getType() == TransactionType.REDEMPTION) {
@@ -200,7 +214,12 @@ public class RedemptionService {
                     // phone-keyed burn, another phone) would read any customer's
                     // balance at its merchant. Same code and message as the earn's
                     // reused reference; nothing moves and nothing is revealed.
-                    if (!u.getId().equals(prior.getUserId())) {
+                    //
+                    // ...and to the POSTER that wrote it (FC-78). A till only ever
+                    // retries its own call; a row another caller wrote under this
+                    // reference — another key, another cashier, a customer before
+                    // this fix — is a collision, never a free replay.
+                    if (!u.getId().equals(prior.getUserId()) || !MerchantReferences.postedByCaller(prior)) {
                         throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
                                 "transaction with this merchant reference already exists");
                     }
@@ -292,8 +311,11 @@ public class RedemptionService {
         // Store the idempotency reference when provided; otherwise fall back to
         // the free-text reason (unchanged behaviour for callers without a key).
         // Only the free-text reason is HTML-sanitized — the idempotency key is a
-        // stable caller reference and must round-trip byte-for-byte.
-        t.setReference(reference != null ? reference : HtmlSanitizer.stripAll(req.reason()));
+        // stable caller reference and must round-trip byte-for-byte. A plain
+        // customer's reason stays in their own namespace, like their reference.
+        String reason = HtmlSanitizer.stripAll(req.reason());
+        t.setReference(reference != null ? reference
+                : customersOwn ? MerchantReferences.customerScoped(u.getId(), reason) : reason);
 
         if (reference != null) {
             // saveAndFlush BEFORE the wallet debit so a concurrent duplicate

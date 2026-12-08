@@ -15,6 +15,11 @@ public interface WalletRepository extends JpaRepository<Wallet, UUID>, WalletRep
     /** The customer's single wallet of a given type (one MAIN per phone). */
     Optional<Wallet> findFirstByPhoneNumberAndType(String phoneNumber, Wallet.Type type);
 
+    /** Which of these phones already have a wallet of this type, in one query (voucher lists, V73). */
+    @Query("SELECT DISTINCT w.phoneNumber FROM Wallet w WHERE w.type = :type AND w.phoneNumber IN :phones")
+    List<String> findPhonesWithWallet(@Param("phones") java.util.Collection<String> phones,
+                                      @Param("type") Wallet.Type type);
+
     /** Every wallet (MAIN + pockets) for a customer. */
     List<Wallet> findByPhoneNumber(String phoneNumber);
 

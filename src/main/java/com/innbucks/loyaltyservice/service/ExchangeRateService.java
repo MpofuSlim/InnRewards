@@ -129,6 +129,30 @@ public class ExchangeRateService {
     }
 
     /**
+     * {@link #toBaseWithRate} for many amounts in ONE currency at ONE rate: the
+     * rate in force is read once, here (so {@code NO_FX_RATE} / an unsupported
+     * currency is refused before anything is converted), and every amount the
+     * returned function converts uses that same row. A voucher list (V73)
+     * freezes every voucher's USD worth this way, so its lines cannot straddle
+     * a rate change and the conversion costs no query per line.
+     */
+    public java.util.function.Function<BigDecimal, Conversion> toBaseConverter(UUID tenantId, String currency) {
+        String ccy = currencies.requireSupported(currency);
+        if (SupportedCurrencies.BASE.equals(ccy)) {
+            return amount -> {
+                requireNonNegative(amount);
+                return new Conversion(amount.setScale(MONEY_SCALE, RoundingMode.HALF_UP), null);
+            };
+        }
+        ExchangeRate rate = currentRate(tenantId, ccy);
+        return amount -> {
+            requireNonNegative(amount);
+            return new Conversion(amount.divide(rate.getRatePerUsd(), MONEY_SCALE, RoundingMode.HALF_UP),
+                    rate.getId());
+        };
+    }
+
+    /**
      * Convert a {@link SupportedCurrencies#BASE} (USD) amount into
      * {@code currency} at the rate in force for {@code tenantId} — the direction
      * redeem takes when a till asks for a discount in local currency. Scale

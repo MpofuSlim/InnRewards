@@ -435,6 +435,24 @@ loyalty:
     # a 400 BULK_QUANTITY_TOO_LARGE: split the batch. One request is one
     # transaction, so an unbounded quantity could tie up a pod.
     bulk-max-quantity: ${LOYALTY_VOUCHER_BULK_MAX_QUANTITY:1000}
+    # Voucher lists (V73, FC-64): the most people one POST /loyalty/vouchers/lists
+    # may name. 200 until the WhatsApp gateway team confirms our 24-hour message
+    # limit; never more than 1000 whatever this says (non-positive = 200).
+    list-max-rows: ${LOYALTY_VOUCHER_LIST_MAX_ROWS:200}
+    # The queue that sends voucher-list messages (VoucherListDeliveryJob): every
+    # fixed-delay, at most batch-size lines, WhatsApp then SMS; a failed attempt
+    # waits first-retry, doubling up to max-retry, and after max-attempts the line
+    # is FAILED (POST .../resend queues it again). A line being sent is leased for
+    # `lease`, so a pod that dies mid-send leaves it to be retried, not lost.
+    list-delivery:
+      enabled: ${LOYALTY_VOUCHER_LIST_DELIVERY_ENABLED:true}
+      fixed-delay: ${LOYALTY_VOUCHER_LIST_DELIVERY_FIXED_DELAY:PT15S}
+      batch-size: ${LOYALTY_VOUCHER_LIST_DELIVERY_BATCH_SIZE:20}
+      max-attempts: ${LOYALTY_VOUCHER_LIST_DELIVERY_MAX_ATTEMPTS:5}
+      first-retry: ${LOYALTY_VOUCHER_LIST_DELIVERY_FIRST_RETRY:PT1M}
+      max-retry: ${LOYALTY_VOUCHER_LIST_DELIVERY_MAX_RETRY:PT30M}
+      lease: ${LOYALTY_VOUCHER_LIST_DELIVERY_LEASE:PT5M}
+      run-budget: ${LOYALTY_VOUCHER_LIST_DELIVERY_RUN_BUDGET:PT2M}
     fraud-velocity-threshold: ${LOYALTY_FRAUD_VELOCITY_THRESHOLD:5}
     fraud-window-seconds: ${LOYALTY_FRAUD_WINDOW_SECONDS:60}
     # Voucher guessing lockout (VoucherGuessGuard): this many unknown or

@@ -307,6 +307,33 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * An upload larger than the servlet's multipart limit (voucher lists, V73;
+     * the shop CSV upload too). Spring raises it before any controller runs,
+     * and without this the catch-all answered a 500 for a client's file.
+     * Declared before {@link org.springframework.web.multipart.MultipartException},
+     * its parent, so Spring picks this one.
+     */
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResult<Void>> handle(org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+        log.warn("Upload refused: larger than the multipart limit ({})", ex.getMaxUploadSize());
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+                .body(ApiResult.error(HttpStatus.CONTENT_TOO_LARGE,
+                        "The uploaded file is too large. Split it into smaller files."));
+    }
+
+    /**
+     * A request to a file-upload endpoint that is not a readable
+     * multipart/form-data body. A client error (400), never the catch-all's 500.
+     */
+    @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
+    public ResponseEntity<ApiResult<Void>> handle(org.springframework.web.multipart.MultipartException ex) {
+        log.warn("Unreadable multipart request: {}", ex.getMessage());
+        return ResponseEntity.badRequest()
+                .body(ApiResult.error(HttpStatus.BAD_REQUEST,
+                        "Send the file as multipart/form-data, with the file in the `file` part."));
+    }
+
+    /**
      * A DB constraint tripped at commit — almost always a unique-index race that
      * the pre-check missed (e.g. two identical idempotency-keyed writes landing
      * together). That is a conflict, not a server fault: map it to 409 rather

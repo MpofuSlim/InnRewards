@@ -114,6 +114,74 @@ public class UserService {
     }
 
     /**
+     * {@link #findOrCreatePending} for many phones at once (voucher lists, V73):
+     * the same rules, with the lookups batched so a 1000-line list does not run
+     * 1000 sets of them. {@code e164Phones} must already be canonical (the list
+     * validated them through {@link #normalizePhone}).
+     *
+     * <ul>
+     *   <li>the projections that exist, the registered phones and the phones
+     *       that already have a MAIN wallet are each read in ONE query;</li>
+     *   <li>a phone with no projection is created under
+     *       {@code lockPhoneForCreate}, exactly like {@code createWithWallet}:
+     *       the locks are taken in phone order (so two lists can never
+     *       deadlock), then ONE more query finds any projection a concurrent
+     *       transaction created meanwhile, and only the rest are inserted.</li>
+     * </ul>
+     *
+     * <p>So the statements that grow with the list are the inserts (batched by
+     * JDBC) and one create lock per NEW phone, which the concurrency rule
+     * ("Concurrent purchases by one customer must all land") requires.
+     */
+    public java.util.Map<String, LoyaltyUser> findOrCreatePendingAll(UUID tenantId,
+                                                                    java.util.Collection<String> e164Phones,
+                                                                    UUID merchantId) {
+        java.util.Map<String, LoyaltyUser> byPhone = new java.util.HashMap<>();
+        if (e164Phones.isEmpty()) {
+            return byPhone;
+        }
+        for (LoyaltyUser u : users.findByTenantIdAndPhoneNumberIn(tenantId, e164Phones)) {
+            byPhone.put(u.getPhoneNumber(), u);
+        }
+        java.util.List<String> missing = e164Phones.stream()
+                .filter(p -> !byPhone.containsKey(p)).distinct().sorted().toList();
+        if (missing.isEmpty()) {
+            return byPhone;
+        }
+        for (String phone : missing) {
+            wallets.lockPhoneForCreate(phone);
+        }
+        for (LoyaltyUser u : users.findByTenantIdAndPhoneNumberIn(tenantId, missing)) {
+            byPhone.put(u.getPhoneNumber(), u);
+        }
+        java.util.List<String> toCreate = missing.stream().filter(p -> !byPhone.containsKey(p)).toList();
+        if (toCreate.isEmpty()) {
+            return byPhone;
+        }
+        java.util.Set<String> registered = new java.util.HashSet<>(registrations.findRegisteredAmong(toCreate));
+        java.util.Set<String> withWallet = new java.util.HashSet<>(
+                wallets.findPhonesWithWallet(toCreate, Wallet.Type.MAIN));
+        for (String phone : toCreate) {
+            LoyaltyUser u = new LoyaltyUser();
+            u.setTenantId(tenantId);
+            u.setMerchantId(merchantId);
+            u.setPhoneNumber(phone);
+            // V40: born ACTIVE when the phone is already registered, as in findOrCreatePending.
+            u.setStatus(registered.contains(phone) ? LoyaltyUser.Status.ACTIVE : LoyaltyUser.Status.PENDING);
+            users.save(u);
+            byPhone.put(phone, u);
+            if (!withWallet.contains(phone)) {
+                Wallet main = new Wallet();
+                main.setPhoneNumber(phone);
+                main.setLabel("Main");
+                main.setType(Wallet.Type.MAIN);
+                wallets.save(main);
+            }
+        }
+        return byPhone;
+    }
+
+    /**
      * Has the owner of this phone proven they hold it? The single question the
      * spend gate and every projection-create asks (V40).
      *

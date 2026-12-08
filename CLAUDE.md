@@ -964,7 +964,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V71**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V73**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -2112,6 +2112,110 @@ existed: its fallback case passes `SMS` and asserts WhatsApp was tried.
   lie V48 retired the DELIVERED *status* for, surviving one field over. It now
   stamps only when a send is genuinely attempted: not `NONE`, and a holder phone
   present.
+
+## Vouchers issued to a list of named people (V73, FC-64, owner's go 2026-12-08)
+
+**`POST /loyalty/vouchers/lists` (multipart: a CSV `file` with columns `phone`,
+`amount`, optional `name`, plus `reference`, `merchantId`, `currency`,
+`senderName`, `senderPhone`) issues one voucher per line, assigned to that
+line's phone and name, and queues each voucher's message.** `GET
+/loyalty/vouchers/lists/template` is the layout, `GET .../lists/{listId}` the
+list with every line's voucher id and message state (`QUEUED` / `SENT` with
+the channel / `FAILED` with a code and reason), `POST .../{listId}/resend`
+queues the failed messages again. Same roles as `/issue` (MERCHANT_ADMIN,
+SHOP_ADMIN, SUPER_ADMIN; never a cashier or a customer). `VoucherListService`,
+`VoucherListCsv`, `VoucherListDeliveryJob`, `VoucherListController`. No gateway
+change: `/loyalty/**` already routes here.
+
+- **Same issue rules as `/issue`, resolved once per list.**
+  `VoucherService.prepareListTerms` runs the merchant's object-level authz, the
+  escrow refusal, the currency allowlist (`UNSUPPORTED_CURRENCY`) and the FX
+  rate in force (`NO_FX_RATE`, through ONE `ExchangeRateService.toBaseConverter`
+  read), the expiry from rules and the redeem scope (V72), BEFORE the file is
+  read. `VoucherService.issueForList` then builds every voucher through the same
+  `buildVoucher` as `/issue` (signed per code, USD worth frozen at that one
+  rate, issuer stamped from the JWT, sender from the list), codes allocated in
+  one query. Fees need nothing: they are priced at invoicing from the vouchers,
+  as for every voucher.
+- **All or nothing.** Every line is validated first (`VoucherListCsv`): phone
+  valid for the cell and stored canonical E.164, amount above 0 with at most 2
+  decimals (no sign, no thousands separator) and fitting `NUMERIC(19,4)`, name
+  at most 200 characters with no line break or invisible character, each phone
+  once (the duplicate names EVERY line it is on). Any bad line is one `400
+  LIST_INVALID` with `data.errors` = `[{line, field, message}]` and
+  `data.lineCount`, and nothing is created: no voucher, no holder, no list.
+  File-level refusals have their own codes (`LIST_FILE_REQUIRED`,
+  `LIST_FILE_UNREADABLE` for non-UTF-8 or an unclosed quote,
+  `LIST_HEADER_INVALID`, `LIST_EMPTY`, `LIST_TOO_MANY_ROWS`). Line numbers are
+  PHYSICAL lines (header = 1, blank lines and quoted breaks counted), unlike the
+  shop-upload parser. An unknown column is refused, not ignored, so a misspelt
+  `nmae` never drops every name silently.
+- **The row cap** is `loyalty.voucher.list-max-rows`
+  (`LOYALTY_VOUCHER_LIST_MAX_ROWS`), **default 200 until the WhatsApp gateway
+  team confirms our 24-hour message limit** (owner, 2026-12-08), hard maximum
+  1000 whatever it says (`VoucherListService.HARD_MAX_ROWS`, boot WARN above
+  it), non-positive = 200.
+- **The reference is the idempotency key**: `(tenant, merchant, reference)` is
+  UNIQUE (`uq_voucher_lists_reference`). After the authz and BEFORE the terms or
+  the file, `lockReference` (a transaction-scoped advisory lock) serialises two
+  uploads of one reference, and a reference already used RETURNS that first list
+  (`200`, `replayed: true`), issuing nothing whatever the second file holds. A
+  refused list stores nothing, so its reference stays free for the corrected
+  file. Never "fix" a race by catching the unique violation: it aborts the
+  Postgres transaction.
+- **Holders are found or created in a batch**
+  (`UserService.findOrCreatePendingAll`): existing projections, registered
+  phones and MAIN wallets are each one `IN` query; a new phone takes
+  `lockPhoneForCreate` in phone order (the concurrent-create rule), then one
+  re-read, then inserts. So the statements that grow with the list are the
+  inserts and one create lock per NEW phone. `VoucherListPostgresIT` pins that a
+  list of 40 known people runs the same number of queries as a list of 5.
+- **List vouchers are not bulk stock.** They carry no `batch_id` and no new
+  column, so the voucher report's `bulk` filter keeps meaning `/issue-bulk`
+  only; the list's lines point at the vouchers (`voucher_list_rows.voucher_id`,
+  unique). `/issue` and `/issue-bulk` are unchanged.
+- **No sender copy** (one sender on every line would be messaged once per
+  line, the bulk-issue reason); the sender still names the gift in each
+  holder's message. A line whose phone equals the sender's reads "your voucher
+  is ready", as `/issue` does for a self-issued voucher.
+- **Delivery is a database queue, never the drop-and-count pool.**
+  `VoucherListDeliveryJob` (`@SchedulerLock voucherListDelivery`, every
+  `fixed-delay` 15s, at most `batch-size` 20 lines a tick, stops starting sends
+  after `run-budget` 2m) claims each due line with ONE conditional UPDATE that
+  counts the attempt and LEASES it (`lease` 5m), reads the voucher, sends with
+  NO transaction open through `NotificationGateway.sendNow` (WhatsApp, then
+  SMS; synchronous, the outcome returned instead of logged and dropped), and
+  records the outcome in another short transaction: SENT with the channel, or
+  QUEUED again after `first-retry` 1m doubling to `max-retry` 30m with the
+  last error on the line, until `max-attempts` 5, then FAILED
+  `DELIVERY_FAILED`. Every state change is a conditional UPDATE on the line's
+  current status, so a resend and the sender never overwrite each other.
+  **At least once, stated:** a pod that dies between the send and the record
+  sends that line again after the lease.
+- **The code is read from the voucher at send time and stored nowhere else.**
+  A voucher transferred since issue (its holder phone no longer the line's) is
+  FAILED `VOUCHER_MOVED` and NOT sent (the code went to someone else); one
+  revoked, used up or expired is FAILED `VOUCHER_NOT_LIVE`. Resend queues only
+  `DELIVERY_FAILED` lines. No response, log or row carries a code; a recorded
+  reason has long digit runs masked.
+- **`deliveredAt`** is stamped at the FIRST attempt (`stampDeliveredIfUnset`,
+  a bulk update so it never takes the voucher's version from a redemption),
+  keeping V48's meaning "dispatch was attempted at T". Rare residual: a
+  redemption saving the voucher at that same instant can write it back to null.
+- **The tick is off in the test profiles** (`list-delivery.enabled: false`);
+  a test drives `sendDue()` itself.
+- **Multipart failures are 4xx now** (`GlobalExceptionHandler`): a file over
+  the servlet's multipart limit is `413`, a body that is not multipart a `400`.
+  Both used to hit the catch-all's 500 (the shop CSV upload too).
+- **Deploy:** loyalty-service alone. V73 adds two tables and an index, nothing
+  else. Rollback is a clean `set image`: the old build ignores the tables, and
+  lines still QUEUED then wait (no message) until the new build is back.
+- Pinned by `VoucherListCsvTest` (every refusal), `VoucherListServiceTest`
+  (order, idempotent reference, all or nothing, cap), `VoucherListDeliveryJobTest`
+  (claim, guards, retry, backoff), `NotificationGatewaySendNowTest`,
+  `VoucherListControllerSecurityTest` (roles, multipart binding, the 400 body)
+  and `VoucherListPostgresIT` (issue, queue, status, retries, resend, replay,
+  nothing issued on a bad line, the query count, the CHECKs).
 
 ## Vouchers are PAID FOR before they exist (V47)
 

@@ -3416,10 +3416,10 @@ the index and every response field a till reads are unchanged.
 image`: the old build reads a `C:` row as an ordinary reference nobody sends.
 Only a customer's retry spanning the rollback would not find its own row.
 
-Pinned by `ReferencePlantingTest` (burn, checkout, earn and QR, each case
-failing on the old code), `ReferencePlantingIT` (the same end to end against
-Postgres, plus the ticketing bridge), `MerchantReferencesTest` and
-`MerchantReferenceNamespaceTest`.
+Pinned by `ReferencePlantingTest` (burn, checkout, earn and QR; every planting
+case fails on the old code, and the till's own retry and the S2S replay still
+replay), `ReferencePlantingIT` (the same end to end against Postgres, plus the
+ticketing bridge), `MerchantReferencesTest` and `MerchantReferenceNamespaceTest`.
 
 ## A voucher is worth its face value, ONCE — MULTI_USE is retired
 

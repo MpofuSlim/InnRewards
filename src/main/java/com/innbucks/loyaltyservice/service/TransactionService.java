@@ -178,8 +178,9 @@ public class TransactionService {
         if (channel == EarnChannel.TYPED_PHONE && props.earn().selfBlock()) {
             // SELF_EARN: the recipient's phone matches the authenticated
             // caller's own phone claim — a cashier crediting themselves.
-            // Refused AND fraud-logged (record() runs REQUIRES_NEW, so the
-            // evidence row survives this throw; the throw itself rolls back
+            // Refused AND fraud-logged (the evidence survives this throw: it is
+            // written after the earn's transaction ends when the caller opened
+            // a FraudEvidence scope, FC-96; the throw itself rolls back
             // any PENDING enrolment findOrCreatePending just made, leaving
             // zero state). Fails open when the caller's token carries no
             // phone claim — identity we don't have can't be compared; the
@@ -188,7 +189,7 @@ public class TransactionService {
             String callerPhone = StaffRegistry.compareKey(
                     com.innbucks.loyaltyservice.security.CallerDetails.currentUnprovenPhoneClaim());
             if (callerPhone != null && callerPhone.equals(StaffRegistry.compareKey(u.getPhoneNumber()))) {
-                fraud.record(tenantId, hasUserId ? u.getId() : null, merchantId, null,
+                FraudEvidence.record(fraud, tenantId, hasUserId ? u.getId() : null, merchantId, null,
                         FraudAttempt.Reason.SELF_EARN, "staff-typed earn to the caller's own phone",
                         null, null);
                 throw LoyaltyException.forbidden("SELF_EARN",
@@ -202,7 +203,7 @@ public class TransactionService {
             // caller-only SELF_EARN check is blind to (T2/T4 in the design).
             // The registry fails OPEN on user-service trouble, so this can
             // refuse only on an authoritative staff snapshot.
-            fraud.record(tenantId, hasUserId ? u.getId() : null, merchantId, null,
+            FraudEvidence.record(fraud, tenantId, hasUserId ? u.getId() : null, merchantId, null,
                     FraudAttempt.Reason.STAFF_RECIPIENT,
                     "staff-typed earn to a staff member's phone", null, null);
             throw LoyaltyException.forbidden("STAFF_RECIPIENT",
@@ -583,16 +584,18 @@ public class TransactionService {
     }
 
     /**
-     * Record the refused adjustment as evidence, then throw. FraudService.record
-     * runs REQUIRES_NEW, so the row survives the rollback this throw causes —
-     * a rejected over-cap adjustment is exactly the signal an operator review
-     * needs, and it would be worthless if it vanished with the rejection.
+     * Record the refused adjustment as evidence, then throw. The row survives
+     * the rollback this throw causes — a rejected over-cap adjustment is exactly
+     * the signal an operator review needs. Since FC-96 it is written after the
+     * adjustment's transaction has ended when the caller opened a
+     * {@link FraudEvidence} scope (both adjust endpoints do), so it never takes a
+     * second pooled connection while this one, and the operator lock, are held.
      */
     private void rejectAdjustment(UUID tenantId, LoyaltyUser target, UUID merchantId, UUID operator,
                                   String detail, String code, String message) {
         log.warn("Adjustment refused operator={} targetUserId={} merchantId={} detail={}",
                 operator, target.getId(), merchantId, detail);
-        fraud.record(tenantId, target.getId(), merchantId, null,
+        FraudEvidence.record(fraud, tenantId, target.getId(), merchantId, null,
                 FraudAttempt.Reason.ADJUSTMENT_LIMIT, detail, null, null);
         throw LoyaltyException.forbidden(code, message);
     }

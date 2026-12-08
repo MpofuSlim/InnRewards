@@ -783,10 +783,8 @@ held; item 7 was still broken after FC-77 (below).
    each held one and waited for another, and every till's earn and burn waited
    behind them. Now one connection at a time, and the evidence still survives
    the refusal. A failed evidence write is a WARN and never replaces the
-   refusal. **Not changed, same shape elsewhere:** the voucher-redeem,
-   earn-guard and adjustment refusals still call `FraudService.record` inside
-   their transaction; a burst there is bounded by the voucher guess guard and
-   by staff roles, but the same fix applies if it ever shows.
+   refusal. The voucher-redeem, earn-guard and adjustment refusals got the
+   same fix in FC-96 (next section).
 5. **The per-operator daily adjustment ceiling is race-safe**: an advisory lock
    `adjustment-operator:<operator>` (`LoyaltyTransactionRepository.lockAdjustmentOperator`)
    is taken before the 24-hour sum, only when the ceiling applies (not for
@@ -835,6 +833,104 @@ Pinned by `TransferAbuseLimitsTest`, `TillBalanceServiceTest.fc84_*`,
 `FraudServiceAutoBlockTest` (now with real-shaped tokens) and `PointsAbuseRacesIT`
 (Postgres: the forced adjustment and transfer races, a QR burst three times the
 pool, a dust transfer creating no account).
+
+## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
+
+Four findings from the 2026-12-08 security review, each checked against master
+(bbcfe01) before fixing. All four held.
+
+1. **Only the holder, SUPER_ADMIN and the voucher's own merchant's staff mark
+   a voucher VIEWED** (`POST /loyalty/vouchers/codes/{code}/viewed`,
+   `VoucherService.callerMayMarkViewed`). Any SHOP_USER, SHOP_ADMIN or
+   MERCHANT_ADMIN token used to mark ANY voucher in the system VIEWED (the
+   code names it, no tenant header), another business's and partner vouchers
+   included. There is no id-based twin.
+   - **Order:** the holder (`currentProvenPhone()` equals `holderPhone`,
+     FC-77), then SUPER_ADMIN, then staff through
+     `MerchantAuthz.requireCallerAdministersMerchant` on the voucher's
+     merchant (a till or supervisor by its token's merchant, a merchant admin
+     by its organization). **A partner voucher, or one with no merchant: the
+     holder and SUPER_ADMIN only** (the FC-79 rule), so not even its escrow
+     merchant's staff.
+   - **Staff without the right get exactly the unknown-code answer: 200
+     "Voucher view recorded", nothing written.** POS guide v2.5 §10.1 says an
+     unknown code answers 200 and "shop and merchant roles may mark any"; a 403
+     or 404 would change a till's documented answer, and a 403 would also tell
+     staff which codes exist. Staff misses are not counted by the guess lockout
+     (unchanged). A customer who is not the holder is still the counted `403
+     NOT_VOUCHER_OWNER` the guide lists. **Next guide version:** §10.1 should
+     say "shop and merchant roles mark their own merchant's vouchers".
+   - Tills see nothing new: their own merchant's vouchers are marked as before.
+2. **The shop list is narrowed to `MerchantAuthz.readableMerchants`**
+   (`ShopService.list`, `GET /loyalty/shops`): `null` (SUPER_ADMIN,
+   TENANT_ADMIN, PLATFORM_ADMIN, `loyalty-reports:read` on a GET) sees every
+   shop; a merchant admin, its own business's merchants' shops (an empty set
+   is an empty page, never everything; `findByTenantIdAndMerchantIdIn` with a
+   `Pageable`). It used to list every shop in the tenant to a merchant admin.
+   The same leak was in `GET /loyalty/shops/{id}` and
+   `/loyalty/shops/by-merchant/{merchantId}`, so both now refuse a merchant
+   admin another business's shop or merchant with the documented `403
+   NOT_MERCHANT_OWNER` (`MerchantAuthz.callerMayRead`). Tokens with a shop or
+   merchant claim (tills, supervisors) are unchanged: their own shop(s). No
+   till endpoint in the guide lists shops.
+3. **A registration assertion issued more than 30 s in the future is refused**
+   (`RegistrationAssertionVerifier.CLOCK_SKEW_SECONDS`, "iat is in the
+   future"). jjwt checks `exp` and `nbf`, never `iat`, so an assertion dated a
+   year ahead with a 5-minute life passed every check and stayed usable until
+   then. Same refusal as every other claim failure (`AssertionInvalidException`
+   → the opaque 401, `bad_assertion` metric, WARN with the reason), the same
+   rule as user-service's `FederationAssertionVerifier` since FC-85: keep the
+   two in lock-step.
+4. **Voucher redeem, earn-guard and adjustment refusals write their fraud
+   evidence AFTER the refused work's transaction** (`service/FraudEvidence`).
+   `FraudService.record` is REQUIRES_NEW, so called inside the work's
+   transaction it took a second pooled connection while the first (and on the
+   redeem, the voucher's row lock; on the adjustment, the operator lock) was
+   held. FC-84 fixed the QR consume; this is the same rule for the rest.
+   - **Shape:** `FraudEvidence.run(work)` opens a thread-local scope with NO
+     transaction open; `FraudEvidence.record(fraud, …)` inside it only
+     collects; when the work returns or throws (every transaction it started
+     has ended and returned its connection) the scope writes what it
+     collected, one connection at a time. A write that fails is a WARN and
+     never replaces the refusal. With no scope, `record` writes at once (never
+     throwing), and `run` inside a transaction or another scope adds nothing.
+   - **Where the scope opens:** `VoucherService.redeemIdempotent` and
+     `redeemForPartnerIdempotent` (both `NOT_SUPPORTED`), and in the
+     controllers around `TransactionController.post` / `adjust`,
+     `ShopController.guestCheckout`, `QrController.consume`,
+     `SupportActionController.adjust`, `InternalMerchantLookupController`
+     shop-checkout and ticketing earn. Where a call is also an eligibility
+     deferral, the evidence scope is OUTSIDE it:
+     `FraudEvidence.run(() -> eligibilityDeferral.run(() -> …))`.
+   - **`FraudEvidenceWiringTest`** reads the bytecode call graph
+     (`SpendGateCallGraph`, now parameterised by gate and scope) and fails the
+     build on a controller or unwrapped entry point that reaches
+     `FraudEvidence.record` outside a `FraudEvidence.run`, wherever the run is
+     called. A new path that records evidence must be inside one.
+   - **Residuals, stated:** a refused redeem's REJECTED audit row
+     (`VoucherRedemptionAuditWriter`, `AFTER_ROLLBACK` + `REQUIRES_NEW`) runs in
+     the transaction's after-completion, before Spring releases the first
+     connection, so it still briefly holds two; and the staff voucher-transfer
+     STAFF_RECIPIENT evidence still writes inside its transaction (staff-only).
+     Both are bounded by the guess guard and staff roles; the same fix applies.
+
+**What clients notice:** nothing on a till: a till's own vouchers are still
+marked viewed, a stray call for another merchant's voucher is still a 200 (and
+now records nothing), and refusals keep their codes and messages. The Foundry
+portal: a merchant admin's shop list, shop read and by-merchant list show only
+its own business. The Super app: nothing. A partner backend whose clock runs
+more than 30 s ahead of ours gets the registration 401 until it is corrected.
+
+**Deploy:** loyalty-service alone, no migration. Rollback is a clean
+`set image` (and reopens the holes).
+
+Pinned by `VoucherViewedMarkTest`, `ShopCallerScopeTest` (`fc96_*`, a real
+`MerchantAuthz`), `RegistrationAssertionVerifierTest.futureIssuedAt_isRefused`
+/ `issuedAtWithinTheSkew_isAccepted`, `FraudEvidenceAfterTransactionTest` (a
+real `TransactionInterceptor` over a counting transaction manager, per path:
+voucher redeem, partner redeem, SELF_EARN, STAFF_RECIPIENT, adjustment; each
+fails on the old code) and `FraudEvidenceWiringTest`. `PosGuideV24ShapeTest`
+and `PosGuideV24ContractIT` pass unchanged.
 
 ## Requests are bounded: numbers, bodies, sorts, secrets, paths (FC-81, security review 2026-12-08)
 

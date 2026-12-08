@@ -58,7 +58,7 @@ import static org.mockito.Mockito.when;
  * <ul>
  *   <li>{@code createVoucher}'s blank normalisation — revert
  *       {@code || assigneePhone.isBlank()};</li>
- *   <li>{@code requireCallerMayViewVoucher} resolving through
+ *   <li>{@code callerMayMarkViewed} resolving through
  *       {@code holderPhone} — revert to {@code v.getAssigneePhone()};</li>
  *   <li>{@code holderAccount}'s tenant filter — revert the
  *       {@code .filter(u -> u.getTenantId()...)}.</li>

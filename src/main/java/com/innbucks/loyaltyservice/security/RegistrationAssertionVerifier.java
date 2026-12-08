@@ -45,6 +45,12 @@ import java.util.Set;
  *   <li><b>{@code jti} and {@code iat} are required</b> so the caller can be
  *       held to the monotonic replay guard in
  *       {@code UserService.registerPhone}.</li>
+ *   <li><b>{@code iat} may not be in the future</b> beyond the
+ *       {@link #CLOCK_SKEW_SECONDS} skew (FC-96, 2026-12-09). jjwt checks only
+ *       {@code exp} and {@code nbf}, so an assertion dated a year ahead with a
+ *       five-minute life was accepted and stayed usable until its {@code exp}.
+ *       user-service's {@code FederationAssertionVerifier} refuses the same
+ *       shape since FC-85: the shared contract keeps the two in lock-step.</li>
  * </ul>
  *
  * <p>A second, "previous" public key can be configured so a key rotation has an
@@ -53,6 +59,9 @@ import java.util.Set;
 @Component
 @Slf4j
 public class RegistrationAssertionVerifier {
+
+    /** The clock skew allowed on {@code exp} and on a future {@code iat}. */
+    public static final long CLOCK_SKEW_SECONDS = 30;
 
     /** Signature algorithms we accept. Asymmetric only — see the class javadoc. */
     private static final Set<String> ALLOWED_ALGS = Set.of("RS256", "RS384", "RS512", "ES256", "ES384", "ES512");
@@ -115,7 +124,7 @@ public class RegistrationAssertionVerifier {
                     .keyLocator(allowListedKeyLocator())
                     .requireIssuer(issuer)
                     .requireAudience(audience)
-                    .clockSkewSeconds(30)
+                    .clockSkewSeconds(CLOCK_SKEW_SECONDS)
                     .build()
                     .parseSignedClaims(compactJws)
                     .getPayload();
@@ -138,6 +147,11 @@ public class RegistrationAssertionVerifier {
         long ttl = claims.getExpiration().toInstant().getEpochSecond() - issuedAt.getEpochSecond();
         if (ttl > maxTtlSeconds) {
             throw new AssertionInvalidException("lifetime " + ttl + "s exceeds the permitted " + maxTtlSeconds + "s");
+        }
+        // jjwt never looks at iat: a post-dated assertion would otherwise be
+        // accepted with any lifetime of its choosing, measured from a future iat.
+        if (issuedAt.isAfter(Instant.now().plusSeconds(CLOCK_SKEW_SECONDS))) {
+            throw new AssertionInvalidException("iat is in the future");
         }
         return new VerifiedRegistration(subject, issuedAt, jti);
     }

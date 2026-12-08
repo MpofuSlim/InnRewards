@@ -262,8 +262,9 @@ public class ShopController {
             description = "Returns the shops the CALLER may see in the tenant. A token that names a " +
                           "shop (SHOP_USER / SHOP_ADMIN — the `shopId` claim) gets exactly that one shop, " +
                           "so a till can read its own outlet's name and needs no picker. A token that names " +
-                          "only a merchant (`merchantId` claim) gets that merchant's shops. MERCHANT_ADMIN, " +
-                          "SUPER_ADMIN and tenant roles see every shop in the tenant. Pass `merchantId` to " +
+                          "only a merchant (`merchantId` claim) gets that merchant's shops. A MERCHANT_ADMIN " +
+                          "gets the shops of its own business's merchants. SUPER_ADMIN, tenant roles and " +
+                          "read-only platform access see every shop in the tenant. Pass `merchantId` to " +
                           "filter to one merchant's outlets; a filter outside the caller's scope returns an " +
                           "empty page, not an error."
                     + ReportsPermissions.DOC)
@@ -349,7 +350,8 @@ public class ShopController {
                     description = "Missing or invalid bearer token"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
                     description = "The caller's token names a different shop (NOT_SHOP_MEMBER) or a different "
-                            + "merchant (NOT_MERCHANT_OWNER). Shop staff read only their own shop.",
+                            + "merchant (NOT_MERCHANT_OWNER), or a MERCHANT_ADMIN asks for another business's shop "
+                            + "(NOT_MERCHANT_OWNER). Shop staff read only their own shop.",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -566,8 +568,8 @@ public class ShopController {
     @Operation(summary = "List shops under a merchant",
             description = "Convenience endpoint for nested navigation. A token that names a shop sees only " +
                           "that shop here, and a token naming a different merchant is refused " +
-                          "(NOT_MERCHANT_OWNER). Otherwise returns every shop belonging " +
-                          "to the given merchant in the current tenant."
+                          "(NOT_MERCHANT_OWNER), as is a MERCHANT_ADMIN naming another business's merchant. " +
+                          "Otherwise returns every shop belonging to the given merchant in the current tenant."
                     + ReportsPermissions.DOC)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -604,8 +606,8 @@ public class ShopController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
                     description = "Missing or invalid bearer token"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
-                    description = "Caller's role is not permitted to list shops, or the caller's token names "
-                            + "a different merchant",
+                    description = "Caller's role is not permitted to list shops, the caller's token names "
+                            + "a different merchant, or a MERCHANT_ADMIN names another business's merchant",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(name = "Another merchant", value = """
@@ -991,9 +993,11 @@ public class ShopController {
         // TYPED_PHONE inside tillCheckout: the cashier keyed this phone in, so
         // the earn-integrity guards apply. The points part is a spend, so the
         // V44 eligibility check runs outside the checkout's transaction.
-        ShopCheckoutService.TillResult t = eligibilityDeferral.run(() -> shopCheckout.tillCheckout(
+        // A refused earn's evidence (SELF_EARN, STAFF_RECIPIENT) is written after
+        // the checkout's transaction has ended (FC-96).
+        ShopCheckoutService.TillResult t = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> eligibilityDeferral.run(() -> shopCheckout.tillCheckout(
                 tenantId, shopId, req.phoneNumber(), req.cashAmount(), req.pointsValue(), req.currency(),
-                req.transactionType(), reference));
+                req.transactionType(), reference)));
         ShopCheckoutService.Result r = t.result();
         Dtos.GuestShopCheckoutResponse data = new Dtos.GuestShopCheckoutResponse(
                 r.shopId(), r.merchantId(), r.loyaltyUserId(),

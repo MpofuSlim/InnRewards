@@ -43,10 +43,34 @@ class ShopCallerScopeTest {
     private static final UUID OTHER_MERCHANT = UUID.randomUUID();
     private static final Pageable PAGE = PageRequest.of(0, 20);
 
+    private static final UUID ORG = UUID.randomUUID();
+    private static final UUID OTHER_ORG = UUID.randomUUID();
+
     private final ShopRepository shops = mock(ShopRepository.class);
     private final MerchantService merchants = mock(MerchantService.class);
+    // A REAL MerchantAuthz over mocked repositories, so the FC-96 narrowing
+    // (readableMerchants / callerMayRead) is exercised, not stubbed.
+    private final com.innbucks.loyaltyservice.repository.MerchantRepository merchantRepo =
+            mock(com.innbucks.loyaltyservice.repository.MerchantRepository.class);
     private final ShopService service = new ShopService(shops, merchants,
-            mock(com.innbucks.loyaltyservice.security.MerchantAuthz.class), mock(PlatformTransactionManager.class));
+            new com.innbucks.loyaltyservice.security.MerchantAuthz(merchantRepo, shops),
+            mock(PlatformTransactionManager.class));
+
+    {
+        com.innbucks.loyaltyservice.entity.Merchant ours = merchant(MERCHANT, ORG);
+        com.innbucks.loyaltyservice.entity.Merchant theirs = merchant(OTHER_MERCHANT, OTHER_ORG);
+        when(merchantRepo.findByTenantId(TENANT)).thenReturn(List.of(ours, theirs));
+        when(merchants.requireMerchant(TENANT, MERCHANT)).thenReturn(ours);
+        when(merchants.requireMerchant(TENANT, OTHER_MERCHANT)).thenReturn(theirs);
+    }
+
+    private static com.innbucks.loyaltyservice.entity.Merchant merchant(UUID id, UUID organization) {
+        com.innbucks.loyaltyservice.entity.Merchant m = new com.innbucks.loyaltyservice.entity.Merchant();
+        m.setId(id);
+        m.setTenantId(TENANT);
+        m.setOrganizationId(organization);
+        return m;
+    }
 
     private final Shop own = shop(MERCHANT, "Pizza Inn Avondale");
     private final Shop sibling = shop(MERCHANT, "Pizza Inn Borrowdale");
@@ -117,16 +141,78 @@ class ShopCallerScopeTest {
     }
 
     @Test
-    void aMerchantAdmin_andASuperAdmin_areUnchanged() {
+    void aSuperAdmin_andTenantRoles_seeEveryShop() {
         when(shops.findByTenantId(eq(TENANT), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(own, sibling, competitor), PAGE, 3));
-
-        as("ROLE_MERCHANT_ADMIN", null, null);
-        assertThat(service.list(TENANT, null, PAGE).getContent()).hasSize(3);
 
         // A SUPER_ADMIN is never pinned, even if a claim is present.
         as("ROLE_SUPER_ADMIN", MERCHANT, own.getId());
         assertThat(service.list(TENANT, null, PAGE).getContent()).hasSize(3);
+
+        as("ROLE_TENANT_ADMIN", null, null);
+        assertThat(service.list(TENANT, null, PAGE).getContent()).hasSize(3);
+    }
+
+    @Test
+    void fc96_aMerchantAdmin_seesOnlyItsOwnBusinesssShops() {
+        // A tenant holds merchants of several businesses. The list used to
+        // answer a merchant admin with every shop in the tenant, the
+        // competitor's outlets included.
+        when(shops.findByTenantId(eq(TENANT), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(own, sibling, competitor), PAGE, 3));
+        when(shops.findByTenantIdAndMerchantIdIn(eq(TENANT), eq(java.util.Set.of(MERCHANT)), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(own, sibling), PAGE, 2));
+        asMerchantAdmin(ORG);
+
+        assertThat(service.list(TENANT, null, PAGE).getContent())
+                .extracting(Dtos.ShopResponse::id).containsExactly(own.getId(), sibling.getId());
+        verify(shops, never()).findByTenantId(any(), any());
+    }
+
+    @Test
+    void fc96_aMerchantAdminFilteringAnotherBusinesssMerchant_getsAnEmptyPage() {
+        asMerchantAdmin(ORG);
+
+        assertThat(service.list(TENANT, OTHER_MERCHANT, PAGE).getContent()).isEmpty();
+        verify(shops, never()).findByTenantIdAndMerchantId(any(), any(), any(Pageable.class));
+    }
+
+    @Test
+    void fc96_aMerchantAdminFilteringItsOwnMerchant_getsItsShops() {
+        when(shops.findByTenantIdAndMerchantId(eq(TENANT), eq(MERCHANT), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(own, sibling), PAGE, 2));
+        asMerchantAdmin(ORG);
+
+        assertThat(service.list(TENANT, MERCHANT, PAGE).getContent()).hasSize(2);
+    }
+
+    @Test
+    void fc96_aMerchantAdminWithNoMerchants_seesNothing_neverEverything() {
+        asMerchantAdmin(UUID.randomUUID());
+
+        assertThat(service.list(TENANT, null, PAGE).getContent()).isEmpty();
+        verify(shops, never()).findByTenantId(any(), any());
+        verify(shops, never()).findByTenantIdAndMerchantIdIn(any(), any(), any(Pageable.class));
+    }
+
+    @Test
+    void fc96_aMerchantAdmin_cannotReadAnotherBusinesssShopOrListItsMerchant() {
+        when(shops.findById(competitor.getId())).thenReturn(Optional.of(competitor));
+        when(shops.findById(own.getId())).thenReturn(Optional.of(own));
+        when(shops.findByTenantIdAndMerchantId(TENANT, MERCHANT)).thenReturn(List.of(own, sibling));
+        asMerchantAdmin(ORG);
+
+        assertThatThrownBy(() -> service.getForCaller(TENANT, competitor.getId()))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode()).isEqualTo("NOT_MERCHANT_OWNER");
+        assertThatThrownBy(() -> service.listForMerchant(TENANT, OTHER_MERCHANT))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode()).isEqualTo("NOT_MERCHANT_OWNER");
+        verify(shops, never()).findByTenantIdAndMerchantId(TENANT, OTHER_MERCHANT);
+
+        // Its own business's shop and merchant still read.
+        assertThat(service.getForCaller(TENANT, own.getId()).id()).isEqualTo(own.getId());
+        assertThat(service.listForMerchant(TENANT, MERCHANT)).hasSize(2);
     }
 
     // ---- GET /loyalty/shops/{id} ----
@@ -200,6 +286,13 @@ class ShopCallerScopeTest {
         s.setMerchantId(merchantId);
         s.setName(name);
         return s;
+    }
+
+    private static void asMerchantAdmin(UUID organizationId) {
+        var auth = new UsernamePasswordAuthenticationToken(
+                "admin@test.local", null, List.of(new SimpleGrantedAuthority("ROLE_MERCHANT_ADMIN")));
+        auth.setDetails(new CallerDetails(null, null, null, UUID.randomUUID(), organizationId));
+        SecurityContextHolder.getContext().setAuthentication(auth);
     }
 
     private static void as(String role, UUID merchantId, UUID shopId) {

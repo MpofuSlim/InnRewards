@@ -884,7 +884,12 @@ public class VoucherController {
                           "Used by analytics to measure delivery-to-view conversion. No tenant header required " +
                           "since the code itself identifies the tenant. An unrecognised code is a no-op 200, " +
                           "not a 404 — but for a customer it counts toward the voucher guessing lockout, " +
-                          "so call this only for a code the customer actually holds.")
+                          "so call this only for a code the customer actually holds.\n\n" +
+                          "Who records a view: the voucher's holder, SUPER_ADMIN, and staff of the voucher's own " +
+                          "merchant (a till or supervisor by the merchant on its token, a merchant admin by its " +
+                          "business). A partner voucher: its holder and SUPER_ADMIN only. Staff calling for " +
+                          "another merchant's voucher (or a partner voucher) get the same 200 an unknown code " +
+                          "gets, and nothing is recorded.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -903,7 +908,9 @@ public class VoucherController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "The caller is neither the voucher's holder nor merchant/issuing staff. "
+                    description = "A CUSTOMER caller who is not the voucher's holder. Staff never get this: "
+                            + "for a voucher they may not mark (another merchant's, or a partner voucher) the "
+                            + "answer is the unknown-code 200 and nothing is recorded. "
                             + "There is deliberately NO 404: an unknown code is a silent 200, because this "
                             + "is a best-effort read receipt (VoucherService.markViewed uses "
                             + "findByTypedCode().ifPresent). Because a real code answers 403 where an "

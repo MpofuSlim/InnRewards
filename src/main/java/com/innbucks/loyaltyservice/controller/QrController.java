@@ -282,7 +282,8 @@ public class QrController {
         qrService.prewarmStaffRecipientGuard(tenantId, req.token());
         // A transfer-QR is a spend by its sender: the V44 eligibility check runs
         // outside the consume's transaction and QR row lock (EligibilityDeferral).
-        Dtos.TransactionResponse data = eligibilityDeferral.run(() -> qrService.consume(tenantId, req));
+        Dtos.TransactionResponse data = com.innbucks.loyaltyservice.service.FraudEvidence.run(
+                () -> eligibilityDeferral.run(() -> qrService.consume(tenantId, req)));
         return ResponseEntity.ok(ApiResult.ok("QR token consumed successfully", data));
     }
 

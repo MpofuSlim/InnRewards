@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.PlatformTransactionManager;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -37,14 +38,16 @@ class VoucherListDeliveryJobTest {
     private VoucherListDeliveryJob job;
     private VoucherListRow row;
     private Voucher voucher;
+    private SimpleMeterRegistry meters;
 
     @BeforeEach
     void setUp() {
         rows = mock(VoucherListRowRepository.class);
         vouchers = mock(VoucherRepository.class);
         notifications = mock(NotificationGateway.class);
+        meters = new SimpleMeterRegistry();
         job = new VoucherListDeliveryJob(rows, vouchers, notifications, mock(PlatformTransactionManager.class),
-                true, 20, 3, Duration.ofMinutes(1), Duration.ofMinutes(30), Duration.ofMinutes(5),
+                meters, true, 20, 3, Duration.ofMinutes(1), Duration.ofMinutes(30), Duration.ofMinutes(5),
                 Duration.ofMinutes(2));
 
         voucher = new Voucher();
@@ -140,6 +143,77 @@ class VoucherListDeliveryJobTest {
     }
 
     @Test
+    void aSentMessageWhoseRecordFails_isNeverCountedAsASendFailure_soTheCodeIsNotResent() {
+        when(notifications.sendNow(any(), any(), any())).thenReturn(NotificationGateway.SentVia.WHATSAPP);
+        when(rows.markSent(any(), any(), any())).thenThrow(new RuntimeException("connection lost"));
+
+        assertThat(job.sendDue()).isEqualTo(1);
+
+        verify(notifications, org.mockito.Mockito.times(1)).sendNow(any(), any(), any());
+        verify(rows, never()).retryLater(any(), any(), any(), any());
+        verify(rows, never()).markFailed(any(), any(), any(), any());
+        verify(rows, never()).deferAfterError(any(), any(), any(), any());
+        assertThat(meters.get("loyalty.voucher_list.delivery.errors").tag("kind", "record_sent").counter().count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    void aPoisonedLine_isMovedOn_andTheLinesAfterItAreStillSent() {
+        UUID poison = UUID.randomUUID();
+        when(rows.findDueIds(any(), any())).thenReturn(List.of(poison, row.getId()));
+        when(rows.claim(eq(poison), any(), any())).thenThrow(new IllegalStateException("cannot hydrate row"));
+        when(rows.findAttempts(poison)).thenReturn(0);
+        when(notifications.sendNow(any(), any(), any())).thenReturn(NotificationGateway.SentVia.WHATSAPP);
+
+        assertThat(job.sendDue()).isEqualTo(1);
+
+        ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+        ArgumentCaptor<Instant> at = ArgumentCaptor.forClass(Instant.class);
+        verify(rows).deferAfterError(eq(poison), eq("cannot hydrate row"), next.capture(), at.capture());
+        assertThat(Duration.between(at.getValue(), next.getValue())).isEqualTo(Duration.ofMinutes(1));
+        verify(rows).markSent(eq(row.getId()), eq(VoucherListRow.Channel.WHATSAPP), any());
+        assertThat(meters.get("loyalty.voucher_list.delivery.errors").tag("kind", "line").counter().count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    void aPoisonedLine_onItsLastAttempt_isFailed() {
+        UUID poison = UUID.randomUUID();
+        when(rows.findDueIds(any(), any())).thenReturn(List.of(poison));
+        when(rows.claim(eq(poison), any(), any())).thenThrow(new IllegalStateException("cannot hydrate row"));
+        when(rows.findAttempts(poison)).thenReturn(2);   // max-attempts is 3 here
+
+        job.sendDue();
+
+        verify(rows).failAfterError(eq(poison), eq(VoucherListRow.DELIVERY_FAILED),
+                eq("Not delivered after 3 attempts. Last error: cannot hydrate row"), any());
+        verify(rows, never()).deferAfterError(any(), any(), any(), any());
+    }
+
+    @Test
+    void aLineThatCannotEvenBeMovedOn_stillDoesNotStopTheRest() {
+        UUID poison = UUID.randomUUID();
+        when(rows.findDueIds(any(), any())).thenReturn(List.of(poison, row.getId()));
+        when(rows.claim(eq(poison), any(), any())).thenThrow(new IllegalStateException("bad row"));
+        when(rows.findAttempts(poison)).thenThrow(new IllegalStateException("database down"));
+        when(notifications.sendNow(any(), any(), any())).thenReturn(NotificationGateway.SentVia.SMS);
+
+        assertThat(job.sendDue()).isEqualTo(1);
+        verify(rows).markSent(eq(row.getId()), eq(VoucherListRow.Channel.SMS), any());
+    }
+
+    @Test
+    void aVoucherPastItsExpiry_isNotSent_evenBeforeTheSweepMarksIt() {
+        voucher.setExpiresAt(Instant.now().minusSeconds(60));   // still ISSUED
+
+        assertThat(job.sendDue()).isZero();
+
+        verify(notifications, never()).sendNow(any(), any(), any());
+        verify(rows).markFailed(eq(row.getId()), eq(VoucherListRow.VOUCHER_NOT_LIVE),
+                eq("The voucher is no longer usable (EXPIRED), so its message was not sent."), any());
+    }
+
+    @Test
     void aLineAnotherRunnerAlreadyTook_isNotSent() {
         when(rows.claim(eq(row.getId()), any(), any())).thenReturn(0);
         assertThat(job.sendDue()).isZero();
@@ -149,7 +223,7 @@ class VoucherListDeliveryJobTest {
     @Test
     void aSwitchedOffQueue_sendsNothing() {
         VoucherListDeliveryJob off = new VoucherListDeliveryJob(rows, vouchers, notifications,
-                mock(PlatformTransactionManager.class), false, 20, 3, null, null, null, null);
+                mock(PlatformTransactionManager.class), new SimpleMeterRegistry(), false, 20, 3, null, null, null, null);
         off.tick();
         verify(rows, never()).findDueIds(any(), any());
     }

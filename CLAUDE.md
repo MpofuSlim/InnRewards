@@ -2149,19 +2149,30 @@ change: `/loyalty/**` already routes here.
   `LIST_HEADER_INVALID`, `LIST_EMPTY`, `LIST_TOO_MANY_ROWS`). Line numbers are
   PHYSICAL lines (header = 1, blank lines and quoted breaks counted), unlike the
   shop-upload parser. An unknown column is refused, not ignored, so a misspelt
-  `nmae` never drops every name silently.
+  `nmae` never drops every name silently; a blank header cell (a spreadsheet's
+  trailing column) is ignored only while every value under it is blank, else
+  the line is refused. A quote opens a quoted value only at the START of a
+  field: `5" pizza` is a value, and cannot swallow the lines after it.
 - **The row cap** is `loyalty.voucher.list-max-rows`
   (`LOYALTY_VOUCHER_LIST_MAX_ROWS`), **default 200 until the WhatsApp gateway
   team confirms our 24-hour message limit** (owner, 2026-12-08), hard maximum
   1000 whatever it says (`VoucherListService.HARD_MAX_ROWS`, boot WARN above
   it), non-positive = 200.
 - **The reference is the idempotency key**: `(tenant, merchant, reference)` is
-  UNIQUE (`uq_voucher_lists_reference`). After the authz and BEFORE the terms or
-  the file, `lockReference` (a transaction-scoped advisory lock) serialises two
+  UNIQUE (`uq_voucher_lists_reference`). After the authz and BEFORE the sender,
+  the terms or the file, `lockReference` (a transaction-scoped advisory lock) serialises two
   uploads of one reference, and a reference already used RETURNS that first list
   (`200`, `replayed: true`), issuing nothing whatever the second file holds. A
   refused list stores nothing, so its reference stays free for the corrected
-  file. Never "fix" a race by catching the unique violation: it aborts the
+  file. **The file is read only after all of that**: the controller hands the
+  multipart part to the service unread (`VoucherListService.Upload`), so an
+  unauthorised caller, a replay or a refused currency never has its bytes read.
+- **The sender phone is checked before anything is read or written**: at most
+  32 characters (`sender_phone VARCHAR(32)` on every voucher), on one line, else
+  `400 LIST_SENDER_PHONE_INVALID`. Unchecked, a longer one failed at the flush
+  as the 409 "the original may already have succeeded" for a list that issued
+  nothing. Like `/issue`, a sender phone that is not a valid number is stored
+  as typed, never refused. Never "fix" a race by catching the unique violation: it aborts the
   Postgres transaction.
 - **Holders are found or created in a batch**
   (`UserService.findOrCreatePendingAll`): existing projections, registered
@@ -2190,12 +2201,25 @@ change: `/loyalty/**` already routes here.
   last error on the line, until `max-attempts` 5, then FAILED
   `DELIVERY_FAILED`. Every state change is a conditional UPDATE on the line's
   current status, so a resend and the sender never overwrite each other.
+  - **Only the send is a send failure.** A message that went out but whose
+    SENT could not be recorded never reaches the failure path (which would send
+    the code again on every attempt left): it is logged at ERROR, counted on
+    `loyalty.voucher_list.delivery.errors{kind=record_sent}`, and the lease
+    decides (sent once more after it, the at-least-once case below).
+  - **One bad line never blocks the queue.** A line whose handling throws is
+    caught per line, counted on `loyalty.voucher_list.delivery.errors{kind=line}`
+    (both registered at 0; alert on any increase), and moved on in its own
+    transaction: one attempt counted, its next try pushed out by the backoff, or
+    FAILED `DELIVERY_FAILED` past max-attempts. Without it the line stayed the
+    oldest due and every list behind it waited for ever.
   **At least once, stated:** a pod that dies between the send and the record
   sends that line again after the lease.
 - **The code is read from the voucher at send time and stored nowhere else.**
   A voucher transferred since issue (its holder phone no longer the line's) is
   FAILED `VOUCHER_MOVED` and NOT sent (the code went to someone else); one
-  revoked, used up or expired is FAILED `VOUCHER_NOT_LIVE`. Resend queues only
+  revoked, used up or expired is FAILED `VOUCHER_NOT_LIVE`, and so is one past
+  its `expiresAt` that still reads ISSUED because the expiry sweep has not
+  reached it. Resend queues only
   `DELIVERY_FAILED` lines. No response, log or row carries a code; a recorded
   reason has long digit runs masked.
 - **`deliveredAt`** is stamped at the FIRST attempt (`stampDeliveredIfUnset`,
@@ -2204,6 +2228,16 @@ change: `/loyalty/**` already routes here.
   redemption saving the voucher at that same instant can write it back to null.
 - **The tick is off in the test profiles** (`list-delivery.enabled: false`);
   a test drives `sendDue()` itself.
+- **Its Spring tests add no application context, and must not.** Every
+  distinct set of `@MockitoBean`s / `@TestPropertySource`s is a cached context
+  with its own connection pool; the first version of this PR added two, and
+  CI's Testcontainers Postgres refused the eleventh pool (`FATAL: sorry, too
+  many clients already`) in unrelated classes. `VoucherListControllerSecurityTest`
+  therefore mocks nothing beyond `ControllerSecurityTestBase` (sharing the plain
+  security tests' context) and `VoucherListPostgresIT` mocks only
+  `UserServiceClient` (sharing the Postgres ITs'), building its own
+  `NotificationGateway` and `VoucherListDeliveryJob` over plain client mocks. A
+  new Spring test should reuse an existing annotation set the same way.
 - **Multipart failures are 4xx now** (`GlobalExceptionHandler`): a file over
   the servlet's multipart limit is `413`, a body that is not multipart a `400`.
   Both used to hit the catch-all's 500 (the shop CSV upload too).

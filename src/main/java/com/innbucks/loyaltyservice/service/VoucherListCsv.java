@@ -100,6 +100,12 @@ public final class VoucherListCsv {
         }
 
         int width = header.fields().size();
+        java.util.Set<Integer> unnamedColumns = new java.util.HashSet<>();
+        for (int i = 0; i < width; i++) {
+            if (header.fields().get(i).isBlank()) {
+                unnamedColumns.add(i);
+            }
+        }
         int phoneCol = columns.get(COL_PHONE);
         int amountCol = columns.get(COL_AMOUNT);
         Integer nameCol = columns.get(COL_NAME);
@@ -115,6 +121,18 @@ public final class VoucherListCsv {
                     errors.add(new LineError(line, "line",
                             "This line has more values than the header has columns. "
                                     + "Check for an extra comma, or put the value in quotes."));
+                    ok = false;
+                    break;
+                }
+            }
+            // A blank header cell is a spreadsheet's trailing empty column, and
+            // ignored only while it IS empty: a value under it would otherwise
+            // be dropped without a word (a name typed one column too far).
+            for (Integer i : unnamedColumns) {
+                if (!r.field(i).isBlank()) {
+                    errors.add(new LineError(line, "line",
+                            "This line has a value in a column with no header. Name the column "
+                                    + "(phone, amount or name) or remove the value."));
                     ok = false;
                     break;
                 }
@@ -282,6 +300,9 @@ public final class VoucherListCsv {
     /**
      * RFC 4180: commas, double quotes, {@code ""} for a quote inside quotes,
      * line breaks inside quotes, {@code \r\n} or {@code \n} between records.
+     * A quote opens a quoted value only at the START of a field; anywhere else
+     * it is a literal character, so {@code 5" pizza} is a value and cannot
+     * swallow the lines after it.
      * Every record keeps the physical line it starts on; fully blank lines are
      * kept here and skipped by the caller, so they still count.
      */
@@ -290,6 +311,7 @@ public final class VoucherListCsv {
         List<String> fields = new ArrayList<>();
         StringBuilder field = new StringBuilder();
         boolean inQuotes = false;
+        boolean atFieldStart = true;
         int line = 1;
         int recordStart = 1;
         int quoteOpenedOn = 0;
@@ -310,12 +332,14 @@ public final class VoucherListCsv {
                     }
                     field.append(ch);
                 }
-            } else if (ch == '"') {
+            } else if (ch == '"' && atFieldStart) {
                 inQuotes = true;
+                atFieldStart = false;
                 quoteOpenedOn = line;
             } else if (ch == ',') {
                 fields.add(field.toString());
                 field.setLength(0);
+                atFieldStart = true;
             } else if (ch == '\r' || ch == '\n') {
                 if (ch == '\r' && i + 1 < n && text.charAt(i + 1) == '\n') {
                     i++;
@@ -326,8 +350,10 @@ public final class VoucherListCsv {
                 fields.clear();
                 line++;
                 recordStart = line;
+                atFieldStart = true;
             } else {
                 field.append(ch);
+                atFieldStart = false;
             }
         }
         if (inQuotes) {

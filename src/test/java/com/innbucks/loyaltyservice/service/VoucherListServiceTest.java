@@ -116,8 +116,14 @@ class VoucherListServiceTest {
         return new VoucherListDtos.ListTermsRequest(MERCHANT, reference, null, "Head Office", null);
     }
 
-    private static byte[] bytes(String csv) {
-        return csv.getBytes(StandardCharsets.UTF_8);
+    /** How many times any upload was read: the file is read only after authz, replay and terms. */
+    private final java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+
+    private VoucherListService.Upload bytes(String csv) {
+        return () -> {
+            reads.incrementAndGet();
+            return csv.getBytes(StandardCharsets.UTF_8);
+        };
     }
 
     private void nothingWasIssued() {
@@ -167,6 +173,7 @@ class VoucherListServiceTest {
                 .hasFieldOrPropertyWithValue("code", "NOT_MERCHANT_OWNER");
         verifyNoInteractions(lists);
         nothingWasIssued();
+        assertThat(reads).as("an unauthorised caller's file is never read").hasValue(0);
     }
 
     @Test
@@ -214,7 +221,7 @@ class VoucherListServiceTest {
         when(rows.findByListIdOrderByLineNumberAsc(first.getId())).thenReturn(List.of(row));
 
         // a different file, and even none at all: the reference decides
-        for (byte[] file : new byte[][]{bytes("phone,amount\n0779999999,999\n"), null}) {
+        for (VoucherListService.Upload file : java.util.Arrays.asList(bytes("phone,amount\n0779999999,999\n"), null)) {
             VoucherListService.Created again = service.create(TENANT, terms(" bonus-dec "), file);
             assertThat(again.replayed()).isTrue();
             assertThat(again.list().id()).isEqualTo(first.getId());
@@ -223,6 +230,7 @@ class VoucherListServiceTest {
         }
         verify(voucherService, never()).prepareListTerms(any(), any(), any());
         nothingWasIssued();
+        assertThat(reads).as("a replay never reads the file").hasValue(0);
 
         var order = inOrder(lists);
         order.verify(lists).lockReference(TENANT.toString(), MERCHANT.toString(), "bonus-dec");
@@ -236,6 +244,9 @@ class VoucherListServiceTest {
         // no file at all: the currency answers first
         assertThatThrownBy(() -> service.create(TENANT, terms("bonus-dec"), null))
                 .hasFieldOrPropertyWithValue("code", "UNSUPPORTED_CURRENCY");
+        assertThatThrownBy(() -> service.create(TENANT, terms("bonus-dec"), bytes(CSV)))
+                .hasFieldOrPropertyWithValue("code", "UNSUPPORTED_CURRENCY");
+        assertThat(reads).hasValue(0);
         nothingWasIssued();
     }
 
@@ -272,6 +283,38 @@ class VoucherListServiceTest {
                 MERCHANT, "bonus-dec", null, "x".repeat(201), null);
         assertThatThrownBy(() -> service.create(TENANT, req, bytes(CSV)))
                 .hasFieldOrPropertyWithValue("code", "LIST_SENDER_NAME_TOO_LONG");
+        nothingWasIssued();
+    }
+
+    @Test
+    void aSenderPhoneThatCannotBeStored_isRefused_beforeTheTermsOrTheFile() {
+        for (String bad : List.of("0".repeat(33), "0771\n234567", "0771234567\u202E")) {
+            VoucherListDtos.ListTermsRequest req = new VoucherListDtos.ListTermsRequest(
+                    MERCHANT, "bonus-dec", null, null, bad);
+            assertThatThrownBy(() -> service.create(TENANT, req, bytes(CSV)))
+                    .hasFieldOrPropertyWithValue("code", "LIST_SENDER_PHONE_INVALID")
+                    .hasMessage("The sender phone must be at most 32 characters, on one line.");
+        }
+        verify(voucherService, never()).prepareListTerms(any(), any(), any());
+        assertThat(reads).hasValue(0);
+        nothingWasIssued();
+    }
+
+    @Test
+    void aSenderPhone_isStrippedAndHandedOn_evenWhenItIsNotAValidNumber() {
+        VoucherListDtos.ListTermsRequest req = new VoucherListDtos.ListTermsRequest(
+                MERCHANT, "bonus-dec", null, null, "  " + "1".repeat(32) + " ");
+        service.create(TENANT, req, bytes(CSV));
+        verify(voucherService).issueForList(eq(TENANT), eq(merchant), any(), eq(null), eq("1".repeat(32)), any());
+    }
+
+    @Test
+    void anUnreadableUpload_isRefusedAsUnreadable() {
+        VoucherListService.Upload broken = () -> {
+            throw new java.io.IOException("connection reset");
+        };
+        assertThatThrownBy(() -> service.create(TENANT, terms("bonus-dec"), broken))
+                .hasFieldOrPropertyWithValue("code", "LIST_FILE_UNREADABLE");
         nothingWasIssued();
     }
 

@@ -63,11 +63,16 @@ public class VoucherListDeliveryJob {
     private final Duration maxRetry;
     private final Duration lease;
     private final Duration runBudget;
+    /** Lines whose handling threw (moved on, never blocking the rest). */
+    private final io.micrometer.core.instrument.Counter lineErrors;
+    /** Messages sent whose SENT could not be recorded (sent again after the lease). */
+    private final io.micrometer.core.instrument.Counter recordErrors;
 
     public VoucherListDeliveryJob(VoucherListRowRepository rows,
                                   VoucherRepository vouchers,
                                   NotificationGateway notifications,
                                   PlatformTransactionManager transactionManager,
+                                  io.micrometer.core.instrument.MeterRegistry meters,
                                   @Value("${loyalty.voucher.list-delivery.enabled:true}") boolean enabled,
                                   @Value("${loyalty.voucher.list-delivery.batch-size:20}") int batchSize,
                                   @Value("${loyalty.voucher.list-delivery.max-attempts:5}") int maxAttempts,
@@ -86,6 +91,11 @@ public class VoucherListDeliveryJob {
         this.maxRetry = positiveOr(maxRetry, Duration.ofMinutes(30));
         this.lease = positiveOr(lease, Duration.ofMinutes(5));
         this.runBudget = positiveOr(runBudget, Duration.ofMinutes(2));
+        // Registered at 0 so an increase() alert sees the first one.
+        this.lineErrors = io.micrometer.core.instrument.Counter.builder("loyalty.voucher_list.delivery.errors")
+                .tag("kind", "line").register(meters);
+        this.recordErrors = io.micrometer.core.instrument.Counter.builder("loyalty.voucher_list.delivery.errors")
+                .tag("kind", "record_sent").register(meters);
     }
 
     private static Duration positiveOr(Duration d, Duration fallback) {
@@ -115,8 +125,16 @@ public class VoucherListDeliveryJob {
             if (Duration.between(started, Instant.now()).compareTo(runBudget) > 0) {
                 break;
             }
-            if (deliver(id)) {
-                attempted++;
+            // One line that cannot be handled must never stop the others: it
+            // would stay the oldest due line and block every list behind it.
+            try {
+                if (deliver(id)) {
+                    attempted++;
+                }
+            } catch (RuntimeException e) {
+                lineErrors.increment();
+                log.warn("Voucher list row={} could not be handled; moving it on: {}", id, e.getMessage(), e);
+                moveOn(id, reason(e));
             }
         }
         if (attempted > 0) {
@@ -135,13 +153,25 @@ public class VoucherListDeliveryJob {
         if (claimed == null) {
             return false;
         }
+        NotificationGateway.SentVia via;
         try {
-            NotificationGateway.SentVia via = notifications.sendNow(claimed.phone(), claimed.message(), claimed.ref());
+            via = notifications.sendNow(claimed.phone(), claimed.message(), claimed.ref());
+        } catch (RuntimeException e) {
+            recordFailure(claimed, reason(e));
+            return true;
+        }
+        // The message is OUT. Failing to record that is not a failed send: it
+        // must never reach recordFailure, which would send the code again on
+        // every attempt left. The line keeps its lease; once the lease ends it
+        // is tried again (at least once, as for a pod that dies here).
+        try {
             Instant now = Instant.now();
             tx.executeWithoutResult(s -> rows.markSent(claimed.rowId(), VoucherListRow.Channel.valueOf(via.name()), now));
             log.info("Voucher list row={} sent via {} -> {}", claimed.rowId(), via, MsisdnMasking.mask(claimed.phone()));
         } catch (RuntimeException e) {
-            recordFailure(claimed, reason(e));
+            recordErrors.increment();
+            log.error("Voucher list row={} was SENT via {} but could not be recorded; it is retried when its "
+                    + "lease ends: {}", claimed.rowId(), via, e.getMessage(), e);
         }
         return true;
     }
@@ -155,8 +185,11 @@ public class VoucherListDeliveryJob {
             return null;
         }
         Voucher v = vouchers.findById(row.getVoucherId()).orElse(null);
-        if (v == null || !Voucher.LIVE_STATUSES.contains(v.getStatus())) {
-            String state = v == null ? "gone" : v.getStatus().name();
+        // Past its expiry is not live even while it still reads ISSUED: the
+        // expiry sweep has simply not reached it yet.
+        boolean expired = v != null && v.getExpiresAt() != null && !now.isBefore(v.getExpiresAt());
+        if (v == null || expired || !Voucher.LIVE_STATUSES.contains(v.getStatus())) {
+            String state = v == null ? "gone" : expired ? Voucher.Status.EXPIRED.name() : v.getStatus().name();
             rows.markFailed(rowId, VoucherListRow.VOUCHER_NOT_LIVE,
                     "The voucher is no longer usable (" + state + "), so its message was not sent.", now);
             return null;
@@ -170,6 +203,33 @@ public class VoucherListDeliveryJob {
         vouchers.stampDeliveredIfUnset(v.getId(), now);
         return new Claimed(rowId, row.getAttempts(), row.getPhone(), notifications.issueMessage(v),
                 "VOUCHER-LIST-" + v.getId());
+    }
+
+    /**
+     * A line whose handling threw: counted as an attempt and moved on in its
+     * own transaction, to the backoff's next try, or FAILED once over
+     * max-attempts. Never throws: a database fault here leaves the line as it
+     * was, and the next due lines are still tried.
+     */
+    private void moveOn(UUID rowId, String reason) {
+        try {
+            tx.executeWithoutResult(s -> {
+                Integer attempts = rows.findAttempts(rowId);
+                if (attempts == null) {
+                    return;
+                }
+                int attempt = attempts + 1;
+                Instant now = Instant.now();
+                if (attempt >= maxAttempts) {
+                    rows.failAfterError(rowId, VoucherListRow.DELIVERY_FAILED,
+                            "Not delivered after " + attempt + " attempts. Last error: " + reason, now);
+                } else {
+                    rows.deferAfterError(rowId, reason, now.plus(backoff(attempt)), now);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.error("Voucher list row={} could not be moved on: {}", rowId, e.getMessage(), e);
+        }
     }
 
     private void recordFailure(Claimed claimed, String reason) {

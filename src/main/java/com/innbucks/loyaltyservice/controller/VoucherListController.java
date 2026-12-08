@@ -26,7 +26,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
@@ -101,6 +100,7 @@ public class VoucherListController {
                                                 "errors": [
                                                   { "line": 2, "field": "phone", "message": "The same phone number is also on line 5. Each person can be on a list once." },
                                                   { "line": 3, "field": "amount", "message": "Amount can have at most 2 decimal places." },
+                                                  { "line": 5, "field": "line", "message": "This line has a value in a column with no header. Name the column (phone, amount or name) or remove the value." },
                                                   { "line": 5, "field": "phone", "message": "The same phone number is also on line 2. Each person can be on a list once." }
                                                 ]
                                               }
@@ -110,6 +110,69 @@ public class VoucherListController {
                                             {
                                               "code": "LIST_REFERENCE_REQUIRED",
                                               "message": "Give the list a reference. Uploading again with the same reference returns this list instead of issuing it twice.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Reference too long or on two lines", value = """
+                                            {
+                                              "code": "LIST_REFERENCE_INVALID",
+                                              "message": "The reference must be at most 100 characters, on one line.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "No merchant", value = """
+                                            {
+                                              "code": "MERCHANT_REQUIRED",
+                                              "message": "merchantId must be supplied in the request body when the caller's JWT carries no merchant scope",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Sender name too long", value = """
+                                            {
+                                              "code": "LIST_SENDER_NAME_TOO_LONG",
+                                              "message": "The sender name can be at most 200 characters.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Sender phone too long", value = """
+                                            {
+                                              "code": "LIST_SENDER_PHONE_INVALID",
+                                              "message": "The sender phone must be at most 32 characters, on one line.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "No file", value = """
+                                            {
+                                              "code": "LIST_FILE_REQUIRED",
+                                              "message": "Attach the list as a CSV file in the `file` part.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Empty file", value = """
+                                            {
+                                              "code": "LIST_FILE_REQUIRED",
+                                              "message": "The file is empty. Use GET /loyalty/vouchers/lists/template for the expected layout.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Not UTF-8", value = """
+                                            {
+                                              "code": "LIST_FILE_UNREADABLE",
+                                              "message": "The file is not UTF-8 text. Save it as \\"CSV UTF-8\\" and upload it again.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Unclosed quote", value = """
+                                            {
+                                              "code": "LIST_FILE_UNREADABLE",
+                                              "message": "A quoted value opened on line 4 is never closed.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Header but no people", value = """
+                                            {
+                                              "code": "LIST_EMPTY",
+                                              "message": "The list has a header but no people on it. Add one line per person.",
                                               "data": null
                                             }
                                             """),
@@ -124,6 +187,20 @@ public class VoucherListController {
                                             {
                                               "code": "LIST_HEADER_INVALID",
                                               "message": "The first line must be the header, with the columns phone and amount, and optionally name.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Unknown column", value = """
+                                            {
+                                              "code": "LIST_HEADER_INVALID",
+                                              "message": "Unknown column \\"nmae\\". The columns are phone, amount and (optional) name.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Unsupported currency", value = """
+                                            {
+                                              "code": "UNSUPPORTED_CURRENCY",
+                                              "message": "Currency GBP is not supported on this cell. Supported: USD, ZAR, ZWG.",
                                               "data": null
                                             }
                                             """),
@@ -155,6 +232,16 @@ public class VoucherListController {
                                       "data": null
                                     }
                                     """))),
+            @ApiResponse(responseCode = "413", description = "The file is over the server's upload limit. Nothing was issued.",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "File too large", value = """
+                                    {
+                                      "code": "413 CONTENT_TOO_LARGE",
+                                      "message": "The uploaded file is too large. Split it into smaller files.",
+                                      "data": null
+                                    }
+                                    """))),
             @ApiResponse(responseCode = "409", description = "The merchant's vouchers are created only through its partner.",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -179,12 +266,13 @@ public class VoucherListController {
             @Parameter(description = "Optional. Who the vouchers are from, as the message shows it.")
             @RequestParam(value = "senderName", required = false) String senderName,
             @Parameter(description = "Optional. Stored on each voucher as its sender; no copy is sent to it.")
-            @RequestParam(value = "senderPhone", required = false) String senderPhone) throws IOException {
+            @RequestParam(value = "senderPhone", required = false) String senderPhone) {
         UUID tenantId = tenantContext.requireTenantId();
-        byte[] bytes = file == null ? null : file.getBytes();
+        // The bytes are read by the service, only once the caller's authority,
+        // the reference replay and the money terms have passed.
         VoucherListService.Created created = lists.create(tenantId,
                 new VoucherListDtos.ListTermsRequest(merchantId, reference, currency, senderName, senderPhone),
-                bytes);
+                file == null ? null : file::getBytes);
         if (created.replayed()) {
             return ResponseEntity.ok(ApiResult.ok(
                     "This reference was already used: returning that list. Nothing new was issued.",

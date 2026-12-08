@@ -37,9 +37,11 @@ import java.util.UUID;
  *   <li>the reference is required, then the (tenant, merchant, reference) lock
  *       is taken and a list already uploaded under it is RETURNED, so a retry
  *       issues nothing whatever file it carries;</li>
- *   <li>the money terms are resolved once (currency, the rate in force, expiry
- *       and scope from rules), refusing what /issue refuses;</li>
- *   <li>every line is validated, and any bad line refuses the whole list;</li>
+ *   <li>the sender name and phone are checked, then the money terms are
+ *       resolved once (currency, the rate in force, expiry and scope from
+ *       rules), refusing what /issue refuses;</li>
+ *   <li>only now is the file read ({@link Upload}); every line is validated,
+ *       and any bad line refuses the whole list;</li>
  *   <li>only then are holders found or created, vouchers issued and the lines
  *       queued, all in this one transaction: nothing is issued unless all of
  *       it is.</li>
@@ -59,6 +61,20 @@ public class VoucherListService {
     public static final int DEFAULT_MAX_ROWS = 200;
     public static final int MAX_REFERENCE = 100;
     public static final int MAX_SENDER_NAME = 200;
+    /** The voucher's {@code sender_phone} column. */
+    public static final int MAX_SENDER_PHONE = 32;
+
+    /**
+     * The uploaded file, read only when {@link #create} needs it: after the
+     * caller's authority, the reference replay and the money terms. A
+     * functional interface so the controller can hand over the multipart part
+     * unread.
+     */
+    @FunctionalInterface
+    public interface Upload {
+        /** The file's bytes, or null when no file was sent. */
+        byte[] read() throws java.io.IOException;
+    }
 
     private final VoucherListRepository lists;
     private final VoucherListRowRepository rows;
@@ -101,7 +117,7 @@ public class VoucherListService {
     public record Created(VoucherListDtos.VoucherListResponse list, boolean replayed) {
     }
 
-    public Created create(UUID tenantId, VoucherListDtos.ListTermsRequest req, byte[] file) {
+    public Created create(UUID tenantId, VoucherListDtos.ListTermsRequest req, Upload file) {
         Merchant merchant = merchantAuthz.requireCallerAdministersMerchant(
                 tenantId, CallerDetails.resolveMerchantId(req.merchantId()));
         VoucherService.requireNotEscrow(merchant);
@@ -115,8 +131,9 @@ public class VoucherListService {
         }
 
         String senderName = cleanSenderName(req.senderName());
+        String senderPhone = cleanSenderPhone(req.senderPhone());
         VoucherService.ListTerms terms = voucherService.prepareListTerms(tenantId, merchant, req.currency());
-        List<VoucherListCsv.Line> lines = VoucherListCsv.parse(file, maxRows, this::canonicalPhone);
+        List<VoucherListCsv.Line> lines = VoucherListCsv.parse(readFile(file), maxRows, this::canonicalPhone);
 
         Map<String, LoyaltyUser> holders = userService.findOrCreatePendingAll(
                 tenantId, lines.stream().map(VoucherListCsv.Line::phone).toList(), merchant.getId());
@@ -128,7 +145,7 @@ public class VoucherListService {
             total = total.add(line.amount());
         }
         List<Voucher> issued = voucherService.issueForList(tenantId, merchant, terms,
-                senderName, req.senderPhone(), recipients);
+                senderName, senderPhone, recipients);
 
         Instant now = Instant.now();
         VoucherList list = new VoucherList();
@@ -255,6 +272,39 @@ public class VoucherListService {
                     "The sender name can be at most " + MAX_SENDER_NAME + " characters.");
         }
         return HtmlSanitizer.stripAll(name);
+    }
+
+    /**
+     * The sender phone, checked BEFORE anything is read or written: it is stored
+     * on every voucher ({@code sender_phone VARCHAR(32)}), canonical when it
+     * parses and as typed when it does not (as /issue), so a longer value would
+     * only fail at the flush, as a 409 that reads like "already done" for a list
+     * that issued nothing.
+     */
+    static String cleanSenderPhone(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String phone = raw.strip();
+        if (phone.length() > MAX_SENDER_PHONE
+                || phone.codePoints().anyMatch(cp -> Character.isISOControl(cp)
+                        || Character.getType(cp) == Character.FORMAT)) {
+            throw LoyaltyException.badRequest("LIST_SENDER_PHONE_INVALID",
+                    "The sender phone must be at most " + MAX_SENDER_PHONE + " characters, on one line.");
+        }
+        return phone;
+    }
+
+    private static byte[] readFile(Upload file) {
+        if (file == null) {
+            return null;
+        }
+        try {
+            return file.read();
+        } catch (java.io.IOException e) {
+            throw LoyaltyException.badRequest("LIST_FILE_UNREADABLE",
+                    "The uploaded file could not be read. Upload it again.");
+        }
     }
 
     private Optional<String> canonicalPhone(String raw) {

@@ -8,6 +8,7 @@ import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.entity.VoucherListRow;
 import com.innbucks.loyaltyservice.exception.LoyaltyDataException;
 import com.innbucks.loyaltyservice.integration.NotificationDeliveryException;
+import com.innbucks.loyaltyservice.integration.NotificationGateway;
 import com.innbucks.loyaltyservice.integration.SmsNotificationClient;
 import com.innbucks.loyaltyservice.integration.WhatsAppNotificationClient;
 import com.innbucks.loyaltyservice.repository.LoyaltyUserRepository;
@@ -49,6 +50,14 @@ import static org.mockito.Mockito.verify;
  * per-line status and the resend, through the real services, repositories,
  * constraints and the sender, with only the WhatsApp and SMS clients standing
  * in. The test drives the sender itself (its tick is off in tests).
+ *
+ * <p><b>Only {@code UserServiceClient} is a {@code @MockitoBean}, exactly as in
+ * {@code BulkVoucherIssueIT} and the other Postgres ITs, so this class shares
+ * their cached application context.</b> Every distinct mock set is a context of
+ * its own, with its own connection pool, and one more took CI's Postgres past
+ * {@code max_connections}. The WhatsApp and SMS clients are therefore plain
+ * mocks behind a {@link NotificationGateway} and a {@link VoucherListDeliveryJob}
+ * built here, over the real repositories and transaction manager.
  */
 class VoucherListPostgresIT extends PostgresIntegrationTestBase {
 
@@ -58,13 +67,15 @@ class VoucherListPostgresIT extends PostgresIntegrationTestBase {
     @Autowired LoyaltyUserRepository users;
     @Autowired VoucherListRowRepository rows;
     @Autowired VoucherListService lists;
-    @Autowired VoucherListDeliveryJob job;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManagerFactory emf;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     @MockitoBean UserServiceClient userServiceClient;
-    @MockitoBean WhatsAppNotificationClient whatsApp;
-    @MockitoBean SmsNotificationClient sms;
+
+    private final WhatsAppNotificationClient whatsApp = org.mockito.Mockito.mock(WhatsAppNotificationClient.class);
+    private final SmsNotificationClient sms = org.mockito.Mockito.mock(SmsNotificationClient.class);
+    private VoucherListDeliveryJob job;
 
     private UUID tenantId;
     private UUID merchantId;
@@ -72,6 +83,11 @@ class VoucherListPostgresIT extends PostgresIntegrationTestBase {
     @BeforeEach
     void seed() {
         reset(whatsApp, sms);
+        // The cell's defaults: 5 attempts, 1 min doubling to 30 min, a 5 min lease.
+        job = new VoucherListDeliveryJob(rows, vouchers, new NotificationGateway(sms, whatsApp, merchants),
+                transactionManager, new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), true, 20, 5,
+                java.time.Duration.ofMinutes(1), java.time.Duration.ofMinutes(30), java.time.Duration.ofMinutes(5),
+                java.time.Duration.ofMinutes(2));
         // Lines left due by another test would be picked up by this test's sends.
         jdbc.update("UPDATE voucher_list_rows SET status = 'FAILED', failure_code = 'VOUCHER_NOT_LIVE', "
                 + "next_attempt_at = NULL WHERE status = 'QUEUED'");
@@ -88,7 +104,7 @@ class VoucherListPostgresIT extends PostgresIntegrationTestBase {
 
     private VoucherListService.Created upload(String reference, String csv) {
         return lists.create(tenantId, new VoucherListDtos.ListTermsRequest(merchantId, reference, null,
-                "Head Office", null), csv.getBytes(StandardCharsets.UTF_8));
+                "Head Office", null), () -> csv.getBytes(StandardCharsets.UTF_8));
     }
 
     private Map<Integer, VoucherListDtos.Row> byLine(UUID listId) {

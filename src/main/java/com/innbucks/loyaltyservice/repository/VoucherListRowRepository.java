@@ -81,6 +81,34 @@ public interface VoucherListRowRepository extends JpaRepository<VoucherListRow, 
     int markFailed(@Param("id") UUID id, @Param("code") String code, @Param("reason") String reason,
                    @Param("now") Instant now);
 
+    /** A line's attempts, as a scalar: readable even when the row cannot be hydrated. */
+    @Query("SELECT r.attempts FROM VoucherListRow r WHERE r.id = :id")
+    Integer findAttempts(@Param("id") UUID id);
+
+    /** A line whose handling threw, with attempts left: one more attempt counted, due again at {@code next}. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        UPDATE VoucherListRow r
+           SET r.attempts = r.attempts + 1, r.nextAttemptAt = :next, r.failureReason = :reason, r.updatedAt = :now
+         WHERE r.id = :id
+           AND r.status = com.innbucks.loyaltyservice.entity.VoucherListRow.Status.QUEUED
+        """)
+    int deferAfterError(@Param("id") UUID id, @Param("reason") String reason, @Param("next") Instant next,
+                        @Param("now") Instant now);
+
+    /** A line whose handling threw on its last attempt: counted and FAILED. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        UPDATE VoucherListRow r
+           SET r.attempts = r.attempts + 1,
+               r.status = com.innbucks.loyaltyservice.entity.VoucherListRow.Status.FAILED,
+               r.failureCode = :code, r.failureReason = :reason, r.nextAttemptAt = NULL, r.updatedAt = :now
+         WHERE r.id = :id
+           AND r.status = com.innbucks.loyaltyservice.entity.VoucherListRow.Status.QUEUED
+        """)
+    int failAfterError(@Param("id") UUID id, @Param("code") String code, @Param("reason") String reason,
+                       @Param("now") Instant now);
+
     /**
      * Puts a list's lines whose MESSAGE failed back in the queue, with a fresh
      * set of attempts. A line that failed because its voucher was revoked,

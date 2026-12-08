@@ -124,6 +124,30 @@ class VoucherListCsvTest {
     }
 
     @Test
+    void aValueUnderAColumnWithNoHeader_isALineError_neverDroppedSilently() {
+        List<VoucherListCsv.LineError> errors = errors("phone,amount,,name\n0771234567,25,Tendai,\n");
+        assertThat(errors).singleElement().satisfies(e -> {
+            assertThat(e.line()).isEqualTo(2);
+            assertThat(e.field()).isEqualTo("line");
+            assertThat(e.message()).isEqualTo("This line has a value in a column with no header. "
+                    + "Name the column (phone, amount or name) or remove the value.");
+        });
+    }
+
+    @Test
+    void aQuoteInsideAnUnquotedValue_isLiteral_andSwallowsNoLaterLine() {
+        List<VoucherListCsv.Line> lines = parse("phone,amount,name\n"
+                + "0771234567,5,Tendai 5\" pizza\n"
+                + "0772345678,6,Rudo\n"
+                + "0773456789,7,\"Moyo, \"\"T\"\"\"\n");
+        assertThat(lines).extracting(VoucherListCsv.Line::lineNumber, VoucherListCsv.Line::name)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(2, "Tendai 5\" pizza"),
+                        org.assertj.core.groups.Tuple.tuple(3, "Rudo"),
+                        org.assertj.core.groups.Tuple.tuple(4, "Moyo, \"T\""));
+    }
+
+    @Test
     void aFileThatIsNotUtf8_isRefused() {
         byte[] latin1 = "phone,amount,name\n0771234567,25,René\n".getBytes(StandardCharsets.ISO_8859_1);
         assertThatThrownBy(() -> VoucherListCsv.parse(latin1, 200, ZW))

@@ -3468,7 +3468,8 @@ phone came from a real payment; on this path no payment exists.
 **`POST /loyalty/shops/{shopId}/balance-lookup` (`{ "phoneNumber" }`) tells a
 till what a customer can pay with points there, before the checkout.**
 `TillBalanceService`. Same roles and shop pin as guest checkout: both go
-through `ShopController.requireTillShop`, so they cannot drift.
+through `ShopController.requireTillShop`, so they cannot drift (including the
+merchant admin's ownership check, FC-93, below).
 
 - **Read-only, deliberately.** It never creates a projection or a wallet and
   never calls `spendabilityOf`, which heals and can register a phone through
@@ -3515,6 +3516,64 @@ backend could not refund through the API. `TillReversalGuard`, before
   its row lock: none of them changes after the row is written, so no race.
   `loyalty.till.pos_key_reversal{outcome}` counts allowed / not_own / too_old.
 - Pinned by `TillBalanceAndPosReversalIT` (real JWTs and Postgres).
+
+## A merchant admin uses the till only at its own business's shops (FC-93, 2026-12-08)
+
+**A caller whose token names neither a merchant nor a shop must administer the
+shop's merchant (`MerchantAuthz.requireCallerAdministersMerchant`) before
+`POST /loyalty/shops/{shopId}/guest-checkout` or `/balance-lookup` reads or
+writes anything about a customer.** `ShopController.requireTillShop` used to
+load the shop in the caller's tenant and pin only a token with a `merchantId` or
+`shopId` claim. A MERCHANT_ADMIN carries neither (it acts for its organization),
+and a tenant can hold merchants of several businesses (see "Tenant-wide reports
+are narrowed"). So business A's admin, at business B's shop, read any phone's
+points and account status, and ran a cash-only checkout that credited points B
+is invoiced for: only a checkout with a points part reached the burn's own
+merchant check. Owner's go, 2026-12-08.
+
+- **Who is checked, and how:**
+  - a token with NEITHER claim: a MERCHANT_ADMIN passes for a merchant its
+    organization owns, else `403 NOT_MERCHANT_OWNER` "You can only act on
+    merchants you administer."; SUPER_ADMIN is exempt inside `MerchantAuthz`;
+    an unowned merchant (`organization_id IS NULL`) is SUPER_ADMIN's only, as
+    everywhere else; a merchant admin acting for no organization is refused;
+  - a shop-staff token with no claims (a SHOP_ADMIN or SHOP_USER whose
+    user-service row carries no loyalty merchant) is refused the same way. It
+    used to reach every shop of the tenant;
+  - a token WITH a claim (a merchant-wide POS key, a store key, a cashier, a
+    supervisor, a promoted shop admin) keeps today's pins and codes exactly
+    (`SHOP_NOT_OWNED`, `NOT_SHOP_MEMBER`) and costs no extra query.
+- **The check comes before anything else in the handler**: no customer read, no
+  staff-registry pre-load, no checkout, no balance. The 404 for an unknown shop
+  still comes first (the shop is loaded to learn its merchant).
+- **A brand tenant run by one business sees no difference**: its admin's
+  organization owns every merchant under the brand. A till acting on its own
+  merchant's shops sees no difference either, so POS guide v2.4 is unchanged; its
+  §1.2 already says a MERCHANT_ADMIN may only name merchants its business owns
+  (`NOT_MERCHANT_OWNER`).
+- **The other till endpoints were already scoped, and stay as they are:**
+  `POST /loyalty/transactions` (the controller), `POST /loyalty/transactions/{id}/reverse`
+  (`TransactionService.doReverse`), `POST /loyalty/redeem` (`RedemptionService`),
+  `POST /loyalty/vouchers/redeem` (`requireMayRedeemAt` on the staff path),
+  `POST /loyalty/vouchers/{id}/revoke`, `POST /loyalty/qr/issue` and
+  `/qr/status` (`QrService`), `GET /loyalty/transactions/my-shop?shopId=`
+  (`requireCallerMayReadShop`), voucher issue, purchase and lists. The rest
+  take no shop or merchant (`by-phone/{phone}/active`, `codes/{code}/viewed`,
+  `redemption-rate`). **A new till endpoint that takes a shop or merchant from
+  the URL or body goes through `requireTillShop` or `MerchantAuthz` too.**
+- **Not changed, stated:** the shop metadata reads (`GET /loyalty/shops`,
+  `/loyalty/shops/{id}`, `/loyalty/shops/merchant/{merchantId}`) still show a
+  merchant admin every shop of the tenant (names and addresses, no customer
+  data). Narrowing them is its own change.
+- **Deploy:** loyalty-service alone, no migration. Before it, check
+  `SELECT count(*) FROM merchants WHERE organization_id IS NULL;`: a merchant
+  admin using the till at such a merchant's shop is refused from now on, as it
+  already is on every other merchant-admin write there. Rollback is a clean
+  `set image` (and reopens the hole).
+- Pinned by `TillShopMerchantScopeTest` (the real `MerchantAuthz`, every token
+  shape), `ShopControllerSecurityTest` (`merchant_admin_*`, the real chain) and
+  `TillMerchantShopScopeIT` (real JWTs and Postgres; fails on the old code with
+  a 201 at the other business's shop).
 
 ## A till's reference is the till's own: no customer can plant one (FC-78, 2026-12-08)
 

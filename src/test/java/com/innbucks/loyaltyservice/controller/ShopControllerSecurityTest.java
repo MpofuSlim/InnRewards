@@ -2,12 +2,15 @@ package com.innbucks.loyaltyservice.controller;
 
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.EarnChannel;
+import com.innbucks.loyaltyservice.entity.Merchant;
 import com.innbucks.loyaltyservice.entity.Shop;
+import com.innbucks.loyaltyservice.repository.MerchantRepository;
 import com.innbucks.loyaltyservice.service.ShopCheckoutService;
 import com.innbucks.loyaltyservice.service.ShopService;
 import com.innbucks.loyaltyservice.testsupport.ControllerSecurityTestBase;
 import com.innbucks.loyaltyservice.testsupport.TestJwtFactory;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -36,6 +39,7 @@ class ShopControllerSecurityTest extends ControllerSecurityTestBase {
 
     @MockitoBean ShopService shopService;
     @MockitoBean ShopCheckoutService shopCheckoutService;
+    @Autowired MerchantRepository merchantRepository;
 
     private static final String VALID_SHOP_BODY = """
             {"merchantId":"b4c0d2e3-2345-6789-abcd-ef0123456789","name":"Avondale"}
@@ -326,12 +330,12 @@ class ShopControllerSecurityTest extends ControllerSecurityTestBase {
 
     @Test
     void merchant_admin_guest_checkout_needs_no_body_merchant_id() throws Exception {
-        // MERCHANT_ADMIN carries no merchantId claim. With the field gone from the
-        // request, the merchant is taken from the shop and the caller is scoped purely
-        // by tenant membership — so a tenant member checks out without a 403.
+        // MERCHANT_ADMIN carries no merchantId claim. The merchant is taken from the
+        // shop, and the caller must administer it: its organization owns the merchant
+        // (FC-93), so the checkout goes through without a body merchantId.
         UUID tenantId = newTenant("shop-guest-ma");
         joinTenant(tenantId, "admin@test.local");
-        UUID merchantId = UUID.randomUUID();
+        UUID merchantId = merchantOf(tenantId, TestJwtFactory.DEFAULT_ORGANIZATION);
         UUID shopId = UUID.randomUUID();
         UUID loyaltyUserId = UUID.randomUUID();
 
@@ -352,5 +356,46 @@ class ShopControllerSecurityTest extends ControllerSecurityTestBase {
                         .content(VALID_GUEST_BODY))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.merchantId").value(merchantId.toString()));
+    }
+
+    // FC-93: a tenant holds merchants of several businesses. Tenant membership is
+    // not enough: a merchant admin uses the till only at shops of merchants its own
+    // organization owns, and is refused before any customer is read or written.
+    @Test
+    void merchant_admin_cannot_check_out_at_another_businesss_shop() throws Exception {
+        UUID tenantId = newTenant("shop-guest-ma-other");
+        joinTenant(tenantId, "admin@test.local");
+        UUID otherBusinessMerchant = merchantOf(tenantId, UUID.randomUUID());
+        UUID shopId = UUID.randomUUID();
+        when(shopService.get(any(), eq(shopId)))
+                .thenReturn(new Dtos.ShopResponse(shopId, tenantId, otherBusinessMerchant,
+                        "Someone Else's Outlet", "addr", Shop.Status.ACTIVE, Instant.now()));
+
+        String admin = jwt("admin@test.local", "MERCHANT_ADMIN");
+        mockMvc.perform(post("/loyalty/shops/{shopId}/guest-checkout", shopId)
+                        .header("Authorization", bearer(admin))
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(VALID_GUEST_BODY))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("NOT_MERCHANT_OWNER"));
+        mockMvc.perform(post("/loyalty/shops/{shopId}/balance-lookup", shopId)
+                        .header("Authorization", bearer(admin))
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"phoneNumber":"+263771234567"}
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("NOT_MERCHANT_OWNER"));
+        org.mockito.Mockito.verifyNoInteractions(shopCheckoutService);
+    }
+
+    private UUID merchantOf(UUID tenantId, UUID organizationId) {
+        Merchant m = new Merchant();
+        m.setTenantId(tenantId);
+        m.setName("Merchant " + UUID.randomUUID());
+        m.setOrganizationId(organizationId);
+        return merchantRepository.save(m).getId();
     }
 }

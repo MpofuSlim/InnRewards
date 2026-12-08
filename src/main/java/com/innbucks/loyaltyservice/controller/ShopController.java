@@ -49,13 +49,16 @@ public class ShopController {
     private final com.innbucks.loyaltyservice.integration.GuestCheckoutNotifier guestCheckoutNotifier;
     private final com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral;
     private final com.innbucks.loyaltyservice.service.TillBalanceService tillBalance;
+    private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
 
     public ShopController(ShopService shops, TenantContext tenantContext, ShopCheckoutService shopCheckout,
                           com.innbucks.loyaltyservice.integration.GuestCheckoutNotifier guestCheckoutNotifier,
                           com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral,
-                          com.innbucks.loyaltyservice.service.TillBalanceService tillBalance) {
+                          com.innbucks.loyaltyservice.service.TillBalanceService tillBalance,
+                          com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz) {
         this.eligibilityDeferral = eligibilityDeferral;
         this.tillBalance = tillBalance;
+        this.merchantAuthz = merchantAuthz;
         this.shops = shops;
         this.tenantContext = tenantContext;
         this.shopCheckout = shopCheckout;
@@ -632,9 +635,8 @@ public class ShopController {
         Dtos.ShopResponse shop = shops.get(tenantId, shopId);
         // The merchant is taken from the SHOP itself (a shop belongs to exactly one
         // merchant). Ownership guard: a merchant-scoped caller (SHOP_ADMIN/SHOP_USER
-        // carry merchantId in the JWT) may only act through its OWN shops.
-        // MERCHANT_ADMIN/SUPER_ADMIN are tenant-scoped (currentMerchantId() is null)
-        // and already bounded by the tenant-scoped shop load above.
+        // and POS keys carry merchantId in the JWT) may only act through its OWN
+        // shops. A caller with no merchant or shop on its token is the next block.
         UUID callerMerchantId = CallerDetails.currentMerchantId();
         if (callerMerchantId != null && !callerMerchantId.equals(shop.merchantId())) {
             throw LoyaltyException.forbidden("SHOP_NOT_OWNED", "shop does not belong to your merchant");
@@ -647,6 +649,16 @@ public class ShopController {
         UUID callerShopId = CallerDetails.currentShopId();
         if (callerShopId != null && !callerShopId.equals(shopId)) {
             throw LoyaltyException.forbidden("NOT_SHOP_MEMBER", "You can only access shops you are assigned to.");
+        }
+        // A caller with NEITHER on its token (a MERCHANT_ADMIN, which acts for its
+        // organization) must administer the shop's merchant (FC-93). A tenant can
+        // hold merchants of several businesses, and the tenant-scoped load above
+        // let a merchant admin read any shop's customers' balances and credit
+        // points the other business is invoiced for; a cash-only checkout never
+        // reached the burn's merchant check. 403 NOT_MERCHANT_OWNER, before any
+        // customer is read or written. SUPER_ADMIN is exempt inside MerchantAuthz.
+        if (callerMerchantId == null && callerShopId == null) {
+            merchantAuthz.requireCallerAdministersMerchant(tenantId, shop.merchantId());
         }
         return shop;
     }
@@ -721,7 +733,9 @@ public class ShopController {
                             })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "Not this till's shop",
+                    description = "Not this till's shop: another outlet (NOT_SHOP_MEMBER), another merchant's "
+                            + "shop for a token naming a merchant (SHOP_NOT_OWNED), or a shop of a merchant a "
+                            + "MERCHANT_ADMIN's business does not own (NOT_MERCHANT_OWNER)",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -736,6 +750,13 @@ public class ShopController {
                                             {
                                               "code": "SHOP_NOT_OWNED",
                                               "message": "shop does not belong to your merchant",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Another business's shop", value = """
+                                            {
+                                              "code": "NOT_MERCHANT_OWNER",
+                                              "message": "You can only act on merchants you administer.",
                                               "data": null
                                             }
                                             """)
@@ -785,8 +806,9 @@ public class ShopController {
                           "the server generates one, and a resend is a second sale.\n\n" +
                           "The merchant is derived from the shop, so it is NOT in the request body. The caller " +
                           "must own the shop: SHOP_ADMIN/SHOP_USER must carry the shop's merchant in their " +
-                          "JWT, and when their JWT names a shop it must be THIS shop; MERCHANT_ADMIN/" +
-                          "SUPER_ADMIN are scoped by tenant membership. The phone is staff-typed, so a staff " +
+                          "JWT, and when their JWT names a shop it must be THIS shop; a MERCHANT_ADMIN only " +
+                          "at shops of merchants its business owns (NOT_MERCHANT_OWNER); SUPER_ADMIN at any " +
+                          "shop in the tenant. The phone is staff-typed, so a staff " +
                           "member cannot earn to their own phone (SELF_EARN) or a colleague's (STAFF_RECIPIENT).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -873,7 +895,8 @@ public class ShopController {
                     description = "Missing or invalid bearer token"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
                     description = "Caller's role can't check out, the shop isn't under the caller's merchant "
-                            + "(SHOP_NOT_OWNED) or isn't the caller's own outlet (NOT_SHOP_MEMBER), the phone "
+                            + "(SHOP_NOT_OWNED) or isn't the caller's own outlet (NOT_SHOP_MEMBER), its merchant "
+                            + "isn't one a MERCHANT_ADMIN's business owns (NOT_MERCHANT_OWNER), the phone "
                             + "is the caller's own (SELF_EARN) or a staff member's of this merchant "
                             + "(STAFF_RECIPIENT), or — for a points part — the customer can't spend yet "
                             + "(USER_PENDING) or is blocked (USER_BLOCKED).",
@@ -890,6 +913,13 @@ public class ShopController {
                                             {
                                               "code": "NOT_SHOP_MEMBER",
                                               "message": "You can only access shops you are assigned to.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Another business's shop", value = """
+                                            {
+                                              "code": "NOT_MERCHANT_OWNER",
+                                              "message": "You can only act on merchants you administer.",
                                               "data": null
                                             }
                                             """),

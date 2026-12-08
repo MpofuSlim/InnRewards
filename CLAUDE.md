@@ -4275,6 +4275,23 @@ changed-files scan of a broken import can stay quiet while the full scan on
 `master` reports dozens of phantom problems, which hides the breakage in
 exactly the place it would be noticed.
 
+## The POS integration guide v2.4 is pinned by tests (FC-62, 2026-12-08)
+
+**`PosGuideV24ShapeTest` (no database) and `PosGuideV24ContractIT` (Postgres,
+CI) pin what the POS Integration Guide v2.4, the PDF already sent to till
+partners, promises for every till call** (`/auth/pos/token` excepted, it lives
+in user-service): who may call each endpoint, the request and response field
+names, the request limits it quotes, the success messages, the error codes, a
+same-reference retry that spends nothing, a voucher code read the same with
+spaces or hyphens, voucher uses kept out of the shop feed, and no till endpoint
+documenting a 422.
+
+- **Never edit them to make a change pass.** A failure means the change breaks
+  an integration built from that guide. Keep the promise, or issue a new guide
+  version first and move the tests to it in the same PR, telling Tawanda.
+- A change to a till endpoint (a role, a field, a code, a limit) is a guide
+  change: run both before opening the PR.
+
 ## Local build (no Docker in some sandboxes)
 
 `@SpringBootTest`/Testcontainers need a Docker daemon; where absent, write

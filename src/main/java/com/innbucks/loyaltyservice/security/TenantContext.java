@@ -69,6 +69,25 @@ public class TenantContext {
         return requireTenant().getId();
     }
 
+    /**
+     * The tenant for an invoice WRITE ({@code POST /loyalty/invoices/generate}
+     * and {@code /{id}/pay}, FC-80). Those admit only fee authority (SUPER_ADMIN
+     * or {@code loyalty-fees:manage}): InnBucks finance staff who bill every
+     * tenant and are a member of none, as on {@code /loyalty/fees/**}. For them
+     * that authority stands in for membership; the header is still required and
+     * resolved, and the merchant or invoice is still checked against it. Any
+     * other caller gets exactly {@link #requireTenantId()}.
+     *
+     * <p>Not cached: a later {@link #requireTenant()} in the same request still
+     * runs the membership check.
+     */
+    public UUID requireTenantIdForBilling() {
+        if (!FeesPermissions.callerMaySetFees()) {
+            return requireTenantId();
+        }
+        return resolveFromHeaders().getId();
+    }
+
     private Tenant resolveFromHeaders() {
         String idHeader = request.getHeader("X-Tenant-Id");
         if (idHeader != null && !idHeader.isBlank()) {

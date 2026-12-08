@@ -22,18 +22,30 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
     List<Invoice> findByMerchantIdInOrderByPeriodEndDesc(java.util.Collection<UUID> merchantIds);
 
     /**
-     * Which of {@code merchantIds} already have an invoice for exactly this
-     * period — the invoice run's "already billed" check, asked once per billing
-     * period instead of once per merchant. Same predicate as
-     * {@link #findByMerchantIdAndPeriodStartAndPeriodEnd}.
+     * The earliest-starting invoice of the merchant that covers any day of
+     * {@code [periodStart, periodEnd]} (both inclusive), if one does. "Already
+     * invoiced" for the nightly run's write and for a manual generate (FC-80):
+     * no day is billed twice, whichever cycle or custom period billed it first.
+     */
+    Optional<Invoice> findFirstByMerchantIdAndPeriodStartLessThanEqualAndPeriodEndGreaterThanEqualOrderByPeriodStartAsc(
+            UUID merchantId, LocalDate periodEnd, LocalDate periodStart);
+
+    default Optional<Invoice> findOverlapping(UUID merchantId, LocalDate periodStart, LocalDate periodEnd) {
+        return findFirstByMerchantIdAndPeriodStartLessThanEqualAndPeriodEndGreaterThanEqualOrderByPeriodStartAsc(
+                merchantId, periodEnd, periodStart);
+    }
+
+    /**
+     * {@code [merchantId, periodStart, periodEnd]} of every invoice of
+     * {@code merchantIds} (never an empty set) that ends on or after
+     * {@code from}: the nightly run's "already invoiced" pre-load, one query for
+     * every merchant and every period it looks at (FC-80).
      */
     @org.springframework.data.jpa.repository.Query("""
-        SELECT DISTINCT i.merchantId FROM Invoice i
-        WHERE i.merchantId IN :merchantIds
-          AND i.periodStart = :periodStart AND i.periodEnd = :periodEnd
+        SELECT i.merchantId, i.periodStart, i.periodEnd FROM Invoice i
+        WHERE i.merchantId IN :merchantIds AND i.periodEnd >= :from
         """)
-    List<UUID> findMerchantIdsInvoicedFor(
+    List<Object[]> findPeriodsEndingOnOrAfter(
             @org.springframework.data.repository.query.Param("merchantIds") java.util.Collection<UUID> merchantIds,
-            @org.springframework.data.repository.query.Param("periodStart") LocalDate periodStart,
-            @org.springframework.data.repository.query.Param("periodEnd") LocalDate periodEnd);
+            @org.springframework.data.repository.query.Param("from") LocalDate from);
 }

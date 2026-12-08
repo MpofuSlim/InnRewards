@@ -55,10 +55,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * A PARTNER voucher's code in the reports (FC-79, owner decision 2026-12-08:
- * "hide them, show the last 4"): the report rows, the single-voucher detail, the
- * CSV export and the fraud feed withhold it from everyone but SUPER_ADMIN, with
- * its last 4 instead, and the report search never matches it for them. An
+ * A PARTNER voucher's code in the reports (FC-79, owner decisions 2026-12-08:
+ * "hide them, show the last 4", then the last 4 for the escrow merchant's own
+ * staff only): the report rows, the single-voucher detail, the CSV export and
+ * the fraud feed withhold it from everyone but SUPER_ADMIN, and the report
+ * search never matches it for them. The mapper sets the last 4 wherever the
+ * code is withheld; the CSV and the fraud feed keep it only for a merchant
+ * scope holding the voucher's merchant (the report rows and detail are scoped
+ * by the controller: {@code PartnerVoucherCodeReportControllerTest}). An
  * ordinary voucher is unaffected.
  */
 class PartnerVoucherCodeReportsTest {
@@ -121,16 +125,6 @@ class PartnerVoucherCodeReportsTest {
     }
 
     @Test
-    void reportRows_readOnlyAccess_keepsTheLast4_whenItsCodesAreRemoved() {
-        as("ROLE_PRODUCT_OFFICER", ReportsPermissions.READ);
-        List<VoucherDetail> rows = reporting.vouchersForTenant(TENANT, null, null, null, null,
-                VoucherReportFilters.none(), PageRequest.of(0, 20)).withoutCodes().vouchers().getContent();
-
-        assertThat(rows).extracting(VoucherDetail::code).containsOnlyNulls();
-        assertThat(rows).extracting(VoucherDetail::codeLast4).containsExactly("8368", null);
-    }
-
-    @Test
     void theDetail_theEscrowMerchantsAdmin_getsTheLast4_superAdminTheCode() {
         as("ROLE_SHOP_ADMIN");
         VoucherDetail asStaff = reporting.voucherDetail(TENANT, partnerVoucher.getId());
@@ -147,9 +141,9 @@ class PartnerVoucherCodeReportsTest {
     // ------------------------------------------------------------ CSV
 
     @Test
-    void theCsv_appendsCodeLast4AtTheEnd_andWithholdsThePartnerCode() {
+    void theCsv_appendsCodeLast4AtTheEnd_andGivesItToTheEscrowMerchantsStaff() {
         as("ROLE_MERCHANT_ADMIN");
-        List<String> lines = csv(false);
+        List<String> lines = csv(false, Set.of(ESCROW, ORDINARY));
 
         assertThat(lines.get(0)).endsWith(",redeemScope,codeLast4");
         String partnerRow = row(lines, partnerVoucher);
@@ -162,12 +156,26 @@ class PartnerVoucherCodeReportsTest {
     }
 
     @Test
-    void theCsv_forReadOnlyAccess_keepsThePartnerLast4() {
+    void theCsv_forAnotherMerchantOrTheWholeTenant_hasNoLast4() {
+        // FC-79 follow-up: the last 4 are the escrow merchant's own staff's alone.
+        as("ROLE_MERCHANT_ADMIN");
+        assertThat(row(csv(false, Set.of(ORDINARY)), partnerVoucher)).endsWith(",").doesNotContain("8368");
+        as("ROLE_TENANT_ADMIN");
+        assertThat(row(csv(false, null), partnerVoucher)).endsWith(",").doesNotContain("8368");
+        // The overload without a scope gives nobody the last 4.
+        as("ROLE_MERCHANT_ADMIN");
+        StringWriter out = new StringWriter();
+        reporting.writeVoucherCsv(out, "TENANT", TENANT, null, null, null, null, null, null, false);
+        assertThat(row(out.toString().lines().toList(), partnerVoucher)).doesNotContain("8368");
+    }
+
+    @Test
+    void theCsv_forReadOnlyAccess_hasNoCodeAndNoLast4() {
         as("ROLE_PRODUCT_OFFICER", ReportsPermissions.READ);
-        List<String> lines = csv(true);
+        List<String> lines = csv(true, null);
 
         assertThat(column(row(lines, partnerVoucher), 1)).isEmpty();
-        assertThat(row(lines, partnerVoucher)).endsWith(",****8368");
+        assertThat(row(lines, partnerVoucher)).endsWith(",").doesNotContain("8368");
         assertThat(column(row(lines, ordinaryVoucher), 1)).isEmpty();
         assertThat(row(lines, ordinaryVoucher)).endsWith(",");
     }
@@ -175,7 +183,7 @@ class PartnerVoucherCodeReportsTest {
     @Test
     void theCsv_forSuperAdmin_carriesEveryCode_andABlankLastColumn() {
         as("ROLE_SUPER_ADMIN", ReportsPermissions.READ);
-        List<String> lines = csv(false);
+        List<String> lines = csv(false, null);
 
         assertThat(column(row(lines, partnerVoucher), 1)).isEqualTo("4829-1376-0512-8368");
         assertThat(row(lines, partnerVoucher)).endsWith(",");
@@ -198,7 +206,7 @@ class PartnerVoucherCodeReportsTest {
     }
 
     @Test
-    void fraud_theWholeTenant_withholdsOnlyThePartnerCode_inOneLookup() {
+    void fraud_theWholeTenant_withholdsThePartnerCode_withNoLast4_inOneLookup() {
         as("ROLE_TENANT_ADMIN");
         when(fraud.findTop100ByTenantIdOrderByCreatedAtDesc(TENANT)).thenReturn(List.of(
                 attempt(PARTNER_CODE, ORDINARY, FraudAttempt.Reason.INVALID_CODE),
@@ -207,12 +215,23 @@ class PartnerVoucherCodeReportsTest {
 
         List<Dtos.FraudAttemptResponse> rows = reporting.recentFraud(TENANT, null);
         assertThat(rows).extracting(Dtos.FraudAttemptResponse::voucherCode).containsExactly(null, ORDINARY_CODE);
-        assertThat(rows).extracting(Dtos.FraudAttemptResponse::voucherCodeLast4).containsExactly("8368", null);
+        assertThat(rows).extracting(Dtos.FraudAttemptResponse::voucherCodeLast4).containsOnlyNulls();
         verify(vouchers).findOwnersByCodeIn(anyCollection());
+    }
 
-        // Read-only access then loses every code, but keeps the partner's last 4.
-        assertThat(rows.stream().map(Dtos.FraudAttemptResponse::withoutCode).toList())
-                .extracting(Dtos.FraudAttemptResponse::voucherCodeLast4).containsExactly("8368", null);
+    @Test
+    void fraud_anotherMerchantsAdmin_getsNoLast4_ofAPartnerCodeRefusedAtItsTill() {
+        // A partner voucher presented at ANOTHER merchant's till: filed under that
+        // merchant, whose admin is not the partner merchant's staff.
+        as("ROLE_MERCHANT_ADMIN");
+        Set<UUID> scope = Set.of(ORDINARY);
+        when(fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(TENANT, scope)).thenReturn(List.of(
+                attempt(PARTNER_CODE, ORDINARY, FraudAttempt.Reason.INVALID_CODE)));
+        owners();
+
+        Dtos.FraudAttemptResponse row = reporting.recentFraud(TENANT, scope).get(0);
+        assertThat(row.voucherCode()).isNull();
+        assertThat(row.voucherCodeLast4()).isNull();
     }
 
     @Test
@@ -254,9 +273,10 @@ class PartnerVoucherCodeReportsTest {
                 PageRequest.of(0, 20)).vouchers().getContent();
     }
 
-    private List<String> csv(boolean withholdCodes) {
+    private List<String> csv(boolean withholdCodes, Set<UUID> last4Merchants) {
         StringWriter out = new StringWriter();
-        reporting.writeVoucherCsv(out, "TENANT", TENANT, null, null, null, null, null, null, withholdCodes);
+        reporting.writeVoucherCsv(out, "TENANT", TENANT, null, null, null, null, null, null, withholdCodes,
+                last4Merchants);
         return out.toString().lines().toList();
     }
 

@@ -45,15 +45,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * A PARTNER voucher's code on the staff and customer reads (FC-79, owner
- * decision 2026-12-08: "hide them, show the last 4").
+ * decisions 2026-12-08: "hide them, show the last 4", then the last 4 for the
+ * escrow merchant's own staff only).
  *
- * <p>The escrow merchant's own admin, another merchant's admin and read-only
- * access all get {@code code: null} and {@code codeLast4}; SUPER_ADMIN and the
- * holder on their own customer session get the code; an ordinary voucher is
- * unaffected and gains no key; and the till's view (SHOP_USER) is byte-for-byte
- * what it was. Driven through the real handlers, the real
- * {@link VoucherService#toResponse} mapper (the one place the rule lives) and
- * the real {@link VoucherCodeVisibility}; the repositories behind them are stubs.
+ * <p>The escrow merchant's own admins get {@code code: null} and
+ * {@code codeLast4}; another merchant's admin, a staff token carrying the
+ * holder's phone, TENANT_ADMIN and read-only access get neither; SUPER_ADMIN
+ * and the holder on their own customer session get the code; an ordinary
+ * voucher is unaffected and gains no key; and the till's view (SHOP_USER) is
+ * byte-for-byte what it was. Driven through the real handlers, the real
+ * {@link VoucherService#toResponse} mapper and the real
+ * {@link VoucherCodeVisibility}; the repositories behind them are stubs.
  */
 class PartnerVoucherCodeReadsTest {
 
@@ -150,13 +152,72 @@ class PartnerVoucherCodeReadsTest {
     }
 
     @Test
-    void aStaffTokenCarryingTheHoldersPhone_getsTheLast4_notTheCode() throws Exception {
+    void theEscrowMerchantsStaff_carryingTheHoldersPhone_getTheLast4_notTheCode() throws Exception {
         as(HOLDER, ESCROW, "ROLE_SHOP_ADMIN");
         readable(ESCROW);
 
         byPhone()
                 .andExpect(jsonPath("$.data.content[0].code").value(nullValue()))
                 .andExpect(jsonPath("$.data.content[0].codeLast4").value("8368"));
+    }
+
+    // ------------------------------------------------------------ FC-79 follow-up: nobody else gets the last 4
+
+    @Test
+    void anotherMerchantsAdmin_getsNeitherTheCodeNorTheLast4() throws Exception {
+        as(STAFF, null, "ROLE_MERCHANT_ADMIN");
+        readable(ORDINARY);
+
+        byPhone()
+                .andExpect(jsonPath("$.data.content[0].code").value(nullValue()))
+                .andExpect(jsonPath("$.data.content[0].codeLast4").doesNotExist())
+                .andExpect(jsonPath("$.data.content[0].value").value(20.0))
+                .andExpect(jsonPath("$.data.content[1].code").value(ORDINARY_CODE));
+    }
+
+    @Test
+    void anotherMerchantsStaff_carryingTheHoldersPhone_getNeither() throws Exception {
+        as(HOLDER, ORDINARY, "ROLE_SHOP_ADMIN");
+        readable(ORDINARY);
+
+        byPhone()
+                .andExpect(jsonPath("$.data.content[0].code").value(nullValue()))
+                .andExpect(jsonPath("$.data.content[0].codeLast4").doesNotExist());
+    }
+
+    @Test
+    void aWholeTenantCaller_getsNeither_butKeepsEveryOrdinaryCode() throws Exception {
+        // readable null = every merchant, so nobody's own staff. In production the
+        // only such callers on these reads are SUPER_ADMIN (who gets the code) and
+        // read-only access (no code at all); this pins the rule for any other.
+        as(STAFF, null, "ROLE_TENANT_ADMIN");
+        when(merchantAuthz.readableMerchants(TENANT)).thenReturn(null);
+
+        mvc.perform(get("/loyalty/reports/user/phone/{phone}", HOLDER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeVouchers[0].code").value(nullValue()))
+                .andExpect(jsonPath("$.data.activeVouchers[0].codeLast4").doesNotExist())
+                .andExpect(jsonPath("$.data.activeVouchers[1].code").value(ORDINARY_CODE));
+        mvc.perform(get("/loyalty/vouchers").param("status", "ISSUED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].code").value(nullValue()))
+                .andExpect(jsonPath("$.data.content[0].codeLast4").doesNotExist())
+                .andExpect(jsonPath("$.data.content[1].code").value(ORDINARY_CODE));
+    }
+
+    @Test
+    void anotherMerchantsAdmin_getsNeither_onTheDashboardOrTheListByStatus() throws Exception {
+        as(STAFF, null, "ROLE_MERCHANT_ADMIN");
+        readable(ORDINARY);
+
+        mvc.perform(get("/loyalty/reports/user/phone/{phone}", HOLDER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeVouchers[0].code").value(nullValue()))
+                .andExpect(jsonPath("$.data.activeVouchers[0].codeLast4").doesNotExist());
+        mvc.perform(get("/loyalty/vouchers").param("status", "ISSUED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].codeLast4").doesNotExist())
+                .andExpect(jsonPath("$.data.content[1].code").value(ORDINARY_CODE));
     }
 
     @Test
@@ -215,14 +276,14 @@ class PartnerVoucherCodeReadsTest {
     }
 
     @Test
-    void byStatus_readOnlyAccess_seesNoCode_butAPartnerVouchersLast4() throws Exception {
+    void byStatus_readOnlyAccess_seesNoCode_andNoLast4() throws Exception {
         as(null, null, "ROLE_PRODUCT_OFFICER", ReportsPermissions.READ);
         when(merchantAuthz.readableMerchants(TENANT)).thenReturn(null);
 
         mvc.perform(get("/loyalty/vouchers").param("status", "ISSUED"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].code").value(nullValue()))
-                .andExpect(jsonPath("$.data.content[0].codeLast4").value("8368"))
+                .andExpect(jsonPath("$.data.content[0].codeLast4").doesNotExist())
                 .andExpect(jsonPath("$.data.content[1].code").value(nullValue()))
                 .andExpect(jsonPath("$.data.content[1].codeLast4").doesNotExist());
     }

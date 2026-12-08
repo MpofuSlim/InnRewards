@@ -640,10 +640,16 @@ public class VoucherPurchaseService {
      * holder phone: then nothing was sent, and this response is the only way
      * the code reaches the buyer. Merchant admins and SUPER_ADMIN are
      * unchanged.
+     *
+     * <p>Nor once the voucher has been TRANSFERRED (FC-79 follow-up, owner
+     * decision 2026-12-08): a transfer rotates the code to the new holder, so
+     * a cashier re-polling a printed voucher's order would otherwise read the
+     * new holder's code. The stored {@code transferred_at} decides.
      */
     static Dtos.VoucherResponse forCaller(Voucher v) {
         Dtos.VoucherResponse response = VoucherService.toResponse(v);
-        return isShopStaffOnly() && sentToHolder(v) ? response.withoutCode() : response;
+        return isShopStaffOnly() && (sentToHolder(v) || v.getTransferredAt() != null)
+                ? response.withoutCode() : response;
     }
 
     /** Whether issuing this voucher sent its code to the holder's phone. */

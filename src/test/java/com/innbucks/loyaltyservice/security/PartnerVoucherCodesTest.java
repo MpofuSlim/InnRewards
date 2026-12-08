@@ -7,6 +7,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.util.Arrays;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -15,7 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Who may read a PARTNER voucher's code (FC-79, owner decision 2026-12-08:
  * "hide them, show the last 4"): SUPER_ADMIN, and the holder on their own
  * customer session. Everyone else, the escrow merchant's own admins included,
- * gets the last 4. An ordinary voucher is never affected.
+ * has it withheld. Of those, only the escrow merchant's own staff get the last
+ * 4 (FC-79 follow-up, 2026-12-08). An ordinary voucher is never affected.
  */
 class PartnerVoucherCodesTest {
 
@@ -94,6 +96,19 @@ class PartnerVoucherCodesTest {
         assertThat(PartnerVoucherCodes.last4("1234")).isNull();
         assertThat(PartnerVoucherCodes.last4("")).isNull();
         assertThat(PartnerVoucherCodes.last4(null)).isNull();
+    }
+
+    @Test
+    void last4Shown_onlyToACallerWhoseReadableMerchantsHoldTheVouchersMerchant() {
+        UUID escrow = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        assertThat(PartnerVoucherCodes.last4Shown(Set.of(escrow), escrow)).as("its own staff").isTrue();
+        assertThat(PartnerVoucherCodes.last4Shown(Set.of(other, escrow), escrow)).as("an org of several").isTrue();
+        assertThat(PartnerVoucherCodes.last4Shown(Set.of(other), escrow)).as("another merchant").isFalse();
+        assertThat(PartnerVoucherCodes.last4Shown(Set.of(), escrow)).as("nothing readable").isFalse();
+        // null = every merchant (TENANT_ADMIN, PLATFORM_ADMIN, read-only access): nobody's own staff.
+        assertThat(PartnerVoucherCodes.last4Shown(null, escrow)).as("the whole tenant").isFalse();
+        assertThat(PartnerVoucherCodes.last4Shown(Set.of(escrow), null)).as("no merchant on the row").isFalse();
     }
 
     private static void as(String phone, String... authorities) {

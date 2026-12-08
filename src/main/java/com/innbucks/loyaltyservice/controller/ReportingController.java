@@ -78,10 +78,20 @@ public class ReportingController {
      * named, the caller's readable merchants ({@code null} = every merchant, for
      * SUPER_ADMIN and the tenant/platform admin roles).
      */
-    /** A voucher report as this caller may see it: without codes for read-only
-     *  platform access ({@link ReportsPermissions#codesWithheld()}). */
-    private static VoucherReport forCaller(VoucherReport report) {
-        return ReportsPermissions.codesWithheld() ? report.withoutCodes() : report;
+    /** A voucher report as this caller may see it: a partner voucher's last 4
+     *  only for that merchant's own staff (FC-79, {@code readable} as
+     *  {@link MerchantAuthz#readableMerchants} gives it; {@code null} keeps none),
+     *  and no codes for read-only platform access
+     *  ({@link ReportsPermissions#codesWithheld()}). */
+    private static VoucherReport forCaller(VoucherReport report, java.util.Set<UUID> readable) {
+        return report.mapRows(d -> forCaller(d, readable));
+    }
+
+    /** One voucher row or detail as this caller may see it — see {@link #forCaller(VoucherReport, java.util.Set)}. */
+    private static VoucherDetail forCaller(VoucherDetail detail, java.util.Set<UUID> readable) {
+        VoucherDetail shaped = PartnerVoucherCodes.last4Shown(readable, detail.merchantId())
+                ? detail : detail.withoutLast4();
+        return ReportsPermissions.codesWithheld() ? shaped.withoutCode() : shaped;
     }
 
     private java.util.Set<UUID> reportScope(UUID tenantId, UUID merchantId) {
@@ -1401,7 +1411,8 @@ public class ReportingController {
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             @ParameterObject Pageable pageable) {
         return ResponseEntity.ok(ApiResult.ok("Voucher report retrieved successfully",
-                forCaller(reporting.vouchersForOperator(status, from, to, filters, pageable))));
+                // No tenant here, so nobody is a partner merchant's own staff: no last 4.
+                forCaller(reporting.vouchersForOperator(status, from, to, filters, pageable), null)));
     }
 
     @GetMapping("/vouchers/tenant")
@@ -1437,9 +1448,10 @@ public class ReportingController {
             @ParameterObject Pageable pageable) {
         UUID tenantId = tenantContext.requireTenantId();
         requireFilterOwnership(tenantId, filters);
+        java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
         return ResponseEntity.ok(ApiResult.ok("Voucher report retrieved successfully",
-                forCaller(reporting.vouchersForTenant(tenantId, merchantAuthz.readableMerchants(tenantId),
-                        status, from, to, filters, pageable))));
+                forCaller(reporting.vouchersForTenant(tenantId, readable,
+                        status, from, to, filters, pageable), readable)));
     }
 
     @GetMapping("/vouchers/merchant/{merchantId}")
@@ -1483,7 +1495,8 @@ public class ReportingController {
             merchantAuthz.requireCallerMayReadShop(tenantId, filters.shopId());
         }
         return ResponseEntity.ok(ApiResult.ok("Voucher report retrieved successfully",
-                forCaller(reporting.vouchersForMerchant(tenantId, merchantId, status, from, to, filters, pageable))));
+                forCaller(reporting.vouchersForMerchant(tenantId, merchantId, status, from, to, filters, pageable),
+                        merchantAuthz.readableMerchants(tenantId))));
     }
 
     @GetMapping("/vouchers/shop/{shopId}")
@@ -1529,8 +1542,10 @@ public class ReportingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             @ParameterObject Pageable pageable) {
+        UUID tenantId = shopAuthzTenant(shopId);
         return ResponseEntity.ok(ApiResult.ok("Voucher report retrieved successfully",
-                forCaller(reporting.vouchersForShop(shopAuthzTenant(shopId), shopId, status, from, to, filters, pageable))));
+                forCaller(reporting.vouchersForShop(tenantId, shopId, status, from, to, filters, pageable),
+                        merchantAuthz.readableMerchants(tenantId))));
     }
 
     @GetMapping("/vouchers/detail/{id}")
@@ -1616,9 +1631,10 @@ public class ReportingController {
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public ResponseEntity<ApiResult<VoucherDetail>> voucherDetail(@PathVariable String id) {
         UUID tenantId = tenantContext.requireTenantId();
-        VoucherDetail detail = reporting.voucherDetail(tenantId, id, merchantAuthz.readableMerchants(tenantId));
+        java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
+        VoucherDetail detail = reporting.voucherDetail(tenantId, id, readable);
         return ResponseEntity.ok(ApiResult.ok("Voucher detail retrieved successfully",
-                ReportsPermissions.codesWithheld() ? detail.withoutCode() : detail));
+                forCaller(detail, readable)));
     }
 
     @GetMapping(value = "/vouchers/export", produces = "text/csv")
@@ -1665,10 +1681,12 @@ public class ReportingController {
         // A named shop or merchant must be the caller's; the tenant level is
         // narrowed to the caller's merchants.
         requireFilterOwnership(tenantId, filters);
-        java.util.Set<UUID> scope = "TENANT".equals(level) ? merchantAuthz.readableMerchants(tenantId) : null;
+        java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
+        java.util.Set<UUID> scope = "TENANT".equals(level) ? readable : null;
         try (CsvResponseWriter out = new CsvResponseWriter(response, "vouchers.csv")) {
+            // A partner voucher's last 4 only for that merchant's own staff (FC-79).
             reporting.writeVoucherCsv(out, level, tenantId, scopeId, scope, status, from, to, filters,
-                    ReportsPermissions.codesWithheld());
+                    ReportsPermissions.codesWithheld(), readable);
         }
     }
 

@@ -348,6 +348,25 @@ class VoucherRedemptionGuardsTest {
     }
 
     @Test
+    void aCustomerTokenWearingAnotherRole_isNotTheHolder_whateverPhoneItCarries() {
+        // FC-77: only a plain customer's token proves its phone. A customer token
+        // that also carries a non-staff role (a sales agent's portal sign-in, a
+        // gate session) skips the staff branch, so it is the customer branch
+        // that must refuse it.
+        Voucher v = voucherAssignedByPhone(HOLDER_PHONE);
+        when(vouchers.lockByCode(v.getCode())).thenReturn(Optional.of(v));
+        var auth = new UsernamePasswordAuthenticationToken("caller@test.local", null,
+                List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"), new SimpleGrantedAuthority("ROLE_SALES_AGENT")));
+        auth.setDetails(new CallerDetails(null, null, HOLDER_PHONE, UUID.randomUUID()));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
+                .isInstanceOf(LoyaltyException.class)
+                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+        assertThat(v.getUsesRemaining()).isEqualTo(1);
+    }
+
+    @Test
     void aVoucherWithNoHolderAtAllIsNotRedeemableByACustomer() {
         // Resolving the holder must not turn "nobody owns this" into "everybody
         // owns this": bulk stock has no holder, so a customer bearer has nothing

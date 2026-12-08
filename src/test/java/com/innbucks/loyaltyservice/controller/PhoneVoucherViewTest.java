@@ -47,9 +47,46 @@ class PhoneVoucherViewTest {
     }
 
     @Test
-    void aCashierLookingUpTheirOwnPhone_seesTheirOwnCodes() {
+    void aCashierLookingUpTheNumberTheirAccountCarries_stillGetsNoCodes() {
+        // FC-77. A cashier's account phone is typed in by their supervisor, so
+        // "their own number" proves nothing: made on a customer's number, the
+        // cashier read that customer's live codes here. They see their own codes
+        // in the super app, on a customer session.
         as(CASHIER, "ROLE_SHOP_USER");
         assertThat(VoucherController.requireCallerMayListPhoneVouchers(CASHIER))
+                .isEqualTo(PhoneVoucherView.WITHOUT_CODES);
+    }
+
+    @Test
+    void aCashierMadeOnACustomersNumber_getsThatCustomersListWithoutCodes() {
+        as(CUSTOMER, "ROLE_SHOP_USER");
+        assertThat(VoucherController.requireCallerMayListPhoneVouchers(CUSTOMER))
+                .isEqualTo(PhoneVoucherView.WITHOUT_CODES);
+    }
+
+    @Test
+    void aGateScannerSession_carryingTheCustomersNumber_isRefused() {
+        // FC-77: a ticketing gate session may only scan. Its phone proves
+        // nothing here, and it holds no role that reads someone's vouchers.
+        as(CUSTOMER, "ROLE_GATE_SCANNER");
+        assertThatThrownBy(() -> VoucherController.requireCallerMayListPhoneVouchers(CUSTOMER))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode())
+                .isEqualTo("NOT_PHONE_OWNER");
+    }
+
+    @Test
+    void aCustomerTokenThatAlsoCarriesAShopRole_isACashierHere() {
+        as(CUSTOMER, "ROLE_CUSTOMER", "ROLE_SHOP_USER");
+        assertThat(VoucherController.requireCallerMayListPhoneVouchers(CUSTOMER))
+                .isEqualTo(PhoneVoucherView.WITHOUT_CODES);
+    }
+
+    @Test
+    void theCustomer_onAScopedLoyaltySession_seesTheirOwnCodes() {
+        // What JwtFilter grants a loyalty-otp / loyalty-session token.
+        as(CUSTOMER, "ROLE_CUSTOMER", "SERVICE_LOYALTY-OTP");
+        assertThat(VoucherController.requireCallerMayListPhoneVouchers(CUSTOMER))
                 .isEqualTo(PhoneVoucherView.WITH_CODES);
     }
 

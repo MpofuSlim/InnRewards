@@ -106,14 +106,33 @@ class LoyaltySessionControllerTest {
     }
 
     @Test
+    @DisplayName("FC-77: a token carrying the marker beside another role proves no phone, so opens no chain")
+    void exchangeRefusesATokenThatDoesNotProveItsPhone() {
+        for (String role : new String[] {"ROLE_SHOP_USER", "ROLE_GATE_SCANNER"}) {
+            authenticateAs(PHONE, role, LoyaltySessionController.OTP_AUTHORITY);
+            assertThatThrownBy(() -> controller.exchange())
+                    .as(role)
+                    .isInstanceOf(LoyaltyException.class)
+                    .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("NO_PHONE_CLAIM"));
+        }
+        // The marker alone, with no ROLE_CUSTOMER: JwtFilter never mints that
+        // shape for a phone token, and it proves nothing either.
+        authenticateAs(PHONE, LoyaltySessionController.OTP_AUTHORITY);
+        assertThatThrownBy(() -> controller.exchange()).isInstanceOf(LoyaltyException.class);
+        verify(sessions, never()).start(anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("the chain records WHICH proof channel the session came from")
     void exchangeRecordsTheOriginScope() {
-        authenticateAs(PHONE, LoyaltySessionController.OTP_AUTHORITY);
+        // ROLE_CUSTOMER beside the marker: JwtFilter grants it to every scoped
+        // token that carries a phone, and only such a token proves its phone.
+        authenticateAs(PHONE, "ROLE_CUSTOMER", LoyaltySessionController.OTP_AUTHORITY);
         controller.exchange();
         verify(sessions).start(PHONE, "loyalty-otp");
 
         SecurityContextHolder.clearContext();
-        authenticateAs(PHONE, LoyaltySessionController.SESSION_AUTHORITY);
+        authenticateAs(PHONE, "ROLE_CUSTOMER", LoyaltySessionController.SESSION_AUTHORITY);
         controller.exchange();
         verify(sessions).start(PHONE, LoyaltySessionIssuer.LOYALTY_SESSION_SCOPE);
     }
@@ -121,7 +140,7 @@ class LoyaltySessionControllerTest {
     @Test
     @DisplayName("the exchange response carries everything the app needs to keep going")
     void exchangeResponseShape() {
-        authenticateAs(PHONE, LoyaltySessionController.OTP_AUTHORITY);
+        authenticateAs(PHONE, "ROLE_CUSTOMER", LoyaltySessionController.OTP_AUTHORITY);
 
         Map<String, Object> data = controller.exchange().getBody().getData();
 

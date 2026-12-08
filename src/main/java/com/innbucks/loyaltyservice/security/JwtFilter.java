@@ -278,9 +278,12 @@ public class JwtFilter extends OncePerRequestFilter {
             //                       services.
             //   phoneNumber       — every ownership check downstream
             //                       (requireCallerOwns and friends) compares
-            //                       the caller's phone. Granting the role
-            //                       without one would produce a customer who
-            //                       owns nothing and matches nothing.
+            //                       the caller's PROVEN phone, which is this
+            //                       token's phone once it holds ROLE_CUSTOMER
+            //                       alone (CallerDetails.currentProvenPhone).
+            //                       Granting the role without one would
+            //                       produce a customer who owns nothing and
+            //                       matches nothing.
             //
             // EITHER marker qualifies: user-service's OTP-proved session, or a
             // session this service minted after the customer proved the phone

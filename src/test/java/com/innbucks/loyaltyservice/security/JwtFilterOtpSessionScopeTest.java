@@ -191,4 +191,50 @@ class JwtFilterOtpSessionScopeTest {
         // access, with no error anywhere to point at it.
         assertThat(JwtFilter.LOYALTY_OTP_SCOPE).isEqualTo("loyalty-otp");
     }
+    // ---------------------------------------------------- FC-83: the proof
+
+    @Test
+    @DisplayName("FC-83: a scoped session leaves its jti, iat and chain marker on the request for the exchange")
+    void scopedSession_leavesItsProofOnTheRequest() throws Exception {
+        JwtUtil jwtUtil = new JwtUtil();
+        ReflectionTestUtils.setField(jwtUtil, "secret", SECRET);
+
+        // user-service's OTP token (jti + iat, as generateScopedPhoneToken mints it).
+        String otp = Jwts.builder()
+                .id("6b1d8c2e-0f3a-4b5c-9d7e-1a2b3c4d5e6f")
+                .subject(PHONE)
+                .issuer(JwtUtil.TOKEN_ISSUER)
+                .audience().add(JwtUtil.TOKEN_AUDIENCE).and()
+                .issuedAt(new Date(1_700_000_000_000L))
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
+                .claim("roles", List.of())
+                .claim("services", List.of("loyalty-otp"))
+                .claim("phoneNumber", PHONE)
+                .signWith(KEY, Jwts.SIG.HS256).compact();
+        PhoneProof proof = proofFor(otp);
+        assertThat(proof).isNotNull();
+        assertThat(proof.tokenId()).isEqualTo("6b1d8c2e-0f3a-4b5c-9d7e-1a2b3c4d5e6f");
+        assertThat(proof.issuedAt()).isEqualTo(java.time.Instant.ofEpochMilli(1_700_000_000_000L));
+        assertThat(proof.fromChain()).isFalse();
+
+        // What a chain hands out: marked, so it can never open another chain.
+        PhoneProof chain = proofFor(jwtUtil.generateLoyaltySessionToken(PHONE, "loyalty-session", 60_000, true));
+        assertThat(chain.fromChain()).isTrue();
+        assertThat(chain.tokenId()).isNotBlank();
+        // The registration mint is unchanged and unmarked.
+        assertThat(proofFor(jwtUtil.generateLoyaltySessionToken(PHONE, "loyalty-session", 60_000)).fromChain())
+                .isFalse();
+
+        // Nothing for a token that is not a phone-scoped customer session.
+        assertThat(proofFor(mint(List.of("SHOP_USER"), List.of("loyalty-otp"), PHONE))).isNull();
+        assertThat(proofFor(mint(List.of("CUSTOMER"), List.of("loyalty"), PHONE))).isNull();
+    }
+
+    private PhoneProof proofFor(String token) throws Exception {
+        SecurityContextHolder.clearContext();
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/loyalty/session/exchange");
+        req.addHeader("Authorization", "Bearer " + token);
+        filter.doFilter(req, new MockHttpServletResponse(), new MockFilterChain());
+        return (PhoneProof) req.getAttribute(PhoneProof.REQUEST_ATTRIBUTE);
+    }
 }

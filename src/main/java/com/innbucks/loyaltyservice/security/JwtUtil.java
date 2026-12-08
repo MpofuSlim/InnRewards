@@ -134,12 +134,35 @@ public class JwtUtil {
      * @param scope       the {@code services} marker {@code JwtFilter} accepts.
      */
     public String generateLoyaltySessionToken(String phoneNumber, String scope, long ttlMillis) {
-        return Jwts.builder()
+        return generateLoyaltySessionToken(phoneNumber, scope, ttlMillis, false);
+    }
+
+    /**
+     * The claim on an access token minted FROM a refresh chain (an exchange or
+     * a refresh, FC-83). Such a token already belongs to a chain, so
+     * {@code POST /loyalty/session/exchange} refuses it: otherwise one captured
+     * access token would open a second, independent chain that renews forever.
+     * Read with {@link #extractSessionChain}.
+     */
+    public static final String SESSION_CHAIN_CLAIM = "sessionChain";
+
+    /**
+     * As {@link #generateLoyaltySessionToken(String, String, long)}, marking the
+     * token {@link #SESSION_CHAIN_CLAIM} when {@code fromChain}. The marker
+     * grants nothing; it only stops the token being exchanged for a chain.
+     */
+    public String generateLoyaltySessionToken(String phoneNumber, String scope, long ttlMillis,
+                                              boolean fromChain) {
+        var builder = Jwts.builder()
                 .id(UUID.randomUUID().toString())
                 .subject(phoneNumber)
                 .claim("roles", List.of())
                 .claim("services", List.of(scope))
-                .claim("phoneNumber", phoneNumber)
+                .claim("phoneNumber", phoneNumber);
+        if (fromChain) {
+            builder.claim(SESSION_CHAIN_CLAIM, true);
+        }
+        return builder
                 .issuer(TOKEN_ISSUER)
                 .audience().add(TOKEN_AUDIENCE).and()
                 .issuedAt(new java.util.Date())
@@ -266,6 +289,36 @@ public class JwtUtil {
             return UUID.fromString(raw);
         } catch (IllegalArgumentException ex) {
             return null;
+        }
+    }
+
+    /** The token's {@code jti}, or null when it has none. */
+    public String extractTokenId(String token) {
+        try {
+            String id = getClaims(token).getId();
+            return id == null || id.isBlank() ? null : id;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The token's {@code iat}, or null when it has none. */
+    public java.time.Instant extractIssuedAt(String token) {
+        try {
+            java.util.Date iat = getClaims(token).getIssuedAt();
+            return iat == null ? null : iat.toInstant();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** True when the token was minted from a refresh chain ({@link #SESSION_CHAIN_CLAIM}). */
+    public boolean extractSessionChain(String token) {
+        try {
+            Object v = getClaims(token).get(SESSION_CHAIN_CLAIM);
+            return Boolean.TRUE.equals(v) || "true".equals(String.valueOf(v));
+        } catch (Exception e) {
+            return false;
         }
     }
 

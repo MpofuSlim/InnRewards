@@ -74,9 +74,18 @@ return:
 - **Every refresh returns a NEW refresh token — store it and throw the old one
   away.** Presenting a used one is treated as theft: the whole chain is revoked,
   this device included, and the customer must verify by OTP again.
+- **Never send two refreshes at once (single-flight them).** If two overlap, the
+  second presents a token the first has just spent, which is the theft case
+  above: the customer is signed out. One refresh in flight; everyone else waits
+  for its answer.
 - Every refusal is one `401 SESSION_REFRESH_REJECTED`. The fix is always the
   same: send the customer back through OTP.
-- `logout` is always `200`, even for an unknown token.
+- **`exchange` takes only the `loyaltyToken` the OTP verify has just returned**:
+  within 10 minutes of the verify, once. A second exchange of the same token, a
+  token older than that, or a `loyaltyToken` that `exchange` or `refresh` handed
+  out is `401 SESSION_EXCHANGE_REJECTED`: send the customer back through OTP.
+- `logout` signs the phone out on EVERY device (every chain of that phone), and
+  is always `200`, even for an unknown token.
 - The refresh window slides (90 days): an app in regular use never has to
   re-verify.
 

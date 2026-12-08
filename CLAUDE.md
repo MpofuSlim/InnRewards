@@ -1232,7 +1232,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V75**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V76**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -1395,11 +1395,95 @@ kept the customer app on `/loyalty/public/**`.
 Three endpoints under `/loyalty/session`, and which credential each takes is the
 whole design:
 
-- `POST /exchange` — **bearer: a live phone-scoped session**. Trades it for a
-  chain. Called ONCE, right after the OTP verify that minted the session.
+- `POST /exchange` — **bearer: a FRESH phone proof**. Trades it for a chain,
+  once. Called right after the OTP verify that minted the session.
 - `POST /refresh` — **credential: the refresh token in the BODY**. Rotates it
   and returns a fresh access token.
-- `POST /logout` — same credential; revokes the chain.
+- `POST /logout` — same credential; revokes every chain of that phone (FC-83).
+
+#### Sign-out cannot be outrun; one proof opens one chain (FC-83, owner's go 2026-12-08)
+
+Three holes, each checked against the code and proved on Postgres
+(`LoyaltySessionRaceIT` fails on the old code: two refresh winners, a live
+successor after a sign-out, extra chains from one token, one device left
+signed in):
+
+- **A refresh was a read-modify-write with no lock.** It read the row, then
+  saved the WHOLE row with `used_at` set (no `@DynamicUpdate`), so a refresh in
+  flight wrote `revoked_at = NULL` back over a committed logout or support
+  sign-out and minted a live successor; and two overlapping refreshes of one
+  token both returned 200 (the chain forked, reuse detection never fired). Now:
+  - **the presented row is spent by ONE guarded statement**
+    (`markUsed`: `… WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND
+    expires_at > now`), never a save of the copy read earlier. 0 rows → re-read
+    the state as plain values (`findStateById`, a projection, because a query
+    for the entity returns the stale copy in the persistence context): revoked
+    (or gone) → the opaque 401; used → reuse detected, the whole chain revoked,
+    stamped with the time read AFTER the lock wait (so the winner's successor
+    goes too); else expired → 401;
+  - **every session write of a phone takes the same transaction-scoped advisory
+    lock** (`lockPhone`, key `loyalty-session-phone:<phone>`): refresh, exchange,
+    logout, `revokeAllForPhone` (support's sign-out). A revocation therefore
+    either starts after a refresh committed (its UPDATE sees the successor) or
+    commits before the refresh spends (the refresh finds its row revoked). Never
+    a live successor after a sign-out. Taken only in its own key space, so it
+    blocks nothing else in the service;
+  - `noRollbackFor = LoyaltyException.class` stays, so the reuse and
+    registration-revoked revocations commit with their 401.
+- **`/exchange` accepted any live loyalty access token**, so one captured
+  12-hour token opened any number of independent chains, each renewing for 90
+  days. Now the bearer must be a FRESH, UNUSED proof:
+  - **minted within `LOYALTY_SESSION_EXCHANGE_MAX_AGE_SECONDS` (600)** of now,
+    allowing 60 s of clock skew the other way. The app calls exchange right
+    after the OTP verify (user-service's `loyaltyToken`, `loyalty-otp`) or the
+    registration (this service's `loyalty-session`), so this costs it nothing;
+  - **once per token**: the SHA-256 of its `jti` is stored on the chain's FIRST
+    row (`loyalty_refresh_tokens.origin_jti_hash`, V76), checked under the
+    phone's lock, backed by the partial unique index
+    `uq_loyalty_refresh_origin_jti`. A database row rather than a Redis SETNX:
+    it is written in the same transaction as the chain it guards (never a spent
+    proof with no chain, or the reverse), and sign-in does not depend on Redis.
+    Both token kinds carry a `jti` and an `iat` (user-service's
+    `generateScopedPhoneToken`, this service's `generateLoyaltySessionToken`);
+  - **never a token a chain handed out**: the access tokens `exchange` and
+    `refresh` return carry the claim `sessionChain: true`
+    (`LoyaltySessionIssuer.issueForChain`), and the exchange refuses them.
+    Without this, the 12-hour access token from any refresh would itself be a
+    fresh proof. The partner registration's own `issue` is unmarked and still
+    opens a chain;
+  - `JwtFilter` puts the bearer's `jti`, `iat` and marker on the request as a
+    `PhoneProof`, only for a phone-scoped customer session; the controller hands
+    it to `start`, and a missing one is refused (fail closed);
+  - every refusal is one opaque **`401 SESSION_EXCHANGE_REJECTED`** "This sign-in
+    can no longer start a session. Please verify your phone again.", the reason
+    counted on `loyalty.session.rejected{reason=exchange_*}` (`stale`,
+    `proof_reused`, `from_chain`, `no_token_id`, `no_issued_at`,
+    `issued_in_future`) and logged, never returned.
+- **Logout ended only the presented chain**, so signing out on one phone left
+  every other device (and any chain a stolen token opened) renewing. Now
+  `signOut` revokes every chain of the token's phone, under the lock; any token
+  of the phone the database still knows (live, spent, revoked or expired) does
+  it, an unknown one is still a silent `200`.
+- **The Super app must single-flight `/refresh`** (app-team note for the
+  owner): overlapping refreshes of one token are now a replay, which signs the
+  customer out everywhere in the chain, the first call's 200 included. One
+  refresh in flight; everything else waits for its answer.
+- Nothing else in the session contract changed: refresh's refusals are still
+  the one opaque `401 SESSION_REFRESH_REJECTED`, logout still always `200`, the
+  response shapes are the same (the access token gains one claim no client
+  reads). Tills and POS keys never touch `/loyalty/session`.
+- **Deploy:** loyalty-service alone. V76 adds one nullable column and a partial
+  unique index on `loyalty_refresh_tokens` (small table; a brief lock). Chains
+  opened before it carry no `origin_jti_hash` and keep refreshing. Rollback is a
+  clean `set image`: the old image ignores the column (and reopens the holes).
+- **Stated residuals:** a proof minted before a support sign-out and exchanged
+  after it, inside its 10 minutes, opens a new chain (it is a fresh sign-in);
+  and an access token already issued lives out its 12 hours, as before.
+- Pinned by `LoyaltySessionServiceTest` (guarded spend, the lock, both races,
+  the exchange refusals, sign-out everywhere), `LoyaltySessionControllerTest`,
+  `JwtFilterOtpSessionScopeTest.scopedSession_leavesItsProofOnTheRequest` and
+  `LoyaltySessionRaceIT` (real Postgres and security chain; the races forced by
+  a holder transaction and `pg_stat_activity`).
 
 - **Do NOT "fix" this by lengthening the TTL or letting the access token renew
   itself.** Both make the access token a long-lived bearer that nothing can
@@ -1453,7 +1537,8 @@ whole design:
   annotation takes a compile-time constant), so nothing but
   `LoyaltySessionControllerTest.authorityStringsMatchTheScopeMarkers` couples
   them to `LOYALTY_SESSION_SCOPE`; a drift would 403 every customer.
-- **Every refusal is one opaque `401 SESSION_REFRESH_REJECTED`** and sign-out is
+- **Every refresh refusal is one opaque `401 SESSION_REFRESH_REJECTED`** (every
+  exchange refusal one `401 SESSION_EXCHANGE_REJECTED`, FC-83) and sign-out is
   always `200`, even for an unknown token — otherwise either becomes an oracle
   for whether a token exists. The client behaviour is the same for all of them:
   get a fresh phone proof.

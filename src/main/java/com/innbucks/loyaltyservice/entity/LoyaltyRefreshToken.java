@@ -72,6 +72,15 @@ public class LoyaltyRefreshToken {
     @Column(name = "origin_scope", nullable = false, length = 40)
     private String originScope;
 
+    /**
+     * SHA-256 (hex) of the {@code jti} of the access token that OPENED this
+     * chain (V76, FC-83), on the chain's first row only; null on every
+     * successor and on chains opened before V76. Unique, so one phone proof
+     * opens one chain.
+     */
+    @Column(name = "origin_jti_hash", length = 64)
+    private String originJtiHash;
+
     @Column(name = "issued_at", nullable = false)
     private Instant issuedAt = Instant.now();
 

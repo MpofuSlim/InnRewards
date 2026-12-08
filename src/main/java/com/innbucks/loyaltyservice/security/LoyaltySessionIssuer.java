@@ -77,6 +77,18 @@ public class LoyaltySessionIssuer {
         return jwtUtil.generateLoyaltySessionToken(e164Phone, LOYALTY_SESSION_SCOPE, ttlSeconds * 1000L);
     }
 
+    /**
+     * The access token a refresh chain hands out (exchange and refresh, FC-83):
+     * the same token as {@link #issue}, marked {@link JwtUtil#SESSION_CHAIN_CLAIM}
+     * so it cannot itself be exchanged for another chain.
+     */
+    public String issueForChain(String e164Phone) {
+        if (e164Phone == null || e164Phone.isBlank()) {
+            throw new IllegalArgumentException("a phone number is required to issue a loyalty session");
+        }
+        return jwtUtil.generateLoyaltySessionToken(e164Phone, LOYALTY_SESSION_SCOPE, ttlSeconds * 1000L, true);
+    }
+
     public long ttlSeconds() {
         return ttlSeconds;
     }

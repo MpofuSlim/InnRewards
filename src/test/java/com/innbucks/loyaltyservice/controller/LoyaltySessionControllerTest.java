@@ -3,6 +3,7 @@ package com.innbucks.loyaltyservice.controller;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.LoyaltySessionIssuer;
+import com.innbucks.loyaltyservice.security.PhoneProof;
 import com.innbucks.loyaltyservice.service.LoyaltySessionService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +50,8 @@ import static org.mockito.Mockito.when;
 class LoyaltySessionControllerTest {
 
     private static final String PHONE = "+263777224008";
+    private static final PhoneProof PROOF =
+            new PhoneProof("4f6c1b0e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", java.time.Instant.now(), false);
 
     private LoyaltySessionService sessions;
     private LoyaltySessionController controller;
@@ -57,7 +60,7 @@ class LoyaltySessionControllerTest {
     void setUp() {
         sessions = mock(LoyaltySessionService.class);
         controller = new LoyaltySessionController(sessions);
-        when(sessions.start(anyString(), anyString()))
+        when(sessions.start(anyString(), anyString(), any()))
                 .thenReturn(new LoyaltySessionService.Session(PHONE, "access", 43200L, "LRT-new", 7776000L));
         when(sessions.refresh(anyString()))
                 .thenReturn(new LoyaltySessionService.Session(PHONE, "access2", 43200L, "LRT-next", 7776000L));
@@ -66,6 +69,16 @@ class LoyaltySessionControllerTest {
     @AfterEach
     void clear() {
         SecurityContextHolder.clearContext();
+        org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+    }
+
+    /** As JwtFilter leaves it on the request of a verified phone-scoped bearer. */
+    @BeforeEach
+    void proofOnTheRequest() {
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.setAttribute(PhoneProof.REQUEST_ATTRIBUTE, PROOF);
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(request));
     }
 
     private void authenticateAs(String phone, String... authorities) {
@@ -84,10 +97,24 @@ class LoyaltySessionControllerTest {
 
         controller.exchange();
 
-        verify(sessions).start(eq(PHONE), anyString());
+        verify(sessions).start(eq(PHONE), anyString(), eq(PROOF));
         // The signature is the guarantee: no path variable, no body, no filter.
         assertThat(LoyaltySessionController.class
                 .getDeclaredMethod("exchange").getParameterCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("FC-83: the exchange hands the service the bearer's proof, and null when the filter left none")
+    void exchangePassesTheBearersProof() {
+        authenticateAs(PHONE, "ROLE_CUSTOMER", LoyaltySessionController.OTP_AUTHORITY);
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(
+                        new org.springframework.mock.web.MockHttpServletRequest()));
+
+        controller.exchange();
+
+        // start() refuses a null proof (LoyaltySessionServiceTest): never a pass.
+        verify(sessions).start(eq(PHONE), anyString(), org.mockito.ArgumentMatchers.isNull());
     }
 
     @Test
@@ -102,7 +129,7 @@ class LoyaltySessionControllerTest {
                     assertThat(le.getCode()).isEqualTo("NO_PHONE_CLAIM");
                     assertThat(le.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
                 });
-        verify(sessions, never()).start(anyString(), anyString());
+        verify(sessions, never()).start(anyString(), anyString(), any());
     }
 
     @Test
@@ -119,7 +146,7 @@ class LoyaltySessionControllerTest {
         // shape for a phone token, and it proves nothing either.
         authenticateAs(PHONE, LoyaltySessionController.OTP_AUTHORITY);
         assertThatThrownBy(() -> controller.exchange()).isInstanceOf(LoyaltyException.class);
-        verify(sessions, never()).start(anyString(), anyString());
+        verify(sessions, never()).start(anyString(), anyString(), any());
     }
 
     @Test
@@ -129,12 +156,12 @@ class LoyaltySessionControllerTest {
         // token that carries a phone, and only such a token proves its phone.
         authenticateAs(PHONE, "ROLE_CUSTOMER", LoyaltySessionController.OTP_AUTHORITY);
         controller.exchange();
-        verify(sessions).start(PHONE, "loyalty-otp");
+        verify(sessions).start(PHONE, "loyalty-otp", PROOF);
 
         SecurityContextHolder.clearContext();
         authenticateAs(PHONE, "ROLE_CUSTOMER", LoyaltySessionController.SESSION_AUTHORITY);
         controller.exchange();
-        verify(sessions).start(PHONE, LoyaltySessionIssuer.LOYALTY_SESSION_SCOPE);
+        verify(sessions).start(PHONE, LoyaltySessionIssuer.LOYALTY_SESSION_SCOPE, PROOF);
     }
 
     @Test

@@ -383,6 +383,15 @@ class VoucherGuessGuardTest {
     }
 
     @Test
+    void aCustomerTokenWearingAnotherRole_isKeyedOnTheAccount_neverOnAnUnprovenPhone() {
+        // FC-77: its phone proves nothing, so keyed on it the token would share,
+        // and could use up, the real holder's lockout.
+        UUID id = UUID.randomUUID();
+        signIn(new CallerDetails(null, null, PHONE, id), "ROLE_CUSTOMER", "ROLE_SALES_AGENT");
+        assertThat(guard(noRedis).callerIdentity()).contains(new VoucherGuessGuard.Identity("user", id.toString()));
+    }
+
+    @Test
     void legacyStaffTokenWithNoUserId_isKeyedOnTheSubject() {
         signIn(new CallerDetails(null, null, null, null), "ROLE_MERCHANT_ADMIN");
         assertThat(guard(noRedis).callerIdentity())

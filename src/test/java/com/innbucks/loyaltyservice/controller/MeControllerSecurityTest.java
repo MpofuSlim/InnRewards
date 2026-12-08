@@ -85,4 +85,31 @@ class MeControllerSecurityTest extends ControllerSecurityTestBase {
                 .andExpect(jsonPath("$.data.content").isEmpty())
                 .andExpect(jsonPath("$.data.totalElements").value(0));
     }
+
+    /**
+     * FC-77, through the real filter chain: a staff or gate token carrying a
+     * customer's number proves nothing, so it gets the answer a token with no
+     * phone gets, on every /me read. A shop supervisor making a SHOP_USER on a
+     * customer's number used to read that customer's live voucher codes here.
+     */
+    @Test
+    void staff_and_gate_tokens_carrying_a_customers_phone_get_400_NO_PHONE_CLAIM() throws Exception {
+        String[] tokens = {
+                TestJwtFactory.builder("till-" + java.util.UUID.randomUUID() + "@test.local")
+                        .role("SHOP_USER").merchantId(java.util.UUID.randomUUID())
+                        .shopId(java.util.UUID.randomUUID()).phoneNumber("+263770000097").sign(jwtSecret),
+                TestJwtFactory.builder("sup-" + java.util.UUID.randomUUID() + "@test.local")
+                        .role("SHOP_ADMIN").merchantId(java.util.UUID.randomUUID())
+                        .shopId(java.util.UUID.randomUUID()).phoneNumber("+263770000097").sign(jwtSecret),
+                TestJwtFactory.builder("+263770000097")
+                        .role("GATE_SCANNER").phoneNumber("+263770000097").sign(jwtSecret)};
+        for (String token : tokens) {
+            for (String path : new String[] {"/loyalty/users/me", "/loyalty/users/me/wallet",
+                    "/loyalty/users/me/transactions", "/loyalty/users/me/vouchers"}) {
+                mockMvc.perform(get(path).header("Authorization", bearer(token)))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.code").value("NO_PHONE_CLAIM"));
+            }
+        }
+    }
 }

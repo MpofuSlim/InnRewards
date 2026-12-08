@@ -27,10 +27,9 @@ import java.util.UUID;
  * the support view still shows what the customer holds, its value and its
  * expiry. Who may CALL the reads is unchanged.
  *
- * <p>Only a plain customer keeps every code, and only because a customer
- * reaches these lists for its own phone alone. A staff token's phone claim
- * unlocks nothing here: it is not a proof that the caller holds that phone
- * (FC-77), so "it is my own phone" is never a reason to show a code.
+ * <p>Only the caller's own PROVEN phone ({@link CallerDetails#currentProvenPhone()})
+ * keeps every code on the by-phone list. A staff token's phone claim unlocks
+ * nothing here: it is not a proof that the caller holds that phone (FC-77).
  */
 @Component
 public class VoucherCodeVisibility {
@@ -43,20 +42,25 @@ public class VoucherCodeVisibility {
 
     /**
      * The by-phone active list as this caller may see it. Called AFTER the
-     * phone-ownership check, only when that check let the codes through.
+     * phone-ownership check, only when that check let the codes through: the
+     * caller's own PROVEN phone keeps every code, by the same comparison the
+     * ownership check makes; anyone else keeps only its merchants' codes.
      */
-    public Page<Dtos.VoucherResponse> onPhoneList(UUID tenantId, Page<Dtos.VoucherResponse> page) {
-        if (CallerDetails.isPlainCustomer()) {
+    public Page<Dtos.VoucherResponse> onPhoneList(UUID tenantId, String phoneNumber,
+                                                  Page<Dtos.VoucherResponse> page) {
+        if (isCallersOwnPhone(phoneNumber)) {
             return page;
         }
         Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
         return readable == null ? page : page.map(v -> limit(v, readable));
     }
 
-    /** The customer dashboard ({@code /reports/user/**}) with its active vouchers narrowed the same way. */
+    /**
+     * The customer dashboard ({@code /reports/user/**}, staff only) with its
+     * active vouchers narrowed the same way.
+     */
     public Dtos.UserDashboard onDashboard(UUID tenantId, Dtos.UserDashboard dashboard) {
-        if (dashboard == null || dashboard.activeVouchers() == null || dashboard.activeVouchers().isEmpty()
-                || CallerDetails.isPlainCustomer()) {
+        if (dashboard == null || dashboard.activeVouchers() == null || dashboard.activeVouchers().isEmpty()) {
             return dashboard;
         }
         Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
@@ -68,6 +72,16 @@ public class VoucherCodeVisibility {
                 .toList();
         return new Dtos.UserDashboard(dashboard.userId(), dashboard.totalPoints(), dashboard.wallets(),
                 vouchers, dashboard.recentTransactions());
+    }
+
+    /**
+     * The phone is the caller's own only by {@link CallerDetails#currentProvenPhone()}
+     * (null for anything but a plain customer, FC-77), compared exactly as
+     * {@code VoucherController.requireCallerMayListPhoneVouchers} compares it.
+     */
+    static boolean isCallersOwnPhone(String phoneNumber) {
+        String proven = CallerDetails.currentProvenPhone();
+        return proven != null && proven.equals(phoneNumber);
     }
 
     /** One voucher as a caller who reads {@code readable} sees it: whole for a readable merchant, else codeless. */

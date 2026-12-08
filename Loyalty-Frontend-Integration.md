@@ -189,8 +189,9 @@ customer's point of view there is one wallet, not a per-tenant breakdown.
   `If-None-Match` on a poll and you get a `304` with no body. This is the
   intended way to poll for "did anything change?" while the app is in
   foreground.
-- `400 NO_PHONE_CLAIM` means the JWT has no `phoneNumber` claim — a staff
-  token, not a customer one.
+- `400 NO_PHONE_CLAIM` means the token is not a customer session: it has no
+  `phoneNumber` claim, or it is a staff, business or gate-scanner token, whatever
+  phone it carries. Only a customer's own session proves its phone.
 
 ---
 

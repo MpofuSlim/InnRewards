@@ -249,7 +249,11 @@ public class VoucherGuessGuard {
                     : Optional.empty();
         }
         if (CallerDetails.hasAnyRole("ROLE_CUSTOMER")) {
-            String phone = CallerDetails.currentPhoneNumber();
+            // PROVEN (FC-77): keyed on a phone nobody proved, a token mixing
+            // CUSTOMER with another role (a sales agent's portal sign-in, say)
+            // would share, and could use up, the real holder's lockout. Such a
+            // token is keyed by its account instead.
+            String phone = CallerDetails.currentProvenPhone();
             if (notBlank(phone)) {
                 return Optional.of(new Identity("phone", phone.strip()));
             }

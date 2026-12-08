@@ -80,6 +80,13 @@ class MeStatementAndVouchersTest {
         SecurityContextHolder.getContext().setAuthentication(auth);
     }
 
+    private void authenticateWith(String phone, String... authorities) {
+        var auth = new UsernamePasswordAuthenticationToken("caller@test.local", null,
+                java.util.Arrays.stream(authorities).map(SimpleGrantedAuthority::new).toList());
+        auth.setDetails(new CallerDetails(UUID.randomUUID(), UUID.randomUUID(), phone, UUID.randomUUID()));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
     private void holdsAccountsInTwoTenants() {
         when(users.findByPhoneNumber(PHONE)).thenReturn(List.of(
                 account(ACCOUNT_A, TENANT_A), account(ACCOUNT_B, TENANT_B)));
@@ -150,7 +157,7 @@ class MeStatementAndVouchersTest {
 
         assertThatThrownBy(() -> controller.transactions(PageRequest.of(0, 20)))
                 .isInstanceOf(LoyaltyException.class)
-                .hasMessage("/me endpoints require a JWT with a phoneNumber claim");
+                .hasMessage("/me endpoints require a customer session with a phoneNumber claim");
         verify(users, never()).findByPhoneNumber(anyString());
         verify(transactions, never()).statementForPhone(anyList(), any());
     }
@@ -212,8 +219,62 @@ class MeStatementAndVouchersTest {
 
         assertThatThrownBy(() -> controller.vouchers(PageRequest.of(0, 20)))
                 .isInstanceOf(LoyaltyException.class)
-                .hasMessage("/me endpoints require a JWT with a phoneNumber claim");
+                .hasMessage("/me endpoints require a customer session with a phoneNumber claim");
         verify(users, never()).findByPhoneNumber(anyString());
         verify(vouchers, never()).findByAssignedUserIdInAndStatusIn(anyList(), anyList(), any());
+    }
+
+    // ---- FC-77: only a customer session proves the phone it carries ---------
+
+    /**
+     * A shop supervisor makes a SHOP_USER on a customer's number, a merchant
+     * admin a SHOP_ADMIN, and a ticketing gate session carries the number it
+     * signed in with. None of them proves the phone, so none of them reads that
+     * phone's wallet, accounts, statement or live voucher codes here. The answer
+     * is the one a token with no phone gets.
+     */
+    @Test
+    void staffBusinessAndGateTokens_carryingACustomersPhone_readNothingOfTheirs() {
+        holdsAccountsInTwoTenants();
+        for (String[] roles : new String[][] {
+                {"ROLE_SHOP_USER"}, {"ROLE_SHOP_ADMIN"}, {"ROLE_MERCHANT_ADMIN"}, {"ROLE_SUPER_ADMIN"},
+                {"ROLE_GATE_SCANNER"}, {"ROLE_CUSTOMER", "ROLE_SHOP_USER"}}) {
+            authenticateWith(PHONE, roles);
+            String as = String.join("+", roles);
+
+            assertRefused(as, () -> controller.vouchers(PageRequest.of(0, 20)));
+            assertRefused(as, () -> controller.transactions(PageRequest.of(0, 20)));
+            assertRefused(as, () -> controller.accounts());
+            assertRefused(as, () -> controller.wallet(new org.springframework.mock.web.MockHttpServletRequest()));
+        }
+        verify(users, never()).findByPhoneNumber(anyString());
+        verify(vouchers, never()).findByAssignedUserIdInAndStatusIn(anyList(), anyList(), any());
+        verify(transactions, never()).statementForPhone(anyList(), any());
+    }
+
+    @Test
+    void theCustomersOwnSession_stillReadsTheirVouchers() {
+        // The scoped loyalty-otp / loyalty-session token, as JwtFilter shapes it.
+        authenticateWith(PHONE, "ROLE_CUSTOMER", "SERVICE_LOYALTY-OTP");
+        holdsAccountsInTwoTenants();
+        Pageable page = PageRequest.of(0, 20);
+        when(vouchers.findByAssignedUserIdInAndStatusIn(
+                List.of(ACCOUNT_A, ACCOUNT_B), Voucher.LIVE_STATUSES, page))
+                .thenReturn(new PageImpl<>(List.of(voucher(ACCOUNT_A, TENANT_A)), page, 1));
+
+        ApiResult<PageResponse<Dtos.VoucherResponse>> body = controller.vouchers(page).getBody();
+
+        assertThat(body).isNotNull();
+        assertThat(body.getData().getContent()).extracting(Dtos.VoucherResponse::code)
+                .containsExactly("4829137605128368");
+    }
+
+    private static void assertRefused(String as, org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call)
+                .as(as)
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo("NO_PHONE_CLAIM");
+                    assertThat(e.getStatus()).isEqualTo(org.springframework.http.HttpStatus.BAD_REQUEST);
+                });
     }
 }

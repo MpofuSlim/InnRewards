@@ -184,8 +184,9 @@ public class TransactionService {
             // zero state). Fails open when the caller's token carries no
             // phone claim — identity we don't have can't be compared; the
             // staff-recipient set (phase 2) closes that from the other side.
+            // The raw claim on purpose: a match can only REFUSE (FC-77).
             String callerPhone = StaffRegistry.compareKey(
-                    com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber());
+                    com.innbucks.loyaltyservice.security.CallerDetails.currentUnprovenPhoneClaim());
             if (callerPhone != null && callerPhone.equals(StaffRegistry.compareKey(u.getPhoneNumber()))) {
                 fraud.record(tenantId, hasUserId ? u.getId() : null, merchantId, null,
                         FraudAttempt.Reason.SELF_EARN, "staff-typed earn to the caller's own phone",

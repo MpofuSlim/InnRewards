@@ -103,7 +103,39 @@ class JwtFilterOtpSessionScopeTest {
         req.addHeader("Authorization", "Bearer " + mint(List.of(), List.of("loyalty-otp"), PHONE));
         filter.doFilter(req, new MockHttpServletResponse(), new MockFilterChain());
 
-        assertThat(CallerDetails.currentPhoneNumber()).isEqualTo(PHONE);
+        assertThat(CallerDetails.currentProvenPhone()).isEqualTo(PHONE);
+    }
+
+    @Test
+    @DisplayName("FC-77: the phone of every token shape user-service mints, proven or not, through the real filter")
+    void whichTokensProveTheirPhone() throws Exception {
+        // Proven: the scoped loyalty session, and user-service's phone-proof
+        // session (/auth/exchange, OTP login), whose roles it narrows to CUSTOMER.
+        authenticate(mint(List.of(), List.of("loyalty-otp"), PHONE));
+        assertThat(CallerDetails.currentProvenPhone()).isEqualTo(PHONE);
+        authenticate(mint(List.of("CUSTOMER"), List.of("loyalty"), PHONE));
+        assertThat(CallerDetails.currentProvenPhone()).isEqualTo(PHONE);
+
+        // Not proven: a cashier or shop admin (a supervisor typed the phone), a
+        // merchant account, a gate scanner's session, a scoped token that also
+        // carries a role. The claim still reaches CallerDetails, for the guards
+        // that can only refuse on it.
+        for (List<String> roles : List.of(List.of("SHOP_USER"), List.of("SHOP_ADMIN"),
+                List.of("EVENT_ORGANIZER"), List.of("GATE_SCANNER"), List.of("CUSTOMER", "SALES_AGENT"))) {
+            authenticate(mint(roles, List.of("loyalty"), PHONE));
+            assertThat(CallerDetails.currentProvenPhone()).as(roles.toString()).isNull();
+            assertThat(CallerDetails.currentUnprovenPhoneClaim()).as(roles.toString()).isEqualTo(PHONE);
+        }
+        authenticate(mint(List.of("SHOP_USER"), List.of("loyalty-otp"), PHONE));
+        assertThat(CallerDetails.currentProvenPhone()).isNull();
+    }
+
+    private void authenticate(String token) throws Exception {
+        SecurityContextHolder.clearContext();
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/loyalty/users/me/vouchers");
+        req.addHeader("Authorization", "Bearer " + token);
+        filter.doFilter(req, new MockHttpServletResponse(), new MockFilterChain());
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNotNull();
     }
 
     @Test

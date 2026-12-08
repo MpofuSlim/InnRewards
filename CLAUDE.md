@@ -4809,6 +4809,18 @@ Invariants — weakening any needs a deliberate, called-out reason:
 - **Every workflow declares least-privilege `permissions:`.** Default
   `contents: read`; escalate per-job only where needed (`pull-requests: write`
   for dependency-review; `packages/id-token/attestations: write` on Release).
+- **The full test suite gates the image build.** `release.yml`'s `test` job is
+  a `needs:` of the build job, because the Dockerfile builds with `-DskipTests`
+  and `ci.yml` is a SEPARATE workflow with no ordering relationship to this one
+  — so without it a merge can publish, tag and SBOM an image from a commit
+  whose tests never ran. That was live until 2026-11-27: Release run 331 (the
+  #259 merge) had exactly one job and pushed `sha-30eed84` with no test
+  anywhere in the workflow that produced it. Same gate `market-place` and
+  `ticketing-system` carry. It is deliberately NOT conditioned on the event: a
+  `needs:` on a SKIPPED job skips the dependent too, so gating it to pushes
+  would stop the build job running on the `pull_request` events this workflow
+  subscribes to for Dockerfile/pom changes. The cost is that a PR touching one
+  of those paths runs the suite twice; that is the cheaper side of the trade.
 - **Release scans before it pushes, then signs.** Trivy scans the locally-loaded
   image (CRITICAL/HIGH, os+library, `--ignorefile .trivyignore`) and gates the
   push; only then is the image pushed with SLSA provenance + SBOM

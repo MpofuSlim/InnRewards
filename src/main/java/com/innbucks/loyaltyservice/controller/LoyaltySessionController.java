@@ -166,7 +166,9 @@ public class LoyaltySessionController {
                                     }""")))
     })
     public ResponseEntity<ApiResult<Map<String, Object>>> exchange() {
-        String phone = CallerDetails.currentPhoneNumber();
+        // The PROVEN phone (FC-77): a chain is a long-lived credential for this
+        // phone, so a token carrying the scope marker beside any role is refused.
+        String phone = CallerDetails.currentProvenPhone();
         if (phone == null || phone.isBlank()) {
             // Belt-and-braces: JwtFilter only grants ROLE_CUSTOMER for a
             // phone-carrying token, but the scope marker alone does not imply a

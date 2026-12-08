@@ -338,7 +338,8 @@ public class QrService {
                 return true;
             }
             LoyaltyUser sender = userService.require(tenantId, q.getSourceId());
-            String callerPhone = CallerDetails.currentPhoneNumber();
+            // The PROVEN phone, like requireCallerOwns (FC-77).
+            String callerPhone = CallerDetails.currentProvenPhone();
             return callerPhone != null && callerPhone.equals(sender.getPhoneNumber());
         } catch (LoyaltyException refused) {
             // Not theirs (or the source is gone): indistinguishable from unknown.

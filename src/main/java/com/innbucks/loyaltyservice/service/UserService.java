@@ -429,6 +429,11 @@ public class UserService {
      * <p>Used by every endpoint that accepts a {@code userId} from the URL or
      * body — without this check a logged-in CUSTOMER could drain or read any
      * other user's data simply by guessing or harvesting their UUID.
+     *
+     * <p>"Own" means the caller's PROVEN phone
+     * ({@link com.innbucks.loyaltyservice.security.CallerDetails#currentProvenPhone()},
+     * FC-77): a cashier or gate scanner whose account carries a customer's
+     * number typed in by someone else owns nothing here.
      */
     public void requireCallerOwnsOrIsAdmin(LoyaltyUser target) {
         org.springframework.security.core.Authentication auth =
@@ -444,7 +449,7 @@ public class UserService {
                 }
             }
         }
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber();
+        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
         if (callerPhone == null || !callerPhone.equals(target.getPhoneNumber())) {
             throw LoyaltyException.forbidden("NOT_WALLET_OWNER",
                     "you can only act on your own loyalty account");
@@ -478,9 +483,14 @@ public class UserService {
      * looking it up first would answer 404 for an unknown phone and 403 for a
      * known one, telling any customer which phones are enrolled in which
      * program. Expects the stored E.164 form ({@link #normalizePhone}).
+     *
+     * <p>The owner branch reads the caller's PROVEN phone (FC-77). Staff never
+     * needed it — they pass on their role — so a till is unaffected; what it
+     * stops is a token with no burn role (a gate scanner's) passing as the
+     * owner of the number its account was given.
      */
     public void requireCallerMayRedeemForPhone(String e164Phone) {
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber();
+        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
         if (callerPhone != null && callerPhone.equals(e164Phone)) {
             return; // the wallet's own holder
         }
@@ -505,9 +515,13 @@ public class UserService {
      * caller who drafted it. An admin bypass there would let a merchant admin (who
      * can self-issue a merchant QR) or any privileged caller move value to/from an
      * arbitrary account.
+     *
+     * <p>Compares the caller's PROVEN phone (FC-77). The raw claim let a merchant
+     * admin create a SHOP_ADMIN on a customer's number, sign in as it and pass
+     * this check on that customer's wallet.
      */
     public void requireCallerOwns(LoyaltyUser target) {
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber();
+        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
         if (callerPhone == null || !callerPhone.equals(target.getPhoneNumber())) {
             throw LoyaltyException.forbidden("NOT_WALLET_OWNER",
                     "you can only act on your own loyalty account");

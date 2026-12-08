@@ -304,7 +304,10 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
     }
 
     @Test
-    void shop_user_looking_up_their_OWN_phone_sees_their_own_codes() throws Exception {
+    void shop_user_looking_up_the_number_their_account_carries_still_gets_no_codes() throws Exception {
+        // FC-77: a cashier's account phone is typed in by their supervisor, so it
+        // proves nothing. Made on a customer's number, the cashier read that
+        // customer's live codes here. Their own codes are in the super app.
         stubActiveVouchers("4829137605128368");
 
         UUID tenant = newTenant("vch-shopuser-own");
@@ -317,7 +320,8 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
                         .header("Authorization", bearer(token))
                         .header("X-Tenant-Id", tenant.toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.content[0].code").value("4829137605128368"));
+                .andExpect(jsonPath("$.data.content[0].value").exists())
+                .andExpect(jsonPath("$.data.content[0].code").value(org.hamcrest.Matchers.nullValue()));
     }
 
     @Test

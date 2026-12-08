@@ -112,11 +112,27 @@ class QrShopAttributionAndStatusTest {
     void aScannerWithAShopClaimOfItsOwn_neverRedirectsTheEarn() {
         QrToken q = issueMerchantQrAsShopAdmin();
         stubEarn(UUID.randomUUID(), "40.0000");
-        // Staff of ANOTHER merchant shopping here: their shop must not get the earn.
-        authenticate("ROLE_SHOP_ADMIN", OTHER_MERCHANT, UUID.randomUUID(), CUSTOMER_PHONE, null);
+        // A customer token carrying a stray shop claim: that shop must not get
+        // the earn. Only the issuing till's shop is ever used.
+        authenticate("ROLE_CUSTOMER", OTHER_MERCHANT, UUID.randomUUID(), CUSTOMER_PHONE, null);
         qrService.consume(TENANT, consume(q));
 
         verify(transactionService).postForShop(any(), any(), any(), eq(ISSUING_SHOP), any());
+    }
+
+    @Test
+    void aStaffTokenOfAnotherMerchant_cannotScanForTheNumberItsAccountCarries() {
+        // FC-77: a staff account's phone was typed in by whoever created it, so
+        // it owns no wallet here. Staff who shop scan with their customer
+        // session, like anyone else. The QR stays for the customer.
+        QrToken q = issueMerchantQrAsShopAdmin();
+        authenticate("ROLE_SHOP_ADMIN", OTHER_MERCHANT, UUID.randomUUID(), CUSTOMER_PHONE, null);
+
+        assertThatThrownBy(() -> qrService.consume(TENANT, consume(q)))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("NOT_WALLET_OWNER"));
+        assertThat(q.getUsedAt()).isNull();
+        verify(transactionService, never()).postForShop(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -210,6 +226,22 @@ class QrShopAttributionAndStatusTest {
     }
 
     @Test
+    void status_aTransferQr_isNotTheSendersToAStaffTokenCarryingTheirNumber() {
+        // FC-77: the sender is whoever PROVES the phone. A cashier, shop admin,
+        // merchant admin or gate session whose account was given the sender's
+        // number is not the sender.
+        authenticate("ROLE_CUSTOMER", null, null, CUSTOMER_PHONE, null);
+        QrToken q = issue(QrToken.SourceType.USER, customer.getId());
+
+        authenticate("ROLE_SHOP_USER", OTHER_MERCHANT, UUID.randomUUID(), CUSTOMER_PHONE, null);
+        assertUnknown(() -> qrService.status(TENANT, q.getToken()));
+        authenticate("ROLE_SHOP_ADMIN", OTHER_MERCHANT, UUID.randomUUID(), CUSTOMER_PHONE, null);
+        assertUnknown(() -> qrService.status(TENANT, q.getToken()));
+        authenticate("ROLE_GATE_SCANNER", null, null, CUSTOMER_PHONE, null);
+        assertUnknown(() -> qrService.status(TENANT, q.getToken()));
+    }
+
+    @Test
     void status_aTransferQrConsume_recordsThePointsMoved() {
         authenticate("ROLE_CUSTOMER", null, null, CUSTOMER_PHONE, null);
         QrToken q = issue(QrToken.SourceType.USER, customer.getId());
@@ -278,7 +310,7 @@ class QrShopAttributionAndStatusTest {
         when(userService.require(TENANT, u.getId())).thenReturn(u);
         // The real strict rule, so issue/consume authorize exactly as in production.
         org.mockito.Mockito.doAnswer(inv -> {
-            String caller = CallerDetails.currentPhoneNumber();
+            String caller = CallerDetails.currentProvenPhone();
             if (caller == null || !caller.equals(u.getPhoneNumber())) {
                 throw LoyaltyException.forbidden("NOT_WALLET_OWNER", "you can only act on your own loyalty account");
             }

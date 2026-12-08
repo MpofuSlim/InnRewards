@@ -956,7 +956,8 @@ public class VoucherController {
                           "can look up any phone in the tenant but gets every `code` as null: the till " +
                           "sees that the customer holds a voucher, never the code that spends it. The " +
                           "customer reads their code out from their own WhatsApp/SMS/app. A SHOP_USER " +
-                          "looking up their OWN phone sees their own codes.")
+                          "looking up the number on its own account gets no codes either: a staff phone " +
+                          "is typed in by whoever created the account, so only a customer session proves one.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1085,7 +1086,11 @@ public class VoucherController {
      * removed. Anyone else is refused.
      */
     static PhoneVoucherView requireCallerMayListPhoneVouchers(String phoneNumber) {
-        String callerPhone = CallerDetails.currentPhoneNumber();
+        // The caller's PROVEN phone (FC-77). A cashier's account phone is typed
+        // in by their supervisor, so "their own number" proves nothing: with the
+        // raw claim, a SHOP_USER made on a customer's number read that
+        // customer's live codes here.
+        String callerPhone = CallerDetails.currentProvenPhone();
         if (callerPhone != null && callerPhone.equals(phoneNumber)) {
             return PhoneVoucherView.WITH_CODES;
         }

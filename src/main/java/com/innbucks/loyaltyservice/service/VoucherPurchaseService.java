@@ -181,7 +181,7 @@ public class VoucherPurchaseService {
         // confirmation arrives S2S with no caller context.
         order.setShopId(CallerDetails.currentShopId());
         order.setIssuerUserId(CallerDetails.currentUserId());
-        order.setIssuerPhone(CallerDetails.currentPhoneNumber());
+        order.setIssuerPhone(CallerDetails.currentUnprovenPhoneClaim());
         order.setIssuerEmail(CallerDetails.currentEmail());
         order.setExpiresAt(Instant.now().plus(orderTtl));
         orders.save(order);
@@ -340,7 +340,8 @@ public class VoucherPurchaseService {
         if (!isShopStaffOnly()) {
             return;
         }
-        String callerPhone = CallerDetails.currentPhoneNumber();
+        // The raw claim on purpose: a match can only REFUSE (FC-77).
+        String callerPhone = CallerDetails.currentUnprovenPhoneClaim();
         if (voucherService.samePhone(callerPhone, order.getAssigneePhone())
                 || voucherService.samePhone(callerPhone, order.getSenderPhone())
                 || voucherService.samePhone(callerPhone, order.getPayerPhone())) {
@@ -399,7 +400,7 @@ public class VoucherPurchaseService {
     private static String confirmerIdentity() {
         String email = CallerDetails.currentEmail();
         if (email != null && !email.isBlank()) return email;
-        String phone = CallerDetails.currentPhoneNumber();
+        String phone = CallerDetails.currentUnprovenPhoneClaim();
         if (phone != null && !phone.isBlank()) return phone;
         UUID userId = CallerDetails.currentUserId();
         return userId == null ? null : userId.toString();

@@ -597,6 +597,96 @@ out: they describe the token, not a role.
 membership check is skipped. And `/loyalty/public/**` is untouched: it never
 consulted `TenantContext` at all.
 
+## Only a customer's token proves its phone — ownership reads the PROVEN phone (FC-77, owner decision 2026-12-08)
+
+> [!IMPORTANT]
+> **The `phoneNumber` claim on a fleet token is not proof the caller holds
+> that phone.** Every "is this the caller's own?" decision (wallet, voucher, QR,
+> `/me`) reads `CallerDetails.currentProvenPhone()`, which answers only for a
+> plain customer's token and is `null` for everyone else. The raw claim,
+> `CallerDetails.currentUnprovenPhoneClaim()`, is for guards that can only
+> REFUSE on a match and for stamps, nothing else.
+
+**What broke (found in review, 2026-12-08).** user-service puts a phone on staff
+and business accounts that nobody proved: a SHOP_ADMIN or MERCHANT_ADMIN types it
+when creating shop staff (`ShopStaffService.buildStaff`), and `/auth/register`
+takes it as typed. Every ownership check here compared that claim. So a shop
+supervisor who made a SHOP_USER on a customer's number (with their own email)
+read that customer's live voucher codes in every tenant through
+`GET /loyalty/users/me/vouchers` and `GET /loyalty/vouchers/users/by-phone/{phone}/active`;
+a merchant admin who made a SHOP_ADMIN on it passed the strict owner check on
+`POST /loyalty/transfer` and on voucher transfer (as the HOLDER: no merchant pin,
+no STAFF_RECIPIENT guard) and moved the customer's points and vouchers; and a
+ticketing gate-scanner session (role GATE_SCANNER, scan only) read its number's
+vouchers and wallet.
+
+**The rule (owner decision, 2026-12-08).** Only a token that proves a phone may
+use it for ownership: a plain customer token, role set exactly `{CUSTOMER}`
+(`CallerDetails.isPlainCustomer`, the same role-set equality as `TenantContext`,
+ignoring `SERVICE_*` / `TIER_*` / `VERIFIED` / permission codes). That covers:
+- user-service's phone-proof sessions (`/auth/exchange`, the OTP login), whose
+  roles it narrows to `[CUSTOMER]` at the mint;
+- a customer account's own sign-in: user-service creates a CUSTOMER only after
+  an OTP, an exchange assertion or an SMS code proved the number;
+- loyalty's `loyalty-otp` / `loyalty-session` scoped tokens, which `JwtFilter`
+  turns into `ROLE_CUSTOMER` and nothing else.
+
+**There is no phone-proof marker on the access token** (read in user-service,
+2026-12-08): `AuthService.buildResponse` records the proof on the REFRESH family
+(`refresh_tokens.phone_proof`) and narrows the roles, and `JwtUtil.generateToken`
+mints no claim for it. So the role set is the only signal; if user-service ever
+adds a marker claim, prefer it and keep the role rule beside it.
+
+- **Where the proven phone is read:** `UserService.requireCallerOwns` (points
+  transfer, transfer-QR issue, QR consume), `requireCallerOwnsOrIsAdmin`'s owner
+  branch (`GET /users/{id}/transactions`), `requireCallerMayRedeemForPhone`'s
+  owner branch (`POST /loyalty/redeem`), `VoucherService`'s view, transfer and
+  customer-redeem holder checks, `VoucherController.requireCallerMayListPhoneVouchers`,
+  `QrService.callerMaySee` (transfer-QR status), every `/loyalty/users/me/**`
+  read (`MeController.requirePhone`), `LoyaltySessionController.exchange`,
+  `FraudService`'s auto-block (only a plain customer is ever blocked) and
+  `VoucherGuessGuard`'s lockout key (a non-plain token is keyed by its account).
+- **Where the raw claim stays, on purpose:** SELF_EARN (`TransactionService`),
+  STAFF_RECIPIENT on a staff-acting voucher transfer, SELF_CONFIRM on a cash/card
+  voucher confirmation, and the stamps (`issuer_phone` on vouchers and purchase
+  orders, the cash confirmer, `created_by_phone` on a voucher list). A staff
+  member's typed phone is the one they would credit themselves on, and a match
+  there can only refuse.
+- **Never read the claim around the accessors**: not `CallerDetails.phoneClaim()`,
+  not `JwtUtil.extractPhoneNumber` outside `JwtFilter`. The old
+  `currentPhoneNumber()` is gone so a caller has to choose.
+- **What staff see now:** `/me/**` answers a staff, business or gate token `400
+  NO_PHONE_CLAIM` ("/me endpoints require a customer session with a phoneNumber
+  claim"), the same code a phone-less token always got; a SHOP_USER looking up
+  the number on their own account gets the list with `code: null` like any other
+  number; staff and mixed tokens are `NOT_WALLET_OWNER` / `NOT_VOUCHER_OWNER` on
+  transfer, QR consume and voucher transfer as a holder. Staff who are also
+  customers do those things from the super app, on their customer session.
+  Admin bypasses (`requireCallerOwnsOrIsAdmin`'s admin roles, the merchant-pinned
+  admin voucher transfer, the burn's staff roles) are unchanged.
+- **Tills are untouched.** A POS key's token carries no phone; a cashier or
+  supervisor burns, redeems, lists by phone and marks viewed through the STAFF
+  branches (roles + `MerchantAuthz`), which never read the phone. The POS guide
+  v2.4 tests pass unchanged.
+- **Stated residuals, user-service's to close:** a business account that gained
+  CUSTOMER (`mayAlsoBeCustomer`) and then has its business role withheld by a
+  service suspension mints `[CUSTOMER]` on its password sign-in; and an admin
+  can `setRoles` an account to `[CUSTOMER]` alone. Either is a plain customer
+  token on a phone typed at creation.
+- **Rule not to break:** a new ownership decision uses `currentProvenPhone()`.
+  A new raw read must be a refusing guard or a stamp, listed with its reason.
+- **Deploy:** loyalty-service alone, no migration. Rollback is a clean
+  `set image` (and reopens the hole).
+- Pinned by `ProvenPhoneTest`, `UnprovenPhoneClaimInventoryTest` (every raw read
+  by file; fails on a new one), `UnprovenPhoneOwnershipTest` (the real
+  `UserService` and `TransferService`), the FC-77 cases in
+  `JwtFilterOtpSessionScopeTest` (real tokens through the filter),
+  `MeStatementAndVouchersTest`, `PhoneVoucherViewTest`, `VoucherTransferStaffTest`,
+  `QrShopAttributionAndStatusTest`, `VoucherRedemptionGuardsTest`,
+  `LoyaltySessionControllerTest`, `FraudServiceAutoBlockTest`,
+  `VoucherGuessGuardTest`, and through the real chain `MeControllerSecurityTest`
+  and `VoucherControllerSecurityTest`.
+
 ## The fraud auto-block may only ever act on the CALLER
 
 `FraudService.record` writes an evidence row and, past the velocity threshold,
@@ -1226,7 +1316,8 @@ that, returning one row per tenant the caller has transacted with:
   readable via `/loyalty/users/me/wallet`, which is keyed by phone, not by
   projection — the two endpoints answer different questions and an empty
   `accounts` does not imply an empty wallet.
-- A token with no `phoneNumber` claim (any staff token) is a `400
+- A token that is not a customer session — no `phoneNumber` claim, or any
+  staff, business or gate token whatever phone it carries (FC-77) — is a `400
   NO_PHONE_CLAIM` rather than an empty list, so a mis-aimed caller is told the
   endpoint isn't for them instead of being shown a plausible "you have nothing".
 - No gateway change was needed: the existing `loyalty-service-route`
@@ -2926,8 +3017,10 @@ Each is now closed:
   now comes back with `code: null` for them (`requireCallerMayListPhoneVouchers`
   → `PhoneVoucherView.WITHOUT_CODES`). The customer supplies the code at the
   till from their own WhatsApp, SMS or app, and that is what proves they are
-  there. The owner of the phone is checked FIRST, so a cashier looking up their
-  own number sees their own codes. Admin roles still see codes: they can list
+  there. The owner of the phone is checked FIRST, by the PROVEN phone (FC-77):
+  a cashier's account phone was typed by their supervisor, so a cashier looking
+  up that number gets it without codes like any other; they see their own codes
+  in the super app. Admin roles still see codes: they can list
   every code in the tenant through `GET /loyalty/vouchers?status=` anyway.
 - **Transfer is closed to SHOP_USER.** It re-points a voucher's rotated code at
   a phone the caller names, so a cashier could send any customer's voucher in

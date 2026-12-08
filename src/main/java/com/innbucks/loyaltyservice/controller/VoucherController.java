@@ -5,6 +5,7 @@ import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.security.CallerDetails;
+import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.security.TenantContext;
 import com.innbucks.loyaltyservice.service.VoucherGuessGuard;
@@ -963,7 +964,9 @@ public class VoucherController {
                           "sees that the customer holds a voucher, never the code that spends it. The " +
                           "customer reads their code out from their own WhatsApp/SMS/app. A SHOP_USER " +
                           "looking up the number on its own account gets no codes either: a staff phone " +
-                          "is typed in by whoever created the account, so only a customer session proves one.")
+                          "is typed in by whoever created the account, so only a customer session proves one."
+                    + PartnerVoucherCodes.DOC
+                    + " (A SHOP_USER gets neither: its view is unchanged.)")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1070,13 +1073,17 @@ public class VoucherController {
         // so a code a SHOP_USER can read is a voucher that SHOP_USER can spend
         // without the customer present. At the till the customer supplies it
         // from their own WhatsApp/SMS/app, which is the only proof they are there.
+        // Nor a partner voucher's last 4 (FC-79): what a till reads stays as POS
+        // guide v2.4 documents it, and a till cannot take a partner voucher.
         if (view == PhoneVoucherView.WITHOUT_CODES) {
-            page = page.map(Dtos.VoucherResponse::withoutCode);
+            page = page.map(Dtos.VoucherResponse::withoutCodeOrLast4);
         }
         // Gate 4 — ANOTHER merchant's code (FC-79). The list covers the whole
         // tenant, and a tenant can hold merchants of several businesses: a
         // merchant or shop admin sees only its own merchants' codes. The
-        // caller's own PROVEN phone keeps every code.
+        // caller's own PROVEN phone keeps every code. (A PARTNER voucher's code
+        // was already withheld by the mapper from everyone but SUPER_ADMIN and
+        // its holder, with its last 4 in its place.)
         if (view == PhoneVoucherView.WITH_CODES) {
             page = codeVisibility.onPhoneList(tenantId, phoneNumber, page);
         }
@@ -1092,11 +1099,15 @@ public class VoucherController {
      * but works directly off a phone string (the phone-keyed wallet endpoints don't
      * have a LoyaltyUser handy at the call site).
      *
-     * <p>Order matters. The phone's OWNER is checked first, so a cashier looking
-     * at their own vouchers sees their own codes. Admin roles see codes (they can
-     * list every code in the tenant through {@code GET /loyalty/vouchers} anyway).
-     * A SHOP_USER looking at someone else's phone gets the list with every code
-     * removed. Anyone else is refused.
+     * <p>Order matters. The caller's own PROVEN phone (a plain customer session,
+     * FC-77) is checked first and sees its own codes; a staff token's phone claim
+     * proves nothing, so a cashier looking up "their own" number is treated like
+     * any other caller. SUPER_ADMIN, MERCHANT_ADMIN and SHOP_ADMIN get the list
+     * WITH codes, which the handler then narrows: another merchant's code is
+     * withheld ({@code VoucherCodeVisibility}, FC-79), and a partner voucher's
+     * code reaches only SUPER_ADMIN and its holder (the mapper). A SHOP_USER (a
+     * cashier or a POS key) gets the list with every code removed. Anyone else is
+     * refused.
      */
     static PhoneVoucherView requireCallerMayListPhoneVouchers(String phoneNumber) {
         // The caller's PROVEN phone (FC-77). A cashier's account phone is typed
@@ -1123,7 +1134,8 @@ public class VoucherController {
             description = "Operator/merchant query: list every voucher in the given status across the tenant. " +
                           "Common statuses: ISSUED, PARTIALLY_USED, REDEEMED, EXPIRED, REVOKED."
                     + ReportsPermissions.DOC_CODES_WITHHELD
-                    + " For that caller `sort=code` is refused (400).")
+                    + " For that caller `sort=code` is refused (400)."
+                    + PartnerVoucherCodes.DOC)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",

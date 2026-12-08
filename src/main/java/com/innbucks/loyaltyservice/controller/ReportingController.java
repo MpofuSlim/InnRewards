@@ -6,6 +6,7 @@ import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.dto.VoucherReportDtos.VoucherDetail;
 import com.innbucks.loyaltyservice.dto.VoucherReportDtos.VoucherReport;
 import com.innbucks.loyaltyservice.entity.Voucher;
+import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.security.TenantContext;
 import com.innbucks.loyaltyservice.service.ReportingService;
@@ -43,7 +44,7 @@ public class ReportingController {
     private static final String VOUCHER_CODES_OF_OWN_MERCHANTS =
             "A MERCHANT_ADMIN or SHOP_ADMIN sees the `code` of an active voucher only when it is a voucher of a "
             + "merchant it administers: another merchant's voucher is listed with `code` null. SUPER_ADMIN "
-            + "sees every code.";
+            + "sees every code." + PartnerVoucherCodes.DOC;
 
     private final ReportingService reporting;
     private final SuperAppService superApp;
@@ -1161,6 +1162,7 @@ public class ReportingController {
                     + " A row is filed under the merchant whose till refused the code, which can be another "
                     + "merchant's voucher: a MERCHANT_ADMIN or SHOP_ADMIN sees `voucherCode` only when it is a "
                     + "voucher of a merchant it administers, and null otherwise (an unknown code included)."
+                    + PartnerVoucherCodes.DOC_FRAUD
                     + ReportsPermissions.DOC_CODES_WITHHELD)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1375,7 +1377,8 @@ public class ReportingController {
     @Operation(summary = "Voucher report — platform-wide (operator)",
             description = "Every voucher across every real tenant (the internal ticketing container tenant is " +
                           "excluded). Summary aggregates + paginated per-voucher detail. No tenant header needed."
-                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH
+                    + PartnerVoucherCodes.DOC_REPORT)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Report retrieved",
@@ -1409,7 +1412,8 @@ public class ReportingController {
                           "CARD_POS), issuedBy, phone (recipient or sender, any spelling), q (code / name / phone / " +
                           "issuer email), bulk, batchId, campaign, expiresFrom/expiresTo, redeemedFrom/redeemedTo, " +
                           "minValue/maxValue. Sort with `sort=issuedAt,desc` / `value` / `expiresAt` / `redeemedAt`." + "\n\n**Scope:** a MERCHANT_ADMIN sees only the merchants its organization owns, a SHOP_ADMIN only the merchant on its token; SUPER_ADMIN sees the whole tenant."
-                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH
+                    + PartnerVoucherCodes.DOC_REPORT)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Report retrieved",
@@ -1443,7 +1447,8 @@ public class ReportingController {
             description = "Vouchers issued under {merchantId}. Authorisation runs before any row is read: a merchant " +
                           "outside your tenant is 404 (its existence is never confirmed), and a merchant you do not " +
                           "administer is 403 NOT_MERCHANT_OWNER."
-                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH
+                    + PartnerVoucherCodes.DOC_REPORT)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Report retrieved",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
@@ -1487,7 +1492,8 @@ public class ReportingController {
                           "confirmed); a shop you are not assigned to is 403 NOT_SHOP_MEMBER, and a MERCHANT_ADMIN " +
                           "who does not administer the shop's owning merchant gets 403 NOT_MERCHANT_OWNER. Only " +
                           "vouchers issued after shop attribution landed carry a shop_id; older ones won't appear here."
-                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH
+                    + PartnerVoucherCodes.DOC_REPORT)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Report retrieved",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
@@ -1533,7 +1539,8 @@ public class ReportingController {
                           + "(`2615207387054439`, `2615-2073-8705-4439` and `2615 2073 8705 4439` all work). " +
                           "Every field of one voucher plus its complete redemption history (who redeemed it, when, " +
                           "at which merchant/outlet, success/rejected + reason). Tenant-guarded."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD
+                    + PartnerVoucherCodes.DOC_REPORT)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Voucher found",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
@@ -1623,21 +1630,25 @@ public class ReportingController {
                           "and would never redeem; hyphens keep the cell as text, and redeem accepts the code " +
                           "with them. Returns Content-Disposition: attachment; filename=vouchers.csv."
                     + ReportsPermissions.DOC_CODES_WITHHELD
-                    + " Its search (`q`) does not match codes for that caller.")
+                    + " Its search (`q`) does not match codes for that caller."
+                    + PartnerVoucherCodes.DOC_REPORT
+                    + " The last column, `codeLast4`, writes them as `****4053` so a spreadsheet keeps them as "
+                    + "text; it is blank on every other row.")
     @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
             content = @Content(mediaType = "text/csv", examples = @ExampleObject(name = "CSV", value =
                     "id,code,status,tenantId,merchantId,merchantName,shopId,shopName,templateId,templateName,batchId,"
                     + "issuerUserId,issuerPhone,issuerEmail,receiverUserId,receiverPhone,receiverName,voucherType,"
                     + "faceValue,currency,usesRemaining,deliveryChannel,campaignSource,issuedAt,deliveredAt,viewedAt,"
                     + "redeemedAt,expiresAt,expired,redemptionCount,"
-                    + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone\\n"
+                    + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone,"
+                    + "paymentMethod,orderRef,remainingBalance,redeemScope,codeLast4\\n"
                     + "d2c8f0a1-0123-4567-1234-567890123456,7183-5026-4917-4053,REDEEMED,11111111-1111-1111-1111-111111111111,"
                     + "b4c0d2e3-2345-6789-abcd-ef0123456789,Innbucks Westgate,c5d1e3f4-3456-7890-abcd-ef0123456789,"
                     + "Westgate Branch,a1a1a1a1-1111-2222-3333-444444444444,Coffee Combo,,77777777-7777-7777-7777-777777777777,"
                     + "+263772000111,shopadmin@westgate.co.zw,33333333-3333-3333-3333-333333333333,+263771234567,Jane Moyo,"
                     + "SINGLE_USE,5.0000,USD,0,WHATSAPP,spring-2026,2026-06-01T08:00:00Z,2026-06-01T08:00:05Z,2026-06-02T18:20:00Z,"
                     + "2026-06-14T09:31:00Z,2026-12-31T23:59:59Z,false,1,"
-                    + "Tawanda Mpofu,+263782608767,,,\\n"))))
+                    + "Tawanda Mpofu,+263782608767,,,,FREE,,0.0000,MERCHANT,\\n"))))
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public void vouchersExport(
             @RequestParam(required = false) Voucher.Status status,
@@ -1666,12 +1677,16 @@ public class ReportingController {
             description = "One row per voucher across every real tenant (ticketing container tenant excluded). " +
                           "SUPER_ADMIN only. Same columns as the tenant-scoped export."
                     + ReportsPermissions.DOC_CODES_WITHHELD
-                    + " Its search (`q`) does not match codes for that caller.")
+                    + " Its search (`q`) does not match codes for that caller."
+                    + PartnerVoucherCodes.DOC_REPORT
+                    + " The last column, `codeLast4`, writes them as `****4053` so a spreadsheet keeps them as "
+                    + "text; it is blank on every other row.")
     @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
             content = @Content(mediaType = "text/csv",
                     examples = @ExampleObject(name = "CSV header",
                             value = "id,code,status,tenantId,merchantId,merchantName,...,expired,redemptionCount,"
-                                    + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone\\n"))))
+                                    + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone,"
+                                    + "paymentMethod,orderRef,remainingBalance,redeemScope,codeLast4\\n"))))
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public void vouchersExportOperator(
             @RequestParam(required = false) Voucher.Status status,

@@ -106,8 +106,8 @@ public final class ReportsPermissions {
             return;
         }
         for (org.springframework.data.domain.Sort.Order order : sort) {
-            String property = order.getProperty();
-            if (property != null && property.strip().equalsIgnoreCase("code")) {
+            // Sort.Order never holds a null property (its constructor refuses one).
+            if (order.getProperty().strip().equalsIgnoreCase("code")) {
                 throw new com.innbucks.loyaltyservice.exception.LoyaltyDataException(
                         org.springframework.http.HttpStatus.BAD_REQUEST, "400 BAD_REQUEST", "Validation failed",
                         java.util.Map.of("sort", CODE_SORT_REFUSED));

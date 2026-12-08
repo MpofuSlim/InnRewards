@@ -38,13 +38,14 @@ public interface VoucherRepository extends VoucherReportQueries, JpaRepository<V
     List<String> findExistingCodes(@Param("codes") Collection<String> codes);
 
     /**
-     * {@code [code, merchantId]} for every voucher among {@code codes}, in any
-     * tenant (codes are unique across the platform). The fraud report uses it to
-     * show a refused code only to the merchant whose voucher it is (FC-79).
-     * Never call it with an empty collection.
+     * {@code [code, merchantId, partnerId]} for every voucher among {@code codes},
+     * in any tenant (codes are unique across the platform). The fraud report uses
+     * it to show a refused code only to the merchant whose voucher it is, and a
+     * partner voucher's code to SUPER_ADMIN only (FC-79). Never call it with an
+     * empty collection.
      */
-    @Query("select v.code, v.merchantId from Voucher v where v.code in :codes")
-    List<Object[]> findMerchantIdsByCodeIn(@Param("codes") Collection<String> codes);
+    @Query("select v.code, v.merchantId, v.partnerId from Voucher v where v.code in :codes")
+    List<Object[]> findOwnersByCodeIn(@Param("codes") Collection<String> codes);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT v FROM Voucher v WHERE v.code = :code")

@@ -1116,7 +1116,39 @@ public class Dtos {
                                                   + "the holder. Show it beside the merchant name: a till "
                                                   + "listing a customer's vouchers cannot otherwise tell "
                                                   + "which of them it may accept.")
-                                  String redeemScope) {
+                                  String redeemScope,
+                                  // FC-79 (owner decision 2026-12-08). Appended last; absent
+                                  // from the JSON unless set, so no response gains a key.
+                                  @com.fasterxml.jackson.annotation.JsonInclude(
+                                          com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                  @Schema(example = "8368", nullable = true,
+                                          description = "Present only on a PARTNER voucher whose code this caller "
+                                                  + "may not see (`code` is then null): the code's last 4 "
+                                                  + "characters, to tell the customer's vouchers apart on a "
+                                                  + "support call. Only SUPER_ADMIN and the holder, on their own "
+                                                  + "customer session, see a partner voucher's whole code. "
+                                                  + "Absent from every other response.")
+                                  String codeLast4) {
+
+        /** The component list before {@code codeLast4} — kept so callers built
+         *  against it compile; no last 4 (null). */
+        public VoucherResponse(UUID id, String code, String status, String voucherType,
+                               UUID merchantId, UUID shopId, UUID batchId, String campaignSource,
+                               UUID assignedUserId, String assigneePhone, String assigneeName,
+                               String senderName, String senderPhone,
+                               UUID issuerUserId, String issuerPhone, String issuerEmail,
+                               int usesRemaining, BigDecimal value, String currency, BigDecimal baseValue,
+                               Instant issuedAt, Instant deliveredAt, Instant viewedAt,
+                               Instant redeemedAt, Instant transferredAt, Instant expiresAt,
+                               UUID transferredFromUserId, String transferredFromPhone,
+                               BigDecimal remainingBalance, UUID tenantId, String redeemScope) {
+            this(id, code, status, voucherType, merchantId, shopId, batchId, campaignSource,
+                    assignedUserId, assigneePhone, assigneeName, senderName, senderPhone,
+                    issuerUserId, issuerPhone, issuerEmail, usesRemaining, value, currency, baseValue,
+                    issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
+                    transferredFromUserId, transferredFromPhone, remainingBalance, tenantId, redeemScope,
+                    null);
+        }
 
         /** The component list before {@code tenantId} — kept so callers built
          *  against it compile; the tenant reads as unknown (null). */
@@ -1158,9 +1190,23 @@ public class Dtos {
         /** Copy with the {@code code} nulled out — for views where the caller must
          *  not see the redeemable code (e.g. the sender's view of a transfer they
          *  just made, after the code has been rotated to the recipient). Lives on
-         *  the record so the positional component list is spelled in ONE file. */
+         *  the record so the positional component list is spelled in ONE file.
+         *  {@code codeLast4} is kept: it is set only where a partner voucher's
+         *  code was already withheld (FC-79). */
         public VoucherResponse withoutCode() {
-            return new VoucherResponse(id, null, status, voucherType,
+            return withCode(null, codeLast4);
+        }
+
+        /** {@link #withoutCode()} with {@code codeLast4} dropped too, for the
+         *  till's view (SHOP_USER and POS keys): what a till reads stays exactly
+         *  as POS guide v2.4 documents it, and a till cannot take a partner
+         *  voucher anyway. */
+        public VoucherResponse withoutCodeOrLast4() {
+            return withCode(null, null);
+        }
+
+        private VoucherResponse withCode(String newCode, String newCodeLast4) {
+            return new VoucherResponse(id, newCode, status, voucherType,
                     merchantId, shopId, batchId, campaignSource,
                     assignedUserId, assigneePhone, assigneeName,
                     senderName, senderPhone,
@@ -1168,7 +1214,7 @@ public class Dtos {
                     usesRemaining, value, currency, baseValue,
                     issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
                     transferredFromUserId, transferredFromPhone, remainingBalance, tenantId,
-                    redeemScope);
+                    redeemScope, newCodeLast4);
         }
     }
 
@@ -1555,14 +1601,42 @@ public class Dtos {
 
     public record FraudAttemptResponse(UUID id, String voucherCode, UUID merchantId,
                                        String reason, String detail,
-                                       String deviceFingerprint, Instant createdAt) {
+                                       String deviceFingerprint, Instant createdAt,
+                                       // FC-79 (owner decision 2026-12-08): appended last, and
+                                       // absent from the JSON unless set.
+                                       @com.fasterxml.jackson.annotation.JsonInclude(
+                                               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                       @Schema(example = "8368", nullable = true,
+                                               description = "Present only when the row's code is a PARTNER "
+                                                       + "voucher's and `voucherCode` is withheld from this "
+                                                       + "caller: the code's last 4 characters. Only "
+                                                       + "SUPER_ADMIN sees a partner voucher's whole code here.")
+                                       String voucherCodeLast4) {
+
+        /** The component list before {@code voucherCodeLast4}: no last 4. */
+        public FraudAttemptResponse(UUID id, String voucherCode, UUID merchantId,
+                                    String reason, String detail,
+                                    String deviceFingerprint, Instant createdAt) {
+            this(id, voucherCode, merchantId, reason, detail, deviceFingerprint, createdAt, null);
+        }
+
         /**
          * The same row with {@code voucherCode} null. Most refusals record the
          * REAL code of a live voucher (wrong merchant, not the assignee, a
          * blocked holder), so a fraud row can carry a spendable credential.
+         * {@code voucherCodeLast4} is kept: it is set only where a partner
+         * voucher's code was already withheld.
          */
         public FraudAttemptResponse withoutCode() {
-            return new FraudAttemptResponse(id, null, merchantId, reason, detail, deviceFingerprint, createdAt);
+            return new FraudAttemptResponse(id, null, merchantId, reason, detail, deviceFingerprint, createdAt,
+                    voucherCodeLast4);
+        }
+
+        /** The row with {@code voucherCode} replaced by its last 4 (a partner
+         *  voucher's code withheld from this caller, FC-79). */
+        public FraudAttemptResponse withCodeReplacedBy(String last4) {
+            return new FraudAttemptResponse(id, null, merchantId, reason, detail, deviceFingerprint, createdAt,
+                    last4);
         }
     }
 

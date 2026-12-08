@@ -95,6 +95,7 @@ class VoucherCodeReportExposureTest {
 
     @Test
     void aScopedCaller_seesAFraudRowsCode_onlyWhenItIsAVoucherOfItsOwnMerchant() {
+        as("ROLE_SHOP_ADMIN");
         Set<UUID> scope = Set.of(MINE);
         when(fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(TENANT, scope)).thenReturn(List.of(
                 attempt(MY_CODE, FraudAttempt.Reason.NOT_ASSIGNEE),
@@ -103,9 +104,9 @@ class VoucherCodeReportExposureTest {
                 // A typed code that is no voucher at all: nothing says whose it is.
                 attempt(GUESS, FraudAttempt.Reason.INVALID_CODE),
                 attempt(null, FraudAttempt.Reason.BLOCKED_DEVICE)));
-        when(vouchers.findMerchantIdsByCodeIn(anyCollection())).thenReturn(List.of(
-                new Object[] {MY_CODE, MINE},
-                new Object[] {SIBLING_CODE, SIBLING}));
+        when(vouchers.findOwnersByCodeIn(anyCollection())).thenReturn(List.of(
+                new Object[] {MY_CODE, MINE, null},
+                new Object[] {SIBLING_CODE, SIBLING, null}));
 
         List<Dtos.FraudAttemptResponse> rows = reporting.recentFraud(TENANT, scope);
 
@@ -118,32 +119,34 @@ class VoucherCodeReportExposureTest {
 
     @Test
     void theFraudCodes_areResolvedInOneQuery_andAPageWithoutCodesAsksNothing() {
+        as("ROLE_SHOP_ADMIN");
         Set<UUID> scope = Set.of(MINE);
         when(fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(TENANT, scope)).thenReturn(List.of(
                 attempt(MY_CODE, FraudAttempt.Reason.EXPIRED), attempt(MY_CODE, FraudAttempt.Reason.EXPIRED)));
-        when(vouchers.findMerchantIdsByCodeIn(anyCollection())).thenReturn(List.<Object[]>of(new Object[] {MY_CODE, MINE}));
+        when(vouchers.findOwnersByCodeIn(anyCollection())).thenReturn(List.<Object[]>of(new Object[] {MY_CODE, MINE, null}));
 
         reporting.recentFraud(TENANT, scope);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<String>> asked = ArgumentCaptor.forClass(Collection.class);
-        verify(vouchers).findMerchantIdsByCodeIn(asked.capture());
+        verify(vouchers).findOwnersByCodeIn(asked.capture());
         assertThat(asked.getValue()).containsExactly(MY_CODE);
 
         when(fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(TENANT, scope))
                 .thenReturn(List.of(attempt(null, FraudAttempt.Reason.BLOCKED_DEVICE)));
         reporting.recentFraud(TENANT, scope);
-        verify(vouchers).findMerchantIdsByCodeIn(anyCollection());   // still the one call above
+        verify(vouchers).findOwnersByCodeIn(anyCollection());   // still the one call above
     }
 
     @Test
-    void theWholeTenant_keepsEveryFraudCode_asBefore() {
+    void superAdmin_keepsEveryFraudCode_asBefore_andAsksNothing() {
+        as("ROLE_SUPER_ADMIN");
         when(fraud.findTop100ByTenantIdOrderByCreatedAtDesc(TENANT)).thenReturn(List.of(
                 attempt(SIBLING_CODE, FraudAttempt.Reason.WRONG_MERCHANT)));
 
         assertThat(reporting.recentFraud(TENANT, null))
                 .extracting(Dtos.FraudAttemptResponse::voucherCode).containsExactly(SIBLING_CODE);
-        verify(vouchers, never()).findMerchantIdsByCodeIn(anyCollection());
+        verify(vouchers, never()).findOwnersByCodeIn(anyCollection());
     }
 
     // ------------------------------------------------------------ voucher report search and sort

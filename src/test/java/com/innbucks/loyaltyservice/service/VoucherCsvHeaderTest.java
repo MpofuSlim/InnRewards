@@ -88,19 +88,21 @@ class VoucherCsvHeaderTest {
         // holds only while additions go on the END.
         String[] cols = ReportingService.VOUCHER_CSV_HEADER.strip().split(",");
 
+        // FC-79: a partner voucher's last 4, appended after the V72 column.
+        assertThat(cols[cols.length - 1]).isEqualTo("codeLast4");
         // V72: where the voucher may be spent, appended after the V61 column.
-        assertThat(cols[cols.length - 1]).isEqualTo("redeemScope");
+        assertThat(cols[cols.length - 2]).isEqualTo("redeemScope");
         // V61: the voucher's remaining balance, appended after the V56 block.
-        assertThat(cols[cols.length - 2]).isEqualTo("remainingBalance");
+        assertThat(cols[cols.length - 3]).isEqualTo("remainingBalance");
         // V56: payment type + purchase order, appended after the V46/V34 block.
-        assertThat(cols[cols.length - 4]).isEqualTo("paymentMethod");
-        assertThat(cols[cols.length - 3]).isEqualTo("orderRef");
-        assertThat(cols[cols.length - 9]).isEqualTo("senderName");
-        assertThat(cols[cols.length - 8]).isEqualTo("senderPhone");
-        assertThat(cols[cols.length - 7]).isEqualTo("transferredAt");
-        assertThat(cols[cols.length - 6]).isEqualTo("transferredFromUserId");
-        assertThat(cols[cols.length - 5]).isEqualTo("transferredFromPhone");
+        assertThat(cols[cols.length - 5]).isEqualTo("paymentMethod");
+        assertThat(cols[cols.length - 4]).isEqualTo("orderRef");
+        assertThat(cols[cols.length - 10]).isEqualTo("senderName");
+        assertThat(cols[cols.length - 9]).isEqualTo("senderPhone");
+        assertThat(cols[cols.length - 8]).isEqualTo("transferredAt");
+        assertThat(cols[cols.length - 7]).isEqualTo("transferredFromUserId");
+        assertThat(cols[cols.length - 6]).isEqualTo("transferredFromPhone");
         // ...and the last column of the OLD export is still where it was.
-        assertThat(cols[cols.length - 10]).isEqualTo("redemptionCount");
+        assertThat(cols[cols.length - 11]).isEqualTo("redemptionCount");
     }
 }

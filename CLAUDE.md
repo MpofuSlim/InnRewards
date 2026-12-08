@@ -5059,6 +5059,58 @@ changed-files scan of a broken import can stay quiet while the full scan on
 `master` reports dozens of phantom problems, which hides the breakage in
 exactly the place it would be noticed.
 
+### The first clean run's four findings, triaged (2026-11-27)
+
+The first scan with a working import reported four problems, all High, with
+`pr-mode: false` and `The analysis used no baseline` — so all four are
+whole-project, not a diff. **None of the four is a defect.**
+
+**Locations do not appear in the PR comment**, which carries counts only. They
+come from the `Qodana for JVM` CHECK RUN's annotations, which `use-annotations:
+true` already publishes:
+
+```sh
+gh api repos/MpofuSlim/InnRewards/commits/<sha>/check-runs \
+  --jq '.check_runs[] | "\(.id) \(.name)"'
+gh api repos/MpofuSlim/InnRewards/check-runs/<id>/annotations \
+  --jq '.[] | "\(.path):\(.start_line) \(.title) :: \(.message)"'
+```
+
+Line numbers drift as the files change; the paths and titles identify a finding. Reach for that FIRST. It is already in every run, so it needs neither
+`upload-result: true` nor a throwaway branch to carry one.
+
+- `VoucherService:1832` (1745 at the triage) — `BigDecimal.ZERO.setScale(4)`. `setScale(int)` throws
+  only when rounding is NECESSARY, and scaling the constant zero UP never
+  rounds. It keeps the scale uniform with `baseAt`'s other branches. Left alone.
+- `VoucherService:1685` (1598 at the triage) — `balanceAfter == null` "always false when reached".
+  Short-circuit: the disjunct is reached only when `balanceBefore != null`, and
+  that branch assigned `balanceBefore.subtract(applied).setScale(...)`.
+  Redundant, and kept deliberately — it states the rule ("either side absent
+  means the whole base value") instead of making the reader re-derive it from
+  the branch above.
+- `PartnerVoucherService:1629` — `s == null` "always false". `HtmlSanitizer
+  .stripAll` returns null only for null input, and `raw` is null-checked two
+  lines above. Redundant defensive check. Left alone.
+- `TillReversalGuard:80` — `key.equals(...)` "may produce NullPointerException".
+  NOT live: `check` early-returns unless `CallerDetails.isPosApiKey()`, and that
+  is true only when `currentUserId() != null`. Qodana cannot carry the guarantee
+  across two separate reads of a thread-local, so it reports the dereference.
+  **But that leaves the safety of a money-reversal authorization check resting
+  on an invariant held in another class and enforced by nothing**, so it is now
+  pinned by `CallerDetailsPosKeyIdentityTest` — which fails if `isPosApiKey()`
+  ever stops testing for null. A verdict of "not a defect" that nothing enforces
+  is the kind of note that rots into a wrong one.
+
+Also swept, because it is the shape that WOULD be a defect: every `divide(` in
+`src/main` carries an explicit scale + `RoundingMode` or a `MathContext` (six
+call sites), and the `setScale` above is the only bare one in main. An unrounded
+`divide` of a non-terminating decimal throws `ArithmeticException` at runtime,
+so re-run that sweep on its own rather than trusting an inspection count.
+
+`Unused import` (`MerchantService:19`, `java.util.Set`) was real and is gone. It
+is a SUGGESTED inspection, NOT in `qodana.starter` — it is reported under
+`Qodana - Problems examples` and is not one of the four.
+
 ## The POS integration guide v2.4 is pinned by tests (FC-62, 2026-12-08)
 
 **`PosGuideV24ShapeTest` (no database) and `PosGuideV24ContractIT` (Postgres,

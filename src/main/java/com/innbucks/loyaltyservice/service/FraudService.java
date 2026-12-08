@@ -121,7 +121,9 @@ public class FraudService {
             return;
         }
         UUID callerId = CallerDetails.currentUserId();
-        String callerPhone = CallerDetails.currentPhoneNumber();
+        // PROVEN (FC-77): only a plain customer's token says who they are, so
+        // only a plain customer can ever be blocked, and only themselves.
+        String callerPhone = CallerDetails.currentProvenPhone();
         if (callerId == null || callerPhone == null) {
             log.warn("Velocity threshold hit ({} attempts from device {}) but the caller carries no "
                     + "usable identity — recording only, blocking nobody", count, deviceFingerprint);

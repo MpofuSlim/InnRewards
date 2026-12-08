@@ -122,12 +122,80 @@ class VoucherTransferStaffTest {
     }
 
     @Test
-    void aCashierWhoHoldsTheVoucher_mayStillTransferTheirOwn() {
-        // A cashier is also a customer. Their own voucher is theirs to give.
+    void aCashierWhoHoldsTheVoucher_transfersItFromTheirCustomerSession_notTheTill() {
+        // A cashier is also a customer, and their own voucher is theirs to give,
+        // from the super app. On the till token the phone is the one their
+        // supervisor typed in (FC-77): it proves nothing, so the cashier is not
+        // the holder there, and SHOP_USER may not move vouchers.
         Voucher v = liveVoucher();
         v.setAssigneePhone(STAFF_PHONE);
         recipient(RECIPIENT_PHONE);
         authenticate("ROLE_SHOP_USER", MERCHANT, STAFF_PHONE);
+
+        assertThatThrownBy(() -> service.transfer(TENANT, v.getId(), toPhone(RECIPIENT_PHONE)))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode())
+                .isEqualTo("NOT_VOUCHER_OWNER");
+        assertThat(v.getAssigneePhone()).isEqualTo(STAFF_PHONE);
+
+        authenticate("ROLE_CUSTOMER", null, STAFF_PHONE);
+        service.transfer(TENANT, v.getId(), toPhone(RECIPIENT_PHONE));
+
+        assertThat(v.getAssigneePhone()).isEqualTo(RECIPIENT_PHONE);
+    }
+
+    @Test
+    void aCashierMadeOnACustomersNumber_cannotMoveThatCustomersVoucher() {
+        // FC-77: a shop supervisor creates a SHOP_USER on the customer's number.
+        Voucher v = liveVoucher();
+        String code = v.getCode();
+        authenticate("ROLE_SHOP_USER", MERCHANT, HOLDER_PHONE);
+
+        assertThatThrownBy(() -> service.transfer(TENANT, v.getId(), toPhone(RECIPIENT_PHONE)))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode())
+                .isEqualTo("NOT_VOUCHER_OWNER");
+        assertThat(v.getAssigneePhone()).isEqualTo(HOLDER_PHONE);
+        assertThat(v.getCode()).isEqualTo(code);
+        verifyNoInteractions(notifications, memberNotifier);
+    }
+
+    @Test
+    void anAdminMadeOnACustomersNumber_isStillAnAdmin_pinnedToItsOwnMerchant() {
+        // FC-77: a merchant admin creates a SHOP_ADMIN on the customer's number,
+        // for a merchant that is not the voucher's. With the raw phone it passed
+        // as the HOLDER (no merchant pin, no STAFF_RECIPIENT guard) and moved
+        // the customer's voucher wherever it liked.
+        Voucher v = liveVoucher();
+        recipient(RECIPIENT_PHONE);
+        authenticate("ROLE_SHOP_ADMIN", OTHER_MERCHANT, HOLDER_PHONE);
+
+        assertThatThrownBy(() -> service.transfer(TENANT, v.getId(), toPhone(RECIPIENT_PHONE)))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode())
+                .isEqualTo("NOT_MERCHANT_OWNER");
+        assertThat(v.getAssigneePhone()).isEqualTo(HOLDER_PHONE);
+        verifyNoInteractions(notifications, memberNotifier);
+    }
+
+    @Test
+    void aGateScannerSession_carryingTheHoldersNumber_cannotMoveIt() {
+        Voucher v = liveVoucher();
+        recipient(RECIPIENT_PHONE);
+        authenticate("ROLE_GATE_SCANNER", null, HOLDER_PHONE);
+
+        assertThatThrownBy(() -> service.transfer(TENANT, v.getId(), toPhone(RECIPIENT_PHONE)))
+                .isInstanceOf(LoyaltyException.class)
+                .extracting(e -> ((LoyaltyException) e).getCode())
+                .isEqualTo("NOT_VOUCHER_OWNER");
+        assertThat(v.getAssigneePhone()).isEqualTo(HOLDER_PHONE);
+    }
+
+    @Test
+    void theHolder_onAPlainCustomerSession_movesTheirOwn() {
+        Voucher v = liveVoucher();
+        recipient(RECIPIENT_PHONE);
+        authenticate("ROLE_CUSTOMER", null, HOLDER_PHONE);
 
         service.transfer(TENANT, v.getId(), toPhone(RECIPIENT_PHONE));
 

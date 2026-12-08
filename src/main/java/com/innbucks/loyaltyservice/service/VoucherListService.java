@@ -158,7 +158,7 @@ public class VoucherListService {
         list.setRowCount(lines.size());
         list.setTotalValue(total);
         list.setCreatedByUserId(CallerDetails.currentUserId());
-        list.setCreatedByPhone(CallerDetails.currentPhoneNumber());
+        list.setCreatedByPhone(CallerDetails.currentUnprovenPhoneClaim());
         list.setCreatedByEmail(CallerDetails.currentEmail());
         list.setCreatedAt(now);
         lists.save(list);

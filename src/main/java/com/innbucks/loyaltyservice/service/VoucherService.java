@@ -840,7 +840,7 @@ public class VoucherService {
         v.setExcludedMerchantIds(terms.excludedMerchantIds().isEmpty() ? null : terms.excludedMerchantIds());
         v.setShopId(CallerDetails.currentShopId());
         v.setIssuerUserId(CallerDetails.currentUserId());
-        v.setIssuerPhone(CallerDetails.currentPhoneNumber());
+        v.setIssuerPhone(CallerDetails.currentUnprovenPhoneClaim());
         v.setIssuerEmail(CallerDetails.currentEmail());
         v.setDeliveryChannel(channel);
         v.setCampaignSource(campaign);
@@ -1055,8 +1055,10 @@ public class VoucherService {
         // only holderPhone can see, and comparing a live phone claim against ""
         // locked that holder out of viewing and transferring their own voucher.
         // Pinned by VoucherHolderResolutionTest — reverting this line to the raw
-        // column reddens it.
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber();
+        // column reddens it. The caller's PROVEN phone (FC-77): staff already
+        // passed above on their role, and a token whose phone nobody proved
+        // holds no voucher.
+        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
         String holder = holderPhone(v);
         // Same two properties as the redeem-side check: a null caller phone and a
         // holder-less voucher both refuse, the latter through equals(null). Not
@@ -1086,7 +1088,10 @@ public class VoucherService {
      * </ul>
      */
     private boolean requireCallerMayTransferVoucher(UUID tenantId, Voucher v) {
-        String callerPhone = CallerDetails.currentPhoneNumber();
+        // The PROVEN phone (FC-77). With the raw claim, a merchant admin who made
+        // a SHOP_ADMIN on a customer's number passed here as the HOLDER — no
+        // merchant pin, no STAFF_RECIPIENT guard — and moved the voucher.
+        String callerPhone = CallerDetails.currentProvenPhone();
         if (callerPhone != null && callerPhone.equals(holderPhone(v))) {
             return false;
         }
@@ -1389,7 +1394,10 @@ public class VoucherService {
         boolean staffCaller = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN",
                 "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER");
         if (CallerDetails.hasAnyRole("ROLE_CUSTOMER") && !staffCaller) {
-            String callerPhone = CallerDetails.currentPhoneNumber();
+            // PROVEN, not the raw claim (FC-77): a token mixing CUSTOMER with
+            // another role proves no phone, so it is refused here like any
+            // non-holder.
+            String callerPhone = CallerDetails.currentProvenPhone();
             String holder = holderPhone(v);
             // A voucher with NO holder (bulk stock) refuses a customer bearer too,
             // via equals(null) being false — resolving the holder must not turn
@@ -2069,7 +2077,9 @@ public class VoucherService {
         // guard uses; a staff token with no phone claim cannot be compared and
         // passes, exactly as it does there.
         if (staffActing) {
-            String callerKey = StaffRegistry.compareKey(CallerDetails.currentPhoneNumber());
+            // The raw claim on purpose: a match can only REFUSE, and a staff
+            // member's typed phone is the one they would move it to.
+            String callerKey = StaffRegistry.compareKey(CallerDetails.currentUnprovenPhoneClaim());
             if (callerKey != null && callerKey.equals(StaffRegistry.compareKey(recipient.getPhoneNumber()))) {
                 try {
                     fraud.record(tenantId, null, v.getMerchantId(), null,

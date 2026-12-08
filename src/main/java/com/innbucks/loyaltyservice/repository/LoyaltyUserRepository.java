@@ -14,6 +14,9 @@ public interface LoyaltyUserRepository extends JpaRepository<LoyaltyUser, UUID> 
     Optional<LoyaltyUser> findByTenantIdAndPhoneNumber(UUID tenantId, String phoneNumber);
     List<LoyaltyUser> findByTenantId(UUID tenantId);
 
+    /** Every projection of these phones in one tenant, in one query (voucher lists, V73). */
+    List<LoyaltyUser> findByTenantIdAndPhoneNumberIn(UUID tenantId, java.util.Collection<String> phoneNumbers);
+
     // Cross-tenant lookup used by the promote-on-registration webhook: a phone
     // may have pending balances under multiple tenants, all of which flip to
     // ACTIVE together when user-service confirms the signup.

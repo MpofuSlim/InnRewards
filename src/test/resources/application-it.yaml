@@ -29,6 +29,10 @@ loyalty:
     default-validity-days: 30
     fraud-velocity-threshold: 3
     fraud-window-seconds: 60
+    # The voucher-list sender (V73) never ticks in tests: a test that needs it
+    # calls VoucherListDeliveryJob.sendDue() itself, so nothing races it.
+    list-delivery:
+      enabled: false
   qr:
     secret: it-qr-secret-it-qr-secret-it-qr-secret-it-qr-secret-it-qr
     ttl-seconds: 60

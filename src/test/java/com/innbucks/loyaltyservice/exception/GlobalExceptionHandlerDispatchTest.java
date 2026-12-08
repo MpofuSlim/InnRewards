@@ -77,6 +77,16 @@ class GlobalExceptionHandlerDispatchTest {
             throw VoucherCodeGuessException.unknownCode();
         }
 
+        @GetMapping("/probe/too-large")
+        String tooLarge() {
+            throw new org.springframework.web.multipart.MaxUploadSizeExceededException(1_048_576);
+        }
+
+        @GetMapping("/probe/not-multipart")
+        String notMultipart() {
+            throw new org.springframework.web.multipart.MultipartException("Current request is not a multipart request");
+        }
+
         @GetMapping("/probe/with-data")
         String withData() {
             throw new LoyaltyDataException(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
@@ -228,5 +238,24 @@ class GlobalExceptionHandlerDispatchTest {
                 .andExpect(jsonPath("$.data.scope").value("RECIPIENT"))
                 .andExpect(jsonPath("$.data.limit").value(5))
                 .andExpect(jsonPath("$.data.windowMinutes").value(1440));
+    }
+
+    @Test
+    void anUploadOverTheMultipartLimit_is413_notA500() throws Exception {
+        // Voucher lists (V73) and the shop CSV upload: the servlet refuses the
+        // file before any controller runs, and the catch-all answered a 500.
+        mvc.perform(get("/probe/too-large"))
+                .andExpect(status().is(413))
+                .andExpect(jsonPath("$.code").value("413 CONTENT_TOO_LARGE"))
+                .andExpect(jsonPath("$.message").value("The uploaded file is too large. Split it into smaller files."));
+    }
+
+    @Test
+    void aRequestThatIsNotMultipart_is400_notA500() throws Exception {
+        mvc.perform(get("/probe/not-multipart"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("400 BAD_REQUEST"))
+                .andExpect(jsonPath("$.message")
+                        .value("Send the file as multipart/form-data, with the file in the `file` part."));
     }
 }

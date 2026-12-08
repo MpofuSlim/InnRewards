@@ -462,6 +462,84 @@ public class VoucherService {
         return result;
     }
 
+    /**
+     * What every voucher of one voucher list (V73) shares, resolved ONCE before
+     * any line is issued: the currency (allowlist, fail closed), a converter
+     * holding the ONE exchange rate in force (so {@code NO_FX_RATE} refuses the
+     * whole list up front), the expiry from rules, and the redeem scope and
+     * exclusions. Everything /issue resolves per voucher, a list resolves per
+     * list, so its lines cannot disagree and no line costs a query.
+     */
+    public record ListTerms(String currency,
+                            java.util.function.Function<BigDecimal, ExchangeRateService.Conversion> toBase,
+                            Instant expiresAt, VoucherRedeemScope redeemScope,
+                            java.util.List<UUID> excludedMerchantIds) {
+    }
+
+    /** One line of a voucher list: who gets a voucher, and for how much. */
+    public record ListRecipient(UUID assignedUserId, String phone, String name, BigDecimal amount) {
+    }
+
+    /**
+     * Resolves a voucher list's {@link ListTerms}, refusing exactly what /issue
+     * refuses about the money: an unsupported currency, a non-USD currency with
+     * no rate in force. Run before the file is read.
+     */
+    public ListTerms prepareListTerms(UUID tenantId, Merchant merchant, String currency) {
+        requireNotEscrow(merchant);
+        String resolvedCurrency = resolveCurrency(merchant, currency);
+        java.util.function.Function<BigDecimal, ExchangeRateService.Conversion> toBase =
+                fx.toBaseConverter(tenantId, resolvedCurrency);
+        java.util.List<LoyaltyRule> applicable =
+                rules.findApplicable(tenantId, merchant.getId(), TransactionType.PURCHASE);
+        Instant now = Instant.now();
+        return new ListTerms(resolvedCurrency, toBase, resolveExpiry(applicable, now),
+                resolveScope(tenantId, merchant),
+                EffectiveFees.resolveVoucherExclusions(applicable, now));
+    }
+
+    /**
+     * Issues one SINGLE_USE voucher per list line (V73), in line order, through
+     * the same {@code buildVoucher} as /issue: signed per code, the USD worth
+     * frozen at the list's one rate, expiry and scope from rules, the issuer
+     * stamped from the caller's JWT, the sender (presentation) from the list.
+     *
+     * <p>What it deliberately does NOT do, unlike {@link #finishIssue}:
+     * <ul>
+     *   <li>hand the message to the drop-and-count {@code notificationExecutor}.
+     *       The list's own delivery queue sends it, paced and retried, and
+     *       records each outcome on the line;</li>
+     *   <li>send a sender copy. One sender on every line would be messaged once
+     *       per line, the same reason bulk stock has none;</li>
+     *   <li>stamp {@code deliveredAt}: the queue stamps it at the first real
+     *       attempt;</li>
+     *   <li>set {@code batchId}: the voucher report's {@code bulk} filter keeps
+     *       meaning /issue-bulk stock only.</li>
+     * </ul>
+     *
+     * <p>Codes are allocated in one query for the whole list and the vouchers
+     * are only persisted inside the loop, so the inserts batch and no query
+     * runs per line (the bulk-issue lesson).
+     */
+    public List<Voucher> issueForList(UUID tenantId, Merchant merchant, ListTerms terms,
+                                      String senderName, String senderPhone,
+                                      List<ListRecipient> recipients) {
+        List<Voucher> issued = new ArrayList<>(recipients.size());
+        java.util.Iterator<String> codes = allocateUniqueCodes(recipients.size()).iterator();
+        for (ListRecipient r : recipients) {
+            requirePositiveValue(r.amount());
+            IssueTerms one = new IssueTerms(terms.currency(), terms.toBase().apply(r.amount()),
+                    terms.expiresAt(), terms.redeemScope(), terms.excludedMerchantIds());
+            Voucher v = buildVoucher(tenantId, merchant, null, r.assignedUserId(), r.phone(), r.name(),
+                    senderName, senderPhone, null, null, r.amount(), Voucher.VoucherType.SINGLE_USE, 1,
+                    one, codes.next());
+            vouchers.save(v);
+            issued.add(v);
+        }
+        metrics.incVouchersIssued(recipients.size());
+        return issued;
+    }
+
     /** Absent means SINGLE_USE — the overwhelmingly common case.
      *  Package-visible: VoucherPurchaseService applies the same default. */
     static Voucher.VoucherType voucherTypeOrDefault(Voucher.VoucherType type) {

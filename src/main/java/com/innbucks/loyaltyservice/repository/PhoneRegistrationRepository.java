@@ -18,6 +18,10 @@ public interface PhoneRegistrationRepository extends JpaRepository<PhoneRegistra
      */
     boolean existsByPhoneNumberAndRevokedAtIsNull(String phoneNumber);
 
+    /** Which of these phones are registered (unrevoked), in one query — the batch twin of the above. */
+    @Query("SELECT r.phoneNumber FROM PhoneRegistration r WHERE r.phoneNumber IN :phones AND r.revokedAt IS NULL")
+    java.util.List<String> findRegisteredAmong(@Param("phones") java.util.Collection<String> phones);
+
     /**
      * Locks the phone's registration row for the duration of the writing
      * transaction so two concurrent proofs for the same phone (the app's login

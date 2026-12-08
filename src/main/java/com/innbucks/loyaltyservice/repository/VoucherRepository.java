@@ -42,6 +42,16 @@ public interface VoucherRepository extends VoucherReportQueries, JpaRepository<V
     Optional<Voucher> lockByCode(@Param("code") String code);
 
     /**
+     * Stamps "dispatch was attempted at {@code at}" on a voucher-list voucher at
+     * its FIRST send attempt (V73), and never moves an earlier stamp. A bulk
+     * update on purpose: it must not take the voucher row's version, or a
+     * redemption running at that moment would fail its optimistic check.
+     */
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Voucher v SET v.deliveredAt = :at WHERE v.id = :id AND v.deliveredAt IS NULL")
+    int stampDeliveredIfUnset(@Param("id") UUID id, @Param("at") Instant at);
+
+    /**
      * Moves one voucher to EXPIRED, but only if it is genuinely past its
      * deadline and still live. Called by
      * {@code VoucherRedemptionAuditWriter} after a redemption was refused as

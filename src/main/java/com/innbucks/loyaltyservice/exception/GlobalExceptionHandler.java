@@ -181,7 +181,7 @@ public class GlobalExceptionHandler {
         // bean-validation shape, refused before any arithmetic could run on it.
         Map<String, String> outOfRange = OutOfRangeNumbers.fieldErrors(ex);
         if (outOfRange != null) {
-            log.warn("Validation failed fields={}", outOfRange.keySet());
+            log.warn("Number out of range in request body, fields={}", outOfRange.keySet());
             return ResponseEntity.badRequest().body(withData(ApiResult.<Map<String, String>>builder()
                     .code("400 BAD_REQUEST")
                     .message("Validation failed")

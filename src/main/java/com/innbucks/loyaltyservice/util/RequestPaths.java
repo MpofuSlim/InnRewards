@@ -160,8 +160,7 @@ public final class RequestPaths {
      * Spring Security matched it as {@code /loyalty/public/...}.
      */
     public static String applicationPath(jakarta.servlet.http.HttpServletRequest request) {
-        String path = org.springframework.web.util.UrlPathHelper.defaultInstance.getPathWithinApplication(request);
-        return path == null ? "" : path;
+        return org.springframework.web.util.UrlPathHelper.defaultInstance.getPathWithinApplication(request);
     }
 
     /** {@code path?query}, both masked; just the path when there is no query. */

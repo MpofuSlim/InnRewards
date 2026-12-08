@@ -15,6 +15,9 @@ public interface ShopRepository extends JpaRepository<Shop, UUID> {
     Page<Shop> findByTenantIdAndMerchantId(UUID tenantId, UUID merchantId, Pageable pageable);
     /** {@link #findByTenantIdAndMerchantId} for a page of merchants (never an empty set). */
     List<Shop> findByTenantIdAndMerchantIdIn(UUID tenantId, java.util.Collection<UUID> merchantIds);
+    /** The shop list narrowed to the caller's readable merchants (FC-96). Never an empty set. */
+    Page<Shop> findByTenantIdAndMerchantIdIn(UUID tenantId, java.util.Collection<UUID> merchantIds,
+                                             Pageable pageable);
 
     // Duplicate-name guard for POST /loyalty/shops and the CSV bulk-upload. Shop
     // names are unique per merchant (case-insensitive) — two outlets under the same

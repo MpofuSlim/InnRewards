@@ -256,7 +256,8 @@ public class SupportActionController {
     public ResponseEntity<ApiResult<Dtos.TransactionResponse>> adjust(
             @PathVariable UUID lookupId, @Valid @RequestBody SupportDtos.AdjustRequest body) {
         return SupportCustomerController.noStore(ApiResult.ok("Adjustment applied",
-                actions.adjust(SupportAgent.current(), lookupId, body)));
+                // A refused adjustment's evidence is written after its transaction (FC-96).
+                com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> actions.adjust(SupportAgent.current(), lookupId, body))));
     }
 
     @PostMapping("/transactions/{transactionId}/reverse")

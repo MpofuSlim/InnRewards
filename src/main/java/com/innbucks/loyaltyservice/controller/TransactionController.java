@@ -156,8 +156,10 @@ public class TransactionController {
         // Load the STAFF_RECIPIENT snapshot before the earn's transaction opens,
         // so the guard inside it never waits on user-service. Never refuses.
         transactions.prewarmStaffRecipientGuard(tenantId, merchantId);
-        Dtos.TransactionResponse data = transactions.post(tenantId, merchantId, req,
-                com.innbucks.loyaltyservice.entity.EarnChannel.TYPED_PHONE);
+        // A refused earn's evidence (SELF_EARN, STAFF_RECIPIENT) is written after
+        // the earn's transaction has ended, never inside it (FC-96).
+        Dtos.TransactionResponse data = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> transactions.post(tenantId, merchantId, req,
+                com.innbucks.loyaltyservice.entity.EarnChannel.TYPED_PHONE));
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResult.created("Transaction posted successfully", data));
     }
@@ -366,8 +368,9 @@ public class TransactionController {
         // adjust points against another merchant in the tenant.
         UUID merchantId = CallerDetails.resolveMerchantId(body.merchantId());
         merchantAuthz.requireCallerAdministersMerchant(tenantId, merchantId);
-        Dtos.TransactionResponse data = transactions.adjust(tenantId,
-                body.userId(), merchantId, body.points(), body.reason());
+        // A refused adjustment's evidence is written after its transaction (FC-96).
+        Dtos.TransactionResponse data = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> transactions.adjust(tenantId,
+                body.userId(), merchantId, body.points(), body.reason()));
         return ResponseEntity.ok(ApiResult.ok("Adjustment applied successfully", data));
     }
 

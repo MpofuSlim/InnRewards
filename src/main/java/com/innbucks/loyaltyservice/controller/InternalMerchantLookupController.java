@@ -198,8 +198,9 @@ public class InternalMerchantLookupController {
             // the only change is the request binding (Map -> typed DTO).
             // The burn leg is a spend: the V44 eligibility check runs outside the
             // checkout's transaction (EligibilityDeferral).
-            ShopCheckoutService.Result r = eligibilityDeferral.run(() -> shopCheckoutService.checkout(
-                    body.shopId(), body.phoneNumber(), body.cashAmount(), body.pointsAmount(), body.reference()));
+            // Refusal evidence is written after the checkout's transaction (FC-96).
+            ShopCheckoutService.Result r = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> eligibilityDeferral.run(() -> shopCheckoutService.checkout(
+                    body.shopId(), body.phoneNumber(), body.cashAmount(), body.pointsAmount(), body.reference())));
 
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("shopId", r.shopId());
@@ -256,8 +257,8 @@ public class InternalMerchantLookupController {
             // earn() validates organizerUuid / phoneNumber / cashAmount and throws
             // typed LoyaltyExceptions (mapped below) — behaviour unchanged; only the
             // request binding moves from an untyped Map to a typed DTO.
-            TicketingLoyaltyService.EarnResult r = ticketingLoyaltyService.earn(
-                    body.organizerUuid(), body.phoneNumber(), body.cashAmount(), body.reference());
+            TicketingLoyaltyService.EarnResult r = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> ticketingLoyaltyService.earn(
+                    body.organizerUuid(), body.phoneNumber(), body.cashAmount(), body.reference()));
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("transactionId", r.transactionId());
             resp.put("merchantId", r.merchantId());

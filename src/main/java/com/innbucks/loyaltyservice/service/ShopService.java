@@ -98,8 +98,12 @@ public class ShopService {
      * <ul>
      *   <li>a token naming a shop sees exactly that shop;</li>
      *   <li>a token naming only a merchant sees that merchant's shops;</li>
-     *   <li>everyone else (SUPER_ADMIN, MERCHANT_ADMIN, tenant roles) is
-     *       unchanged.</li>
+     *   <li>everyone else sees the shops of the merchants it may read
+     *       ({@link MerchantAuthz#readableMerchants}, FC-96): every shop for
+     *       SUPER_ADMIN, TENANT_ADMIN, PLATFORM_ADMIN and read-only platform
+     *       access; a merchant admin, its own business's shops. A tenant holds
+     *       merchants of several businesses, and a merchant admin used to list
+     *       every one of their outlets.</li>
      * </ul>
      * A {@code merchantFilter} outside the caller's scope narrows to nothing
      * (an empty page), the way a filter does — it is not an error.
@@ -122,6 +126,23 @@ public class ShopService {
             }
             effectiveFilter = callerMerchant;
         }
+        if (callerMerchant == null) {
+            // No merchant on the token (a merchant admin, tenant roles, platform
+            // staff): the merchants it may read, null = all of them (FC-96).
+            java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
+            if (readable != null) {
+                if (effectiveFilter != null) {
+                    if (!readable.contains(effectiveFilter)) {
+                        return Page.empty(pageable);
+                    }
+                } else {
+                    // Empty means nothing, never everything (no IN ()).
+                    return readable.isEmpty() ? Page.empty(pageable)
+                            : shops.findByTenantIdAndMerchantIdIn(tenantId, readable, pageable)
+                                    .map(ShopService::toResponse);
+                }
+            }
+        }
         Page<Shop> page = effectiveFilter == null
                 ? shops.findByTenantId(tenantId, pageable)
                 : shops.findByTenantIdAndMerchantId(tenantId, effectiveFilter, pageable);
@@ -137,7 +158,12 @@ public class ShopService {
         if (callerMerchant != null && !callerMerchant.equals(merchantId)) {
             throw notMerchantOwner();
         }
-        merchants.requireMerchant(tenantId, merchantId);
+        Merchant m = merchants.requireMerchant(tenantId, merchantId);
+        // A merchant admin reads only its own business's merchants (FC-96):
+        // the same rule as the shop list, the same 403 a pinned caller gets.
+        if (callerMerchant == null && !merchantAuthz.callerMayRead(m)) {
+            throw notMerchantOwner();
+        }
         UUID callerShop = callerShopScope();
         return shops.findByTenantIdAndMerchantId(tenantId, merchantId).stream()
                 .filter(s -> callerShop == null || callerShop.equals(s.getId()))
@@ -166,6 +192,12 @@ public class ShopService {
         }
         UUID callerMerchant = callerMerchantScope();
         if (callerMerchant != null && !callerMerchant.equals(s.getMerchantId())) {
+            throw notMerchantOwner();
+        }
+        // No merchant on the token: a merchant admin reads only its own
+        // business's shops (FC-96); every-merchant readers pass.
+        if (callerMerchant == null && callerShop == null
+                && !merchantAuthz.callerMayRead(merchants.requireMerchant(tenantId, s.getMerchantId()))) {
             throw notMerchantOwner();
         }
         return toResponse(s);

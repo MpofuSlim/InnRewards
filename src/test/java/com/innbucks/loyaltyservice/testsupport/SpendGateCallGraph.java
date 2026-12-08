@@ -109,9 +109,31 @@ public final class SpendGateCallGraph {
     private final Set<String> extraControllers = new HashSet<>();
     private Set<String> reachesGate;
 
+    /** The method whose callers are traced, and the scope that must wrap them. */
+    private final String gateOwner;
+    private final String gateName;
+    private final String deferralOwner;
+    private final String deferralRun;
+
+    private SpendGateCallGraph(String gateOwner, String gateName, String deferralOwner, String deferralRun) {
+        this.gateOwner = gateOwner;
+        this.gateName = gateName;
+        this.deferralOwner = deferralOwner;
+        this.deferralRun = deferralRun;
+    }
+
     /** Every main (non-test) class of the service. */
     public static SpendGateCallGraph ofMainClasses() throws IOException {
-        SpendGateCallGraph g = new SpendGateCallGraph();
+        return ofMainClasses(GATE_OWNER, GATE_NAME, DEFERRAL_OWNER, DEFERRAL_RUN);
+    }
+
+    /**
+     * The same graph for another gate and another scope (FC-96: every call into
+     * {@code FraudEvidence.record} must run inside {@code FraudEvidence.run}).
+     */
+    public static SpendGateCallGraph ofMainClasses(String gateOwner, String gateName,
+                                                   String deferralOwner, String deferralRun) throws IOException {
+        SpendGateCallGraph g = new SpendGateCallGraph(gateOwner, gateName, deferralOwner, deferralRun);
         Resource[] resources = new PathMatchingResourcePatternResolver()
                 .getResources("classpath*:com/innbucks/loyaltyservice/**/*.class");
         for (Resource r : resources) {
@@ -192,7 +214,7 @@ public final class SpendGateCallGraph {
 
                     @Override
                     public void visitMethodInsn(int opcode, String owner, String n, String d, boolean itf) {
-                        if (pendingLambda != null && DEFERRAL_OWNER.equals(owner) && DEFERRAL_RUN.equals(n)) {
+                        if (pendingLambda != null && deferralOwner.equals(owner) && deferralRun.equals(n)) {
                             info.deferred.add(pendingLambda.key());
                         }
                         pendingLambda = null;
@@ -277,10 +299,10 @@ public final class SpendGateCallGraph {
         }
         Set<String> seen = new LinkedHashSet<>();
         Deque<String> work = new ArrayDeque<>();
-        ClassInfo gate = classes.get(GATE_OWNER);
+        ClassInfo gate = classes.get(gateOwner);
         if (gate != null) {
             for (MethodInfo m : gate.methods.values()) {
-                if (m.name.equals(GATE_NAME)) {
+                if (m.name.equals(gateName)) {
                     work.add(m.key());
                 }
             }
@@ -360,6 +382,72 @@ public final class SpendGateCallGraph {
                 if (r.contains(m.key()) && m.annotations.stream().anyMatch(UNWRAPPED_ENTRY_ANNOTATIONS::contains)) {
                     out.add(simple(c.name) + "." + m.name);
                 }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Controller methods and unwrapped entry points (scheduled, async, listeners)
+     * that reach the gate along a path that never passes through a lambda handed
+     * to the scope's run, WHEREVER that run is called (a controller or a
+     * service). Lambdas themselves are reported through the method that makes
+     * them.
+     */
+    public Set<String> entriesReachingGateOutsideTheScope() {
+        Map<String, Set<String>> callers = new HashMap<>();
+        Map<String, MethodInfo> byKey = new HashMap<>();
+        for (ClassInfo c : classes.values()) {
+            for (MethodInfo m : c.methods.values()) {
+                byKey.put(m.key(), m);
+                for (Call call : m.calls) {
+                    if (call.viaLambdaFactory() && c.deferred.contains(call.key())) {
+                        continue; // the lambda runs inside the scope: this edge is covered
+                    }
+                    MethodInfo target = resolve(call.owner(), call.name(), call.desc());
+                    if (target != null) {
+                        callers.computeIfAbsent(target.key(), k -> new HashSet<>()).add(m.key());
+                    }
+                }
+                if (!m.name.startsWith("<")) {
+                    List<String> supers = new ArrayList<>(List.of(c.interfaces));
+                    if (c.superName != null) {
+                        supers.add(c.superName);
+                    }
+                    for (String s : supers) {
+                        MethodInfo sm = resolve(s, m.name, m.desc);
+                        if (sm != null) {
+                            callers.computeIfAbsent(m.key(), k -> new HashSet<>()).add(sm.key());
+                        }
+                    }
+                }
+            }
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        Deque<String> work = new ArrayDeque<>();
+        ClassInfo gate = classes.get(gateOwner);
+        if (gate != null) {
+            for (MethodInfo m : gate.methods.values()) {
+                if (m.name.equals(gateName)) {
+                    work.add(m.key());
+                }
+            }
+        }
+        while (!work.isEmpty()) {
+            String k = work.poll();
+            if (seen.add(k)) {
+                work.addAll(callers.getOrDefault(k, Set.of()));
+            }
+        }
+        Set<String> out = new TreeSet<>();
+        for (String k : seen) {
+            MethodInfo m = byKey.get(k);
+            if (m == null || m.name.startsWith("lambda$")) {
+                continue;
+            }
+            if (isController(m.owner)
+                    || m.annotations.stream().anyMatch(UNWRAPPED_ENTRY_ANNOTATIONS::contains)) {
+                out.add(simple(m.owner) + "." + m.name);
             }
         }
         return out;

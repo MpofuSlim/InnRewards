@@ -137,6 +137,36 @@ class RegistrationAssertionVerifierTest {
     }
 
     @Test
+    @DisplayName("FC-96: an assertion issued more than 30 s in the future is refused")
+    void futureIssuedAt_isRefused() {
+        // jjwt checks exp and nbf but never iat. Dated a year ahead with a
+        // five-minute life, this passed every other check and stayed usable
+        // until then. Same rule as user-service's verifiers since FC-85.
+        String postDated = assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().plusSeconds(365L * 24 * 3600), 120, "jti-future");
+
+        assertThatThrownBy(() -> verifier().verify(postDated))
+                .isInstanceOf(RegistrationAssertionVerifier.AssertionInvalidException.class)
+                .hasMessage("iat is in the future");
+
+        String aMinuteAhead = assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().plusSeconds(60), 120, "jti-minute");
+        assertThatThrownBy(() -> verifier().verify(aMinuteAhead))
+                .isInstanceOf(RegistrationAssertionVerifier.AssertionInvalidException.class)
+                .hasMessage("iat is in the future");
+    }
+
+    @Test
+    @DisplayName("FC-96: an iat within the 30 s skew is still accepted")
+    void issuedAtWithinTheSkew_isAccepted() {
+        // A partner clock a few seconds ahead of ours must not fail registration.
+        String slightlyAhead = assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().plusSeconds(20), 120, "jti-skew");
+
+        assertThat(verifier().verify(slightlyAhead).jti()).isEqualTo("jti-skew");
+    }
+
+    @Test
     @DisplayName("an assertion whose own lifetime exceeds the ceiling is refused")
     void overlongLifetime_isRefused() {
         // Signature and expiry both fine — the objection is that the partner

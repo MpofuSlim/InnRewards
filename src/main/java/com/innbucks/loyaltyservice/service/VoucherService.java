@@ -664,7 +664,7 @@ public class VoucherService {
      * <p><b>This is the ONE definition of the holder, and it has to be</b>, which
      * is why it is no longer named for delivery. It used to be consulted only
      * when choosing where to send the code, while the two ownership checks
-     * ({@code doRedeem}'s assignee branch and {@link #requireCallerMayViewVoucher})
+     * ({@code doRedeem}'s assignee branch and {@link #callerMayMarkViewed})
      * compared the caller against the raw {@code assigneePhone} column — and the
      * two disagree about what counts as "no phone". This method treats a BLANK
      * phone as absent and falls back to the assigned user's number; a bare column
@@ -1081,6 +1081,22 @@ public class VoucherService {
      * Records that the voucher's holder opened it. An unknown code is a silent
      * no-op for the caller (a best-effort read receipt has no 404).
      *
+     * <p><b>Who may mark it (FC-96, security review 2026-12-08):</b> the
+     * voucher's holder (the caller's PROVEN phone, FC-77), SUPER_ADMIN, and
+     * staff of the voucher's OWN merchant ({@code MerchantAuthz}: a till and a
+     * supervisor by the merchant on their token, a merchant admin by its
+     * organization). A partner voucher: the holder and SUPER_ADMIN only, the
+     * FC-79 rule. Any staff token used to mark any voucher in the system
+     * VIEWED, another business's included, which moved its status and its
+     * issue-to-view analytics.
+     *
+     * <p><b>Staff of another merchant get exactly the answer an unknown code
+     * gets: 200, nothing written.</b> POS guide v2.5 §10.1 promises a 200 for an
+     * unknown code and documents no refusal for shop and merchant roles, so a
+     * till whose call strays onto another merchant's voucher sees no change; and
+     * a 403 there would tell staff which codes exist. A customer who is not the
+     * holder is still the counted {@code 403 NOT_VOUCHER_OWNER} the guide lists.
+     *
      * @return whether a voucher with this code exists — the redeem lockout
      *         counts a customer's unknown code as a miss, since answering one
      *         unknown code for free is what would make this an oracle
@@ -1088,18 +1104,18 @@ public class VoucherService {
     public boolean markViewed(String code) {
         Optional<Voucher> found = findByTypedCode(code);
         found.ifPresent(v -> {
-            // Only the voucher's owner (assignee) — or issuing/merchant staff — may
-            // record a VIEW. Without this any authenticated principal could mark an
-            // arbitrary code viewed and pollute issue→view analytics.
-            //
             // The refusal is a counted guess for the redeem lockout, and so is
             // an unknown code (counted by the controller from the return value):
             // a real code answers 403 here where an unknown one answers 200, so
             // this endpoint is an oracle for which codes exist unless BOTH count.
+            boolean mayMark;
             try {
-                requireCallerMayViewVoucher(v);
+                mayMark = callerMayMarkViewed(v);
             } catch (LoyaltyException notTheHolder) {
                 throw VoucherCodeGuessException.from(notTheHolder);
+            }
+            if (!mayMark) {
+                return;
             }
             if (v.getViewedAt() == null) {
                 v.setViewedAt(Instant.now());
@@ -1114,30 +1130,50 @@ public class VoucherService {
         return found.isPresent();
     }
 
-    private void requireCallerMayViewVoucher(Voucher v) {
-        // Issuing / merchant staff may record delivery + view lifecycle events.
-        if (com.innbucks.loyaltyservice.security.CallerDetails.hasAnyRole(
-                "ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER")) {
-            return;
-        }
-        // Otherwise the caller must be the voucher's own holder — resolved via
+    /**
+     * Whether the caller may record a VIEW of {@code v}: {@code true} = mark it,
+     * {@code false} = staff with no right to this voucher, answered like an
+     * unknown code (nothing written). A caller who is neither the holder nor
+     * staff is refused {@code NOT_VOUCHER_OWNER}.
+     */
+    private boolean callerMayMarkViewed(Voucher v) {
+        // The holder first, whatever else the token carries — resolved via
         // holderPhone, not read off the raw assigneePhone column, for the same
         // reason as the redeem-side check: a voucher assigned to a user with a
         // BLANK phone column (or a legacy row with a null one) has a holder that
         // only holderPhone can see, and comparing a live phone claim against ""
         // locked that holder out of viewing and transferring their own voucher.
         // Pinned by VoucherHolderResolutionTest — reverting this line to the raw
-        // column reddens it. The caller's PROVEN phone (FC-77): staff already
-        // passed above on their role, and a token whose phone nobody proved
-        // holds no voucher.
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
-        String holder = holderPhone(v);
-        // Same two properties as the redeem-side check: a null caller phone and a
-        // holder-less voucher both refuse, the latter through equals(null). Not
-        // Objects.equals, which would pass two nulls.
-        if (callerPhone == null || !callerPhone.equals(holder)) {
-            throw LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
-                    "you can only act on your own vouchers");
+        // column reddens it. The caller's PROVEN phone (FC-77): a token whose
+        // phone nobody proved holds no voucher. A null caller phone and a
+        // holder-less voucher both fail here, the latter through equals(null).
+        // Not Objects.equals, which would pass two nulls.
+        String callerPhone = CallerDetails.currentProvenPhone();
+        if (callerPhone != null && callerPhone.equals(holderPhone(v))) {
+            return true;
+        }
+        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+            return true;
+        }
+        if (CallerDetails.hasAnyRole("ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER")) {
+            // A partner voucher is the holder's and SUPER_ADMIN's alone (FC-79):
+            // even its escrow merchant's staff never handle it.
+            if (v.getPartnerId() != null || v.getMerchantId() == null) {
+                return false;
+            }
+            return callerAdministers(v.getTenantId(), v.getMerchantId());
+        }
+        throw LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
+                "you can only act on your own vouchers");
+    }
+
+    /** {@code MerchantAuthz.requireCallerAdministersMerchant} as a yes/no. Never throws. */
+    private boolean callerAdministers(UUID tenantId, UUID merchantId) {
+        try {
+            merchantAuthz.requireCallerAdministersMerchant(tenantId, merchantId);
+            return true;
+        } catch (LoyaltyException notTheirs) {
+            return false;
         }
     }
 
@@ -1146,7 +1182,7 @@ public class VoucherService {
      * for the holder, {@code false} when the caller IS the holder.
      *
      * <ul>
-     *   <li>The holder — resolved exactly as {@link #requireCallerMayViewVoucher}
+     *   <li>The holder — resolved exactly as {@link #callerMayMarkViewed}
      *       resolves it — may always transfer their own voucher, whatever
      *       other roles their token carries.</li>
      *   <li>SUPER_ADMIN, and a MERCHANT_ADMIN / SHOP_ADMIN who administers the
@@ -1209,11 +1245,15 @@ public class VoucherService {
     public Dtos.RedemptionResponse redeemIdempotent(UUID tenantId, UUID merchantId,
                                                     Dtos.RedeemVoucherRequest req) {
         VoucherService proxy = self == null ? this : self.getObject();
-        try {
-            return proxy.redeem(tenantId, merchantId, req);
-        } catch (com.innbucks.loyaltyservice.exception.VoucherRedemptionRaceException race) {
-            return proxy.redeem(tenantId, merchantId, req);
-        }
+        // FC-96: a refusal's fraud evidence is written once the attempt's own
+        // transaction has ended (FraudEvidence), never inside it.
+        return FraudEvidence.run(() -> {
+            try {
+                return proxy.redeem(tenantId, merchantId, req);
+            } catch (com.innbucks.loyaltyservice.exception.VoucherRedemptionRaceException race) {
+                return proxy.redeem(tenantId, merchantId, req);
+            }
+        });
     }
 
     public Dtos.RedemptionResponse redeem(UUID tenantId, UUID merchantId, Dtos.RedeemVoucherRequest req) {
@@ -1300,11 +1340,13 @@ public class VoucherService {
                                                               Dtos.RedeemVoucherRequest req,
                                                               PartnerRedeemScope scope) {
         VoucherService proxy = self == null ? this : self.getObject();
-        try {
-            return proxy.redeemForPartner(tenantId, merchantId, req, scope);
-        } catch (com.innbucks.loyaltyservice.exception.VoucherRedemptionRaceException race) {
-            return proxy.redeemForPartner(tenantId, merchantId, req, scope);
-        }
+        return FraudEvidence.run(() -> {
+            try {
+                return proxy.redeemForPartner(tenantId, merchantId, req, scope);
+            } catch (com.innbucks.loyaltyservice.exception.VoucherRedemptionRaceException race) {
+                return proxy.redeemForPartner(tenantId, merchantId, req, scope);
+            }
+        });
     }
 
     public Dtos.RedemptionResponse redeemForPartner(UUID tenantId, UUID merchantId, Dtos.RedeemVoucherRequest req,
@@ -1366,13 +1408,12 @@ public class VoucherService {
      */
     private void recordAttempt(UUID tenantId, Dtos.RedeemVoucherRequest req, UUID merchantId,
                                String voucherCode, FraudAttempt.Reason reason, String detail) {
-        try {
-            fraud.record(tenantId, req.userId(), merchantId, voucherCode, reason, detail,
-                    req.deviceFingerprint(), req.ipAddress());
-        } catch (RuntimeException e) {
-            log.warn("Could not record a {} fraud attempt for merchant {}; the refusal stands", reason,
-                    merchantId, e);
-        }
+        // FC-96: collected and written after the redeem's transaction has ended
+        // when redeemIdempotent / redeemForPartnerIdempotent opened the scope, so
+        // the evidence never takes a second pooled connection while this
+        // transaction (and the voucher's row lock) holds the first. Never throws.
+        FraudEvidence.record(fraud, tenantId, req.userId(), merchantId, voucherCode, reason, detail,
+                req.deviceFingerprint(), req.ipAddress());
     }
 
     private Dtos.RedemptionResponse doRedeem(UUID tenantId, UUID merchantId, Dtos.RedeemVoucherRequest req,
@@ -2258,7 +2299,7 @@ public class VoucherService {
         // not by who presents it). Minting a fresh code and re-signing it makes the
         // sender's copy dead the instant this transfer commits; only the new
         // assignee can retrieve the new code — they're now the voucher's owner for
-        // requireCallerMayViewVoucher and for the tenant-scoped activeForPhone the
+        // callerMayMarkViewed and for the tenant-scoped activeForPhone the
         // customer app reads.
         String rotatedCode = uniqueCode();
         v.setCode(rotatedCode);

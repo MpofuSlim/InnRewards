@@ -884,8 +884,9 @@ MERCHANT_ADMIN or SHOP_ADMIN read every sibling merchant's figures (and codes).
 staff caller sees a code only for a voucher of a merchant it may read
 (`MerchantAuthz.readableMerchants`); read-only platform access sees none and
 cannot rebuild one; and no log line, Sentry breadcrumb or trace span carries
-one. Who may call each read is unchanged, and so is every
-response shape: a hidden code is `code: null`, the value already documented.
+one. Who may call each read is unchanged. A hidden code is `code: null`, the
+value already documented; the one new key is a partner voucher's `codeLast4`
+(below), absent from the JSON wherever it is null.
 
 - **What leaked (each checked against the code, 2026-12-08):**
   - `GET /vouchers/users/by-phone/{phone}/active`, `GET /reports/user/{id}` and
@@ -918,11 +919,14 @@ response shape: a hidden code is `code: null`, the value already documented.
   ownership check is untouched, a cashier's lookup is unchanged and costs no
   merchant query, and the phone-ownership rule can change without touching this.
 - **Fraud:** `ReportingService.recentFraud(tenant, scope)` resolves the codes on
-  the page in ONE query (`VoucherRepository.findMerchantIdsByCodeIn`, any tenant:
-  codes are unique) and shows a code only when its voucher's merchant is in
-  scope. A code that is no voucher (a guess, an unpaid pay-at-redeem code) is
-  withheld too: nothing says whose it is. A null scope (SUPER_ADMIN) is
-  unchanged and asks nothing.
+  the page in ONE query (`VoucherRepository.findOwnersByCodeIn`: code, merchant,
+  partner, any tenant, codes are unique) and shows a code only when its
+  voucher's merchant is in scope. A code that is no voucher (a guess, an unpaid
+  pay-at-redeem code) is withheld too: nothing says whose it is. A partner
+  voucher's code is withheld from everyone but SUPER_ADMIN, with
+  `voucherCodeLast4` (below). SUPER_ADMIN asks nothing; a null scope that is not
+  SUPER_ADMIN (TENANT_ADMIN, PLATFORM_ADMIN, read-only access) now costs that one
+  query, for the partner rule.
 - **Logs: `util/RequestPaths`.** `forLog(path[, query])` masks
   `/vouchers/codes/<x>` always, `/reports/vouchers/detail/<x>` unless it is a
   UUID (an id is no credential), and the query parameters `q`, `code` and
@@ -938,17 +942,70 @@ response shape: a hidden code is `code: null`, the value already documented.
   (any case, any position) with `400 "Validation failed"`, `data.sort`, on the
   four voucher reports (before anything is read) and `GET /vouchers?status=`.
   SUPER_ADMIN, whose `*` carries the permission, searches and sorts as before.
-- **Not changed, waiting on the owner: a purchase order's response still
-  carries the code to shop staff** (`/vouchers/purchase/**`, POS key tokens
-  included). An order with `deliveryChannel: NONE` (POS printing), or with no
-  assignee and no sender, reaches the buyer ONLY through that response: nothing
-  is sent anywhere. Removing the code would strand those vouchers.
+- **A PARTNER voucher's code reaches SUPER_ADMIN and its holder only (owner
+  decision, 2026-12-08: "hide them, show the last 4").** A partner voucher is
+  `vouchers.partner_id` set (V62), the same test the redeem gate uses: it is paid
+  into holding through the partner, goes to the customer from us, and is spent
+  only through the partner, so nobody on our side needs the whole code but the
+  platform owner and the holder (who reads it in their app).
+  - **One rule, `security/PartnerVoucherCodes.withheld(partnerId, holderPhone)`**,
+    read off the STORED voucher and the caller's token: false for an ordinary
+    voucher, for SUPER_ADMIN, and for a plain customer whose PROVEN phone
+    (`currentProvenPhone()`, matched through `PhoneSpellings`) is the holder's.
+    True for everyone else: the escrow merchant's own MERCHANT_ADMIN and
+    SHOP_ADMIN, other merchants, TENANT_ADMIN, read-only access, a staff token
+    carrying the holder's phone (FC-77), and a job with no caller.
+  - **Applied in the two mappers every read goes through**, so no read can show
+    it by forgetting: `VoucherService.toResponse` (the by-phone list, both
+    dashboards, `GET /vouchers?status=`, `/me/vouchers`, every issue, purchase
+    and transfer answer) and `ReportingService.toDetail` (report rows, the
+    detail, the CSV); plus the fraud feed (above). The partner's own surfaces
+    (generate, inquire, redeem) read the code from the entity and are unchanged:
+    the till still prints a POS sale's code. The staging-only, unauthenticated
+    `GET /loyalty/public/customers/{phone}/vouchers` is no proof of anything, so
+    it shows a partner voucher with `codeLast4` too; the holder's code is on
+    `/me/vouchers`.
+  - **Where withheld, the last 4 are given instead**: `codeLast4` on
+    `VoucherResponse` and `VoucherDetail`, `voucherCodeLast4` on the fraud row,
+    each the LAST component and `@JsonInclude(NON_NULL)`, so a response without
+    a withheld partner code carries no new key. The CSV appends a `codeLast4`
+    column at its end, written `****8368` so a spreadsheet keeps the zeros, blank
+    on every other row. `withoutCode()` keeps the last 4 (a reader still gets
+    it); **the till's by-phone view (SHOP_USER, POS keys) drops it too**
+    (`withoutCodeOrLast4`), so what a till reads is exactly POS guide v2.4. A
+    SHOP_ADMIN (a supervisor's own sign-in) does get `codeLast4` on a partner
+    voucher, which no till can take.
+  - **The search never matches a partner code except for SUPER_ADMIN**: with
+    the last 4 in hand, a substring search would rebuild the rest a digit at a
+    time. `reportFilters` adds `partner_id IS NULL` beside the code predicate.
+  - **Never log the last 4 beside anything that rebuilds the code**, and never
+    compute it from a request: `PartnerVoucherCodes.last4` of the stored code.
+  - **Residual, stated: `sort=code`** is still allowed for a TENANT_ADMIN /
+    PLATFORM_ADMIN tenant-wide list that mixes partner and ordinary vouchers, so
+    a partner voucher's position among visible codes bounds its code. Not closed
+    here (refusing it would change those callers' sort); the fix, if wanted, is
+    extending `refuseCodeSortWhenWithheld` to any caller but SUPER_ADMIN.
+- **A purchase order's response withholds the code from shop staff when it was
+  SENT to the holder's phone (owner decision, 2026-12-08: "hide the code when it
+  went to the phone").** `VoucherPurchaseService.forCaller`, on create, the poll,
+  confirm-cash and confirm-card (there is no staff list of orders; support's
+  order lines never carried a code). Shop staff = `isShopStaffOnly()` (SHOP_USER
+  or SHOP_ADMIN not also MERCHANT_ADMIN or SUPER_ADMIN), which a POS key is.
+  "Sent" is read off the STORED voucher: a holder phone and a channel other than
+  NONE (an absent channel delivers), the conditions under which issue sends the
+  message. With `deliveryChannel: NONE` (POS printing), or no holder phone,
+  nothing is sent and the response is the only way the code reaches the buyer,
+  so it stays. Merchant admins and SUPER_ADMIN are unchanged. No `codeLast4`
+  here: it is the partner rule's.
 - **Tills:** nothing a till reads changes. A POS key token is SHOP_USER, which
   already got `code: null` on the by-phone list; redeem, earn, burn and checkout
   are untouched. A supervisor's own sign-in (SHOP_ADMIN) now gets `null` for
   ANOTHER merchant's voucher, which guide v2.4 §6.2 already says the till
   refuses with WRONG_MERCHANT; its `code` row reads "null for a SHOP_USER
-  caller", so the next guide version should add "or another merchant's voucher".
+  caller", so the next guide version should add "or another merchant's voucher"
+  (and a partner voucher's, with `codeLast4`). A cashier's purchase response no
+  longer carries the code of a voucher sent to the recipient's phone; a printed
+  (NONE) voucher's still does.
 - **Deploy:** loyalty-service alone, no migration. Rollback is a clean
   `set image`.
 - Pinned by `VoucherCodeOtherMerchantTest` (both reads through the real
@@ -957,7 +1014,12 @@ response shape: a hidden code is `code: null`, the value already documented.
   `VoucherCodeSortRefusalTest` (the 400 and its Swagger examples),
   `RequestPathsTest`, `RequestPathLoggingGuardTest` (no log call in main
   code prints a raw `getRequestURI()` / `getQueryString()`),
-  `HttpAccessLogVoucherCodeTest` and `TracingHttpUrlVoucherCodeTest`.
+  `HttpAccessLogVoucherCodeTest`, `TracingHttpUrlVoucherCodeTest`; for partner
+  codes `PartnerVoucherCodesTest` (the rule), `PartnerVoucherCodeReadsTest`
+  (by-phone, dashboards, by status, the till's view, through the real handlers
+  and mapper), `PartnerVoucherCodeReportsTest` (rows, detail, CSV, fraud,
+  search) and `PartnerVoucherFlowIT.aPartnerVouchersCode_*` (end to end on
+  Postgres); for purchases `PurchaseCodeForShopStaffTest`.
 
 ## Reports and the invoice run cost a fixed number of queries, not one set per merchant (V59)
 
@@ -2211,9 +2273,12 @@ the batch. It is checked in the service because a `@Max` cannot read config.
 
 **Owner decision (2026-09-18): one `VoucherResponse` shape on every surface, the
 issuing staff member's identity included, because this cell is staging.** There
-is deliberately NO per-audience redaction, so `GET /loyalty/vouchers`, the
-customer wallet views and the unauthenticated `/loyalty/public/**` endpoints all
-serve the same record.
+is deliberately NO per-audience redaction of the PEOPLE on it, so `GET
+/loyalty/vouchers`, the customer wallet views and the unauthenticated
+`/loyalty/public/**` endpoints all serve the same record. The CODE is the
+exception, decided per caller since FC-79 (another merchant's, a partner
+voucher's with `codeLast4`, a phone-delivered purchase to shop staff): see
+"Another merchant's voucher code is never shown".
 
 - **Three distinct people can appear on one voucher and the console must not
   conflate them.** The **assignee** holds it (`assignedUserId` / `assigneePhone`
@@ -3854,6 +3919,12 @@ that, so each refuses:
 
 Never add a path that issues, moves or spends an escrow merchant's voucher
 without going through the partner flow.
+
+**Its code is shown to SUPER_ADMIN and the holder only** (FC-79, owner decision
+2026-12-08): the escrow merchant's own admins, read-only reports, the fraud feed
+and the CSV get `code: null` and its last 4 (`codeLast4`), and the report search
+never matches it for them. See "Another merchant's voucher code is never shown"
+above. The partner's own responses are unchanged.
 
 **The till surface and the partner surface share three things, so a change to
 one is a change to both.** `VoucherService.usableAt`, `requireMayRedeemAt` and

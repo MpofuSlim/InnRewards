@@ -104,7 +104,7 @@ public class PublicTestApiKeyFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        if (!covers(request.getRequestURI())) {
+        if (!covers(com.innbucks.loyaltyservice.util.RequestPaths.applicationPath(request))) {
             return true;
         }
         if (!enabled) {

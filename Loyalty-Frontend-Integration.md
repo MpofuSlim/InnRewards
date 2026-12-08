@@ -672,6 +672,61 @@ it. A till token (`SHOP_USER`) cannot call `consume` at all.
 
 ## 10. The till app (`SHOP_USER`)
 
+### The POS API key — a till with no cashier login
+
+A till backend that has no person signing in authenticates with an **API key**
+instead. Your server exchanges it for a 15-minute loyalty token and then uses
+that token exactly as §1 describes.
+
+```
+POST /foundry/auth/pos/token
+Content-Type: application/json
+X-Api-Key: ibpos_…
+
+{}
+```
+
+A shop-pinned key needs no body. A merchant-wide key names the shop:
+`{"shopId": "…"}`. You get back:
+
+```json
+{ "code": "200 OK", "message": "POS token issued",
+  "data": { "token": "eyJ…", "tokenType": "Bearer", "expiresIn": 900,
+            "merchantId": "…", "shopId": "…" } }
+```
+
+Then `Authorization: Bearer <token>` + `X-Tenant-Id` on every call below.
+
+**Exchange it from your server, never from browser JavaScript.** The key spends
+customers' points at your shop and keeps working until it is rotated. On your
+server it stays in your config; in the browser it has to sit in the page at the
+till, where anyone at the machine can read it. Browser origins are not
+allow-listed, so the call is refused before the key is read.
+
+**Build the upstream request fresh — do not relay the browser's headers.** If
+your till is a local page calling a local proxy, that proxy must compose its own
+request to us and send only `Content-Type` and `X-Api-Key`. Forwarding the
+inbound request passes `Origin` along with it and the call is refused. This is
+the single most common first-day failure on this endpoint, and it looks like a
+credentials problem when it isn't.
+
+| Status | Body | Meaning |
+|---|---|---|
+| `200` | JSON | token issued |
+| `401` | JSON, `pos_key_rejected` | key malformed, unknown or revoked — or your server's address isn't allowed |
+| `403` | **empty** | the request carried a disallowed `Origin` |
+| `429` | JSON | too many exchanges, back off |
+
+**Pass our status code through your own layers.** Each of those needs a
+different fix; collapsed into a generic `500` they are indistinguishable, and
+the `403` carries no body — the status is the only signal there is.
+
+**Key handling.** The key is shown once, at creation. Store it server-side only.
+To rotate, ask for a new key, switch, then have the old one revoked; a merchant
+can hold several live keys during the switch.
+
+### Rules for the cashier app
+
 A cashier serves customers; they can never take from one. Build the till
 around these rules:
 
@@ -771,6 +826,8 @@ stub. There is no airtime conversion.
       per customer: a redeem `reference` reused for another customer is a 409
 - [ ] Redeem names exactly one of `userId` / `assigneePhone`; a till sends the phone
 - [ ] Send `deviceFingerprint` on voucher redemption
+- [ ] POS API key: exchanged server-to-server, request built fresh — never
+      relayed from the browser (§10)
 - [ ] Till app: no codes from the by-phone list, no transfer, no QR consume,
       guest checkout on the cashier's own shop only (§10)
 - [ ] The cashier's shop is the token's `shopId` claim — no picker when it is present

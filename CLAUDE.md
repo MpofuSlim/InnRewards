@@ -101,6 +101,13 @@ Done, and the owner moves it.**
   status itself is renamed in Jira's workflow it still reads "In Review
   (QA/UAT)"; that is the same status. Renaming it is a Jira admin change: check
   afterwards that the reassign-to-Tawanda automation still fires.
+- **InnRewards tickets go on the Foundry Console board (FC), never on Ticketize
+  (TIC)** (owner rule, 2026-12-08). Ticketize is for ticketing work only
+  (events, bookings, seats, scanning, ticket payments). Marketplace, InnRewards
+  and the Foundry console with its users and customer support all go on FC.
+  FC uses the same transition ids (31 In Progress, 41 Testing, 51 Done) and a
+  Bug's key is FC-NNN ("Fix … (FC-NNN)"). Older tickets already on TIC stay
+  where they are.
 - **In Progress** (id 31): as soon as the work starts (the owner's go on the
   build list), before any code. Don't wait to be asked.
 - **Testing:** as soon as the PR is open and ready (not a draft). In TIC the

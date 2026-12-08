@@ -785,7 +785,88 @@ MERCHANT_ADMIN or SHOP_ADMIN read every sibling merchant's figures (and codes).
 - **Not narrowed (yet), deliberately out of this change:** the customer-level
   reads (`/reports/user/**`, `/reports/points/user/**`), which show a customer's
   activity across the tenant, and the merchant / rule / campaign / invoice
-  LISTS outside `/reports`.
+  LISTS outside `/reports`. Their voucher CODES are narrowed since FC-79
+  (next section); the rows still are not.
+
+## Another merchant's voucher code is never shown, logged or rebuilt (FC-79, owner's go 2026-12-08)
+
+**A voucher code is a bearer credential: whoever holds it can spend it.** So a
+staff caller sees a code only for a voucher of a merchant it may read
+(`MerchantAuthz.readableMerchants`); read-only platform access sees none and
+cannot rebuild one; and no log line, Sentry breadcrumb or trace span carries
+one. Who may call each read is unchanged, and so is every
+response shape: a hidden code is `code: null`, the value already documented.
+
+- **What leaked (each checked against the code, 2026-12-08):**
+  - `GET /vouchers/users/by-phone/{phone}/active`, `GET /reports/user/{id}` and
+    `/reports/user/phone/{phone}` list every live voucher the customer holds in
+    the TENANT, and a tenant holds merchants of several businesses. The by-phone
+    list hid codes from SHOP_USER only, the dashboards from nobody, so a merchant
+    or shop admin read every sibling business's codes.
+  - The fraud feed is narrowed by the row's `merchant_id`, which is the till that
+    REFUSED the code. A WRONG_MERCHANT, NOT_ASSIGNEE or partner-off-the-API row
+    carries the real code of another merchant's live voucher (or another tenant's
+    partner voucher).
+  - The access log printed `POST /vouchers/codes/{code}/viewed` (the app calls it
+    every time it shows a voucher), `/reports/vouchers/detail/{code}` and `?q=`
+    whole; `JwtFilter` and `TenantContext` WARNs print the path; the server
+    span's `http.url` tag is the raw path. INFO lines are Sentry breadcrumbs.
+  - `loyalty-reports:read` got `code: null`, but the voucher report's `q`
+    matched the code column (substring, 4+ characters) and `sort=code` was
+    allowed: about a thousand requests rebuilt a code.
+- **The rule lives in `security/VoucherCodeVisibility`.** `null` readable
+  (SUPER_ADMIN, TENANT_ADMIN, PLATFORM_ADMIN) keeps every code; a plain CUSTOMER
+  is never narrowed (it reaches the phone list only for its own phone).
+  **A staff token's phone claim unlocks nothing**: it is no proof the caller
+  holds that phone (FC-77), so a supervisor looking up "their own" number still
+  sees only its merchants' codes. Never add an own-phone exception keyed on a
+  staff claim. Everything else of a hidden voucher (value, balance, expiry,
+  merchant) stays.
+- **On the by-phone list it runs AFTER `requireCallerMayListPhoneVouchers`,
+  and only when that check let the codes through** (`WITH_CODES`). The
+  ownership check is untouched, a cashier's lookup is unchanged and costs no
+  merchant query, and the phone-ownership rule can change without touching this.
+- **Fraud:** `ReportingService.recentFraud(tenant, scope)` resolves the codes on
+  the page in ONE query (`VoucherRepository.findMerchantIdsByCodeIn`, any tenant:
+  codes are unique) and shows a code only when its voucher's merchant is in
+  scope. A code that is no voucher (a guess, an unpaid pay-at-redeem code) is
+  withheld too: nothing says whose it is. A null scope (SUPER_ADMIN) is
+  unchanged and asks nothing.
+- **Logs: `util/RequestPaths`.** `forLog(path[, query])` masks
+  `/vouchers/codes/<x>` always, `/reports/vouchers/detail/<x>` unless it is a
+  UUID (an id is no credential), and the query parameters `q`, `code` and
+  `voucherCode` (whole name only, so `tenantCode` stays readable), plus the
+  personal-data parameters as before. Used by `HttpAccessLogFilter`, `JwtFilter`,
+  `TenantContext` and `TracingConfig.voucherCodeFreeHttpUrl` (an
+  `ObservationFilter` that rewrites every observation's `http.url`). **A new
+  place that writes a request path anywhere but the response goes through it.**
+  Lines already in the log store keep their codes until retention drops them.
+- **Withheld codes stay withheld** (`ReportsPermissions.codesWithheld()`):
+  `reportFilters` reads it once on the request thread and leaves the code column
+  out of `q`; `ReportsPermissions.refuseCodeSortWhenWithheld` answers `sort=code`
+  (any case, any position) with `400 "Validation failed"`, `data.sort`, on the
+  four voucher reports (before anything is read) and `GET /vouchers?status=`.
+  SUPER_ADMIN, whose `*` carries the permission, searches and sorts as before.
+- **Not changed, waiting on the owner: a purchase order's response still
+  carries the code to shop staff** (`/vouchers/purchase/**`, POS key tokens
+  included). An order with `deliveryChannel: NONE` (POS printing), or with no
+  assignee and no sender, reaches the buyer ONLY through that response: nothing
+  is sent anywhere. Removing the code would strand those vouchers.
+- **Tills:** nothing a till reads changes. A POS key token is SHOP_USER, which
+  already got `code: null` on the by-phone list; redeem, earn, burn and checkout
+  are untouched. A supervisor's own sign-in (SHOP_ADMIN) now gets `null` for
+  ANOTHER merchant's voucher, which guide v2.4 §6.2 already says the till
+  refuses with WRONG_MERCHANT; its `code` row reads "null for a SHOP_USER
+  caller", so the next guide version should add "or another merchant's voucher".
+- **Deploy:** loyalty-service alone, no migration. Rollback is a clean
+  `set image`.
+- Pinned by `VoucherCodeOtherMerchantTest` (both reads through the real
+  handlers), `VoucherControllerSecurityTest` (the by-phone list through the real
+  chain), `VoucherCodeReportExposureTest` (fraud, search, sort),
+  `VoucherCodeSortRefusalTest` (the 400 and its Swagger examples),
+  `RequestPathsTest`, `RequestPathLoggingGuardTest` (no log call in main
+  code prints a raw `getRequestURI()` / `getQueryString()`),
+  `HttpAccessLogVoucherCodeTest` and `TracingHttpUrlVoucherCodeTest`.
 
 ## Reports and the invoice run cost a fixed number of queries, not one set per merchant (V59)
 
@@ -2718,6 +2799,8 @@ invent its own.
   `isWellFormedNumeric` returns false for them and that must never be read as
   "typo".
 - **Never log a voucher code.** It is a bearer credential. Log the voucher id.
+  A request path or query that can carry one is logged through
+  `RequestPaths.forLog` (FC-79).
 - **JavaScript clients must keep `code` a string** — 16 digits exceed 2^53.
   The Swagger descriptions and the FE guide both say so.
 
@@ -2881,9 +2964,10 @@ character-identical.
     voucher report row, the detail, both CSV exports and the fraud feed (whose
     rows carry the REAL code of live vouchers: wrong merchant, not the
     assignee, a blocked holder) return `code: null` to a holder
-    (`ReportsPermissions.codesWithheld()`). SUPER_ADMIN keeps codes: its `*`
-    wildcard puts the permission in its token too, so "holds the permission"
-    alone must never be the redaction test.
+    (`ReportsPermissions.codesWithheld()`). Nor can a holder rebuild one: the
+    report's `q` skips the code column and `sort=code` is a 400 (FC-79).
+    SUPER_ADMIN keeps codes: its `*` wildcard puts the permission in its token
+    too, so "holds the permission" alone must never be the redaction test.
   - **No customer-level read.** `/reports/user/**`, `/reports/points/user/**`,
     `/users/{id}/transactions` and the by-phone voucher list stay closed: one
     person's activity is support work, which has its own logged surface. So
@@ -2927,8 +3011,9 @@ Each is now closed:
   → `PhoneVoucherView.WITHOUT_CODES`). The customer supplies the code at the
   till from their own WhatsApp, SMS or app, and that is what proves they are
   there. The owner of the phone is checked FIRST, so a cashier looking up their
-  own number sees their own codes. Admin roles still see codes: they can list
-  every code in the tenant through `GET /loyalty/vouchers?status=` anyway.
+  own number sees their own codes. Merchant and shop admins see the codes of
+  their own merchants' vouchers only (FC-79, "Another merchant's voucher code
+  is never shown").
 - **Transfer is closed to SHOP_USER.** It re-points a voucher's rotated code at
   a phone the caller names, so a cashier could send any customer's voucher in
   the tenant to an accomplice. The holder transfers their own. An admin acting

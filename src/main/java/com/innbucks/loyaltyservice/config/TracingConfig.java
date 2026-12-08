@@ -1,7 +1,11 @@
 package com.innbucks.loyaltyservice.config;
 
+import com.innbucks.loyaltyservice.util.RequestPaths;
+import io.micrometer.common.KeyValue;
 import io.micrometer.context.ContextRegistry;
 import io.micrometer.context.ContextSnapshotFactory;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationFilter;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.contextpropagation.ObservationThreadLocalAccessor;
 import io.micrometer.tracing.Tracer;
@@ -23,7 +27,7 @@ import org.springframework.web.client.RestClient;
  * Distributed-tracing wiring that Boot's auto-configuration does not do on its
  * own (fleet convention, CLAUDE.md "Tracing"). Boot already traces incoming
  * requests, puts {@code traceId} / {@code spanId} in the MDC and builds the
- * tracer; this adds the three things specific to how this service is built.
+ * tracer; this adds the four things specific to how this service is built.
  * Each is a customizer of what exists — no client builder is replaced.
  *
  * <ol>
@@ -38,6 +42,7 @@ import org.springframework.web.client.RestClient;
  *       headers to a non-fleet host.</li>
  *   <li><b>{@code @Async} hand-offs keep the trace</b> — see
  *       {@link #traceContextTaskDecorator()}.</li>
+ *   <li><b>No voucher code in a span</b> — see {@link #voucherCodeFreeHttpUrl()}.</li>
  * </ol>
  */
 @Configuration(proxyBeanMethods = false)
@@ -77,6 +82,35 @@ public class TracingConfig {
             }
         };
     }
+
+    /**
+     * The server span's {@code http.url} tag is the raw request path, so a span
+     * for {@code POST /loyalty/vouchers/codes/{code}/viewed} or the voucher detail
+     * by code carried a spendable voucher code to whichever collector the cell
+     * names (FC-79). Every observation's {@code http.url} goes through
+     * {@link RequestPaths#forLog}, the same mask the access log uses. Boot applies
+     * an {@link ObservationFilter} bean to the registry before any handler sees
+     * the stopped context.
+     */
+    @Bean
+    ObservationFilter voucherCodeFreeHttpUrl() {
+        return TracingConfig::withoutVoucherCodes;
+    }
+
+    /** {@link #voucherCodeFreeHttpUrl()}'s mapping, testable without a context. */
+    static Observation.Context withoutVoucherCodes(Observation.Context context) {
+        KeyValue url = context.getHighCardinalityKeyValue(HTTP_URL);
+        if (url != null) {
+            String masked = RequestPaths.forLog(url.getValue());
+            if (!masked.equals(url.getValue())) {
+                context.addHighCardinalityKeyValue(KeyValue.of(HTTP_URL, masked));
+            }
+        }
+        return context;
+    }
+
+    /** The high-cardinality key Spring's server and client conventions put the path in. */
+    static final String HTTP_URL = "http.url";
 
     /**
      * The task decorator for every {@code @Async} executor: the worker runs inside

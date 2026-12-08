@@ -54,6 +54,10 @@ public final class ReportsPermissions {
     public static final String DOC_CODES_WITHHELD = DOC
             + " For that caller every voucher code in the response is null.";
 
+    /** {@link #DOC_CODES_WITHHELD} for an endpoint with a search box and a sort. */
+    public static final String DOC_CODES_WITHHELD_SEARCH = DOC_CODES_WITHHELD
+            + " Its search (`q`) does not match codes, and `sort=code` is refused (400).";
+
     /** True iff the current caller holds {@link #READ}, whatever the request. */
     public static boolean holdsRead() {
         return CallerDetails.hasAnyRole(READ);
@@ -88,6 +92,32 @@ public final class ReportsPermissions {
     public static boolean codesWithheld() {
         return holdsRead() && !CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN");
     }
+
+    /**
+     * Refuses a sort by voucher code while codes are withheld (FC-79). A caller
+     * who cannot see a code must not be able to rebuild one either: ordering a
+     * report by the hidden column, together with its search box, recovers a
+     * code in about a thousand requests. The refusal is the bean-validation
+     * shape, {@code 400 "Validation failed"} with {@code data.sort}. Everyone
+     * else sorts as before.
+     */
+    public static void refuseCodeSortWhenWithheld(org.springframework.data.domain.Sort sort) {
+        if (sort == null || sort.isUnsorted() || !codesWithheld()) {
+            return;
+        }
+        for (org.springframework.data.domain.Sort.Order order : sort) {
+            String property = order.getProperty();
+            if (property != null && property.strip().equalsIgnoreCase("code")) {
+                throw new com.innbucks.loyaltyservice.exception.LoyaltyDataException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "400 BAD_REQUEST", "Validation failed",
+                        java.util.Map.of("sort", CODE_SORT_REFUSED));
+            }
+        }
+    }
+
+    /** {@link #refuseCodeSortWhenWithheld}'s field message. */
+    public static final String CODE_SORT_REFUSED =
+            "Voucher codes are not shown to this account, so the list can't be sorted by code.";
 
     static boolean isSafeMethod(String method) {
         return "GET".equals(method) || "HEAD".equals(method);

@@ -39,18 +39,27 @@ import java.util.UUID;
                    "fraud, and CSV export endpoints.")
 public class ReportingController {
 
+    /** The code rule on the customer dashboards (FC-79), one sentence for both. */
+    private static final String VOUCHER_CODES_OF_OWN_MERCHANTS =
+            "A MERCHANT_ADMIN or SHOP_ADMIN sees the `code` of an active voucher only when it is a voucher of a "
+            + "merchant it administers: another merchant's voucher is listed with `code` null. SUPER_ADMIN "
+            + "sees every code.";
+
     private final ReportingService reporting;
     private final SuperAppService superApp;
     private final TenantContext tenantContext;
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
+    private final com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility;
 
     public ReportingController(ReportingService reporting, SuperAppService superApp,
                                TenantContext tenantContext,
-                               com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz) {
+                               com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
+                               com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility) {
         this.reporting = reporting;
         this.superApp = superApp;
         this.tenantContext = tenantContext;
         this.merchantAuthz = merchantAuthz;
+        this.codeVisibility = codeVisibility;
     }
 
     /** Resolves the tenant AND enforces the caller administers {@code merchantId}
@@ -426,7 +435,8 @@ public class ReportingController {
                           "active vouchers, and recent transactions. The {id} is the LoyaltyUser UUID, not " +
                           "the user-service userId. Requires X-Tenant-Id and only resolves a user that " +
                           "belongs to that tenant — a request for a user in another tenant is rejected with " +
-                          "403 CROSS_TENANT (SUPER_ADMIN may target any tenant via the header).")
+                          "403 CROSS_TENANT (SUPER_ADMIN may target any tenant via the header). " +
+                          VOUCHER_CODES_OF_OWN_MERCHANTS)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -546,7 +556,9 @@ public class ReportingController {
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
     public ResponseEntity<ApiResult<Dtos.UserDashboard>> user(@PathVariable UUID id) {
-        Dtos.UserDashboard data = superApp.dashboard(tenantContext.requireTenantId(), id);
+        UUID tenantId = tenantContext.requireTenantId();
+        // Another merchant's voucher keeps everything but its code (FC-79).
+        Dtos.UserDashboard data = codeVisibility.onDashboard(tenantId, superApp.dashboard(tenantId, id));
         return ResponseEntity.ok(ApiResult.ok("User dashboard retrieved successfully", data));
     }
 
@@ -559,7 +571,8 @@ public class ReportingController {
                           "it). Tenant-scoped: only a customer that belongs to the X-Tenant-Id is " +
                           "resolvable, so a phone that exists only under another tenant returns 404 " +
                           "(it does not reveal cross-tenant existence). Returns the same payload — note " +
-                          "the response `userId` is still the LoyaltyUser UUID.")
+                          "the response `userId` is still the LoyaltyUser UUID. " +
+                          VOUCHER_CODES_OF_OWN_MERCHANTS)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -638,7 +651,9 @@ public class ReportingController {
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
     public ResponseEntity<ApiResult<Dtos.UserDashboard>> userByPhone(@PathVariable String phone) {
-        Dtos.UserDashboard data = superApp.dashboardByPhone(tenantContext.requireTenantId(), phone);
+        UUID tenantId = tenantContext.requireTenantId();
+        // Another merchant's voucher keeps everything but its code (FC-79).
+        Dtos.UserDashboard data = codeVisibility.onDashboard(tenantId, superApp.dashboardByPhone(tenantId, phone));
         return ResponseEntity.ok(ApiResult.ok("User dashboard retrieved successfully", data));
     }
 
@@ -1143,6 +1158,9 @@ public class ReportingController {
             description = "Returns rejected redemption attempts (signature mismatch, expired, duplicate, " +
                           "wrong-merchant, blocked-user, blocked-device) for the current tenant. Used by " +
                           "compliance dashboards and to triage velocity-blocked users." + "\n\n**Scope:** a MERCHANT_ADMIN sees only the merchants its organization owns, a SHOP_ADMIN only the merchant on its token; SUPER_ADMIN sees the whole tenant."
+                    + " A row is filed under the merchant whose till refused the code, which can be another "
+                    + "merchant's voucher: a MERCHANT_ADMIN or SHOP_ADMIN sees `voucherCode` only when it is a "
+                    + "voucher of a merchant it administers, and null otherwise (an unknown code included)."
                     + ReportsPermissions.DOC_CODES_WITHHELD)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1334,6 +1352,17 @@ public class ReportingController {
     // confirmed), and the only reachable 403 is the ownership refusal — a
     // LoyaltyException, so the envelope carries its DOMAIN code, not
     // "403 FORBIDDEN".
+    /** A voucher report refusing {@code sort=code} while the caller's codes are withheld (FC-79). */
+    private static final String CODE_SORT_REFUSED_EXAMPLE = """
+            { "code": "400 BAD_REQUEST", "message": "Validation failed", "data": { "sort": "Voucher codes are not shown to this account, so the list can't be sorted by code." } }
+            """;
+    private static final String RANGE_INVERTED_EXAMPLE = """
+            { "code": "RANGE_INVERTED", "message": "from must not be after to", "data": null }
+            """;
+    private static final String VOUCHER_REPORT_400_DESCRIPTION =
+            "`from` after `to`, or `sort=code` from a caller whose voucher codes are withheld "
+            + "(`loyalty-reports:read`)";
+
     private static final String NOT_MERCHANT_OWNER_EXAMPLE = """
             { "code": "NOT_MERCHANT_OWNER", "message": "You can only act on merchants you administer.", "data": null }
             """;
@@ -1346,11 +1375,21 @@ public class ReportingController {
     @Operation(summary = "Voucher report — platform-wide (operator)",
             description = "Every voucher across every real tenant (the internal ticketing container tenant is " +
                           "excluded). Summary aggregates + paginated per-voucher detail. No tenant header needed."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
-    @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200", description = "Report retrieved",
-            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
-                    examples = @ExampleObject(name = "Operator voucher report", value = VOUCHER_REPORT_EXAMPLE))))
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200", description = "Report retrieved",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Operator voucher report", value = VOUCHER_REPORT_EXAMPLE))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = VOUCHER_REPORT_400_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Range inverted", value = RANGE_INVERTED_EXAMPLE),
+                                    @ExampleObject(name = "Sort by code while codes are withheld",
+                                            value = CODE_SORT_REFUSED_EXAMPLE)
+                            }))
+    })
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public ResponseEntity<ApiResult<VoucherReport>> vouchersOperator(
             @RequestParam(required = false) Voucher.Status status,
@@ -1370,11 +1409,21 @@ public class ReportingController {
                           "CARD_POS), issuedBy, phone (recipient or sender, any spelling), q (code / name / phone / " +
                           "issuer email), bulk, batchId, campaign, expiresFrom/expiresTo, redeemedFrom/redeemedTo, " +
                           "minValue/maxValue. Sort with `sort=issuedAt,desc` / `value` / `expiresAt` / `redeemedAt`." + "\n\n**Scope:** a MERCHANT_ADMIN sees only the merchants its organization owns, a SHOP_ADMIN only the merchant on its token; SUPER_ADMIN sees the whole tenant."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
-    @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200", description = "Report retrieved",
-            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
-                    examples = @ExampleObject(name = "Tenant voucher report", value = VOUCHER_REPORT_EXAMPLE))))
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200", description = "Report retrieved",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Tenant voucher report", value = VOUCHER_REPORT_EXAMPLE))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = VOUCHER_REPORT_400_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Range inverted", value = RANGE_INVERTED_EXAMPLE),
+                                    @ExampleObject(name = "Sort by code while codes are withheld",
+                                            value = CODE_SORT_REFUSED_EXAMPLE)
+                            }))
+    })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public ResponseEntity<ApiResult<VoucherReport>> vouchersTenant(
             @RequestParam(required = false) Voucher.Status status,
@@ -1394,11 +1443,19 @@ public class ReportingController {
             description = "Vouchers issued under {merchantId}. Authorisation runs before any row is read: a merchant " +
                           "outside your tenant is 404 (its existence is never confirmed), and a merchant you do not " +
                           "administer is 403 NOT_MERCHANT_OWNER."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Report retrieved",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(name = "Merchant voucher report", value = VOUCHER_REPORT_EXAMPLE))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = VOUCHER_REPORT_400_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Range inverted", value = RANGE_INVERTED_EXAMPLE),
+                                    @ExampleObject(name = "Sort by code while codes are withheld",
+                                            value = CODE_SORT_REFUSED_EXAMPLE)
+                            })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
                     description = "Caller does not administer this merchant",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
@@ -1430,11 +1487,19 @@ public class ReportingController {
                           "confirmed); a shop you are not assigned to is 403 NOT_SHOP_MEMBER, and a MERCHANT_ADMIN " +
                           "who does not administer the shop's owning merchant gets 403 NOT_MERCHANT_OWNER. Only " +
                           "vouchers issued after shop attribution landed carry a shop_id; older ones won't appear here."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD_SEARCH)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Report retrieved",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(name = "Shop voucher report", value = VOUCHER_REPORT_EXAMPLE))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = VOUCHER_REPORT_400_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Range inverted", value = RANGE_INVERTED_EXAMPLE),
+                                    @ExampleObject(name = "Sort by code while codes are withheld",
+                                            value = CODE_SORT_REFUSED_EXAMPLE)
+                            })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
                     description = "Caller may not access this shop",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
@@ -1557,7 +1622,8 @@ public class ReportingController {
                           "16-digit number opened in a spreadsheet loses its last digit (15 significant digits) " +
                           "and would never redeem; hyphens keep the cell as text, and redeem accepts the code " +
                           "with them. Returns Content-Disposition: attachment; filename=vouchers.csv."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD
+                    + " Its search (`q`) does not match codes for that caller.")
     @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
             content = @Content(mediaType = "text/csv", examples = @ExampleObject(name = "CSV", value =
                     "id,code,status,tenantId,merchantId,merchantName,shopId,shopName,templateId,templateName,batchId,"
@@ -1599,7 +1665,8 @@ public class ReportingController {
     @Operation(summary = "Voucher CSV export — platform-wide (operator)",
             description = "One row per voucher across every real tenant (ticketing container tenant excluded). " +
                           "SUPER_ADMIN only. Same columns as the tenant-scoped export."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD
+                    + " Its search (`q`) does not match codes for that caller.")
     @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
             content = @Content(mediaType = "text/csv",
                     examples = @ExampleObject(name = "CSV header",

@@ -656,8 +656,42 @@ public class ReportingService {
         if (scope.isEmpty()) {
             return List.of();
         }
-        return fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(tenantId, scope).stream()
-                .map(ReportingService::toFraudResponse)
+        List<Dtos.FraudAttemptResponse> rows =
+                fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(tenantId, scope).stream()
+                        .map(ReportingService::toFraudResponse)
+                        .toList();
+        return withCodesOnlyOfMerchants(rows, scope);
+    }
+
+    /**
+     * A fraud row is filed under the merchant whose till REFUSED the code, but
+     * the code can be another merchant's live voucher: shown at the wrong till,
+     * presented by someone who is not its holder, or a partner voucher presented
+     * off the partner API (FC-79). So a scoped caller sees a row's
+     * {@code voucherCode} only when that code is a voucher of one of the
+     * {@code scope} merchants. A code that is no voucher at all (a guess, or a
+     * pay-at-redeem code not yet paid) is withheld too: nothing here can say
+     * whose it is. One query for every code on the page.
+     */
+    private List<Dtos.FraudAttemptResponse> withCodesOnlyOfMerchants(List<Dtos.FraudAttemptResponse> rows,
+                                                                     Set<UUID> scope) {
+        Set<String> codes = new java.util.HashSet<>();
+        for (Dtos.FraudAttemptResponse row : rows) {
+            if (row.voucherCode() != null) codes.add(row.voucherCode());
+        }
+        if (codes.isEmpty()) {
+            return rows;
+        }
+        Map<String, UUID> merchantOf = new HashMap<>();
+        for (Object[] codeAndMerchant : vouchers.findMerchantIdsByCodeIn(codes)) {
+            merchantOf.put((String) codeAndMerchant[0], (UUID) codeAndMerchant[1]);
+        }
+        return rows.stream()
+                .map(row -> {
+                    if (row.voucherCode() == null) return row;
+                    UUID owner = merchantOf.get(row.voucherCode());
+                    return owner != null && scope.contains(owner) ? row : row.withoutCode();
+                })
                 .toList();
     }
 
@@ -1194,6 +1228,9 @@ public class ReportingService {
                                         Set<UUID> merchantScope,
                                         Voucher.Status status, LocalDate from, LocalDate to, Pageable pageable,
                                         VoucherReportFilters filters) {
+        // A caller who cannot see codes must not order rows by them (FC-79).
+        // Refused before anything is read.
+        ReportsPermissions.refuseCodeSortWhenWithheld(pageable.getSort());
         Instant fromI = from != null ? from.atStartOfDay().toInstant(ZoneOffset.UTC) : Instant.EPOCH;
         Instant toI = to != null ? to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
                 : Instant.now().plus(1, ChronoUnit.DAYS);
@@ -1227,6 +1264,11 @@ public class ReportingService {
      * {@link VoucherSearchColumn} — the expressions V59's trigram indexes cover.
      */
     private Specification<Voucher> reportFilters(VoucherReportFilters f) {
+        // Read once, on the request thread. A caller whose codes are withheld
+        // (read-only platform access) gets a search that never looks at the
+        // code column: a substring match on a hidden code, one request per
+        // guess, rebuilds the code (FC-79). Everything else still matches.
+        boolean searchCodes = !ReportsPermissions.codesWithheld();
         return (root, query, cb) -> {
             if (f == null || f.isEmpty()) return cb.conjunction();
             List<Predicate> p = new ArrayList<>();
@@ -1265,7 +1307,9 @@ public class ReportingService {
                 any.add(VoucherSearchColumn.SENDER_NAME.like(root, cb, contains(term)));
                 any.add(VoucherSearchColumn.ISSUER_EMAIL.like(root, cb, contains(term)));
                 String code = term.replaceAll("[^0-9a-z]", "").toUpperCase(java.util.Locale.ROOT);
-                if (code.length() >= 4) any.add(VoucherSearchColumn.CODE.like(root, cb, contains(code)));
+                if (searchCodes && code.length() >= 4) {
+                    any.add(VoucherSearchColumn.CODE.like(root, cb, contains(code)));
+                }
                 String digits = term.replaceAll("[^0-9]", "");
                 if (digits.length() >= 4) {
                     any.add(VoucherSearchColumn.ASSIGNEE_PHONE.like(root, cb, contains(digits)));

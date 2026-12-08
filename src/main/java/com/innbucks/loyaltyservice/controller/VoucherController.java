@@ -46,13 +46,16 @@ public class VoucherController {
     private final VoucherGuessGuard guessGuard;
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
     private final com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral;
+    private final com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility;
 
     public VoucherController(VoucherService voucherService,
                              TenantContext tenantContext,
                              VoucherGuessGuard guessGuard,
                              com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
-                             com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral) {
+                             com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral,
+                             com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility) {
         this.eligibilityDeferral = eligibilityDeferral;
+        this.codeVisibility = codeVisibility;
         this.voucherService = voucherService;
         this.tenantContext = tenantContext;
         this.guessGuard = guessGuard;
@@ -952,7 +955,10 @@ public class VoucherController {
                           "another tenant will never surface them here. " +
                           "CUSTOMER callers can only request their own phone (JWT phoneNumber claim must " +
                           "match the path); MERCHANT_ADMIN / SHOP_ADMIN / SUPER_ADMIN can look up any phone " +
-                          "for support, but only ever see their own tenant's vouchers. A SHOP_USER (cashier) " +
+                          "for support, but only ever see their own tenant's vouchers. A MERCHANT_ADMIN or " +
+                          "SHOP_ADMIN sees the `code` only of vouchers of a merchant it administers: another " +
+                          "merchant's voucher in the tenant is listed with `code` null (its value and expiry " +
+                          "still shown). SUPER_ADMIN sees every code. A SHOP_USER (cashier) " +
                           "can look up any phone in the tenant but gets every `code` as null: the till " +
                           "sees that the customer holds a voucher, never the code that spends it. The " +
                           "customer reads their code out from their own WhatsApp/SMS/app. A SHOP_USER " +
@@ -1066,6 +1072,13 @@ public class VoucherController {
         if (view == PhoneVoucherView.WITHOUT_CODES) {
             page = page.map(Dtos.VoucherResponse::withoutCode);
         }
+        // Gate 4 — ANOTHER merchant's code (FC-79). The list covers the whole
+        // tenant, and a tenant can hold merchants of several businesses: a
+        // merchant or shop admin sees only its own merchants' codes. A plain
+        // customer (here only for its own phone) keeps every code.
+        if (view == PhoneVoucherView.WITH_CODES) {
+            page = codeVisibility.onPhoneList(tenantId, page);
+        }
         PageResponse<Dtos.VoucherResponse> data = PageResponse.from(page);
         return ResponseEntity.ok(ApiResult.ok("Active vouchers retrieved successfully", data));
     }
@@ -1104,7 +1117,8 @@ public class VoucherController {
     @Operation(summary = "Find vouchers by status",
             description = "Operator/merchant query: list every voucher in the given status across the tenant. " +
                           "Common statuses: ISSUED, PARTIALLY_USED, REDEEMED, EXPIRED, REVOKED."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD
+                    + " For that caller `sort=code` is refused (400).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1198,17 +1212,28 @@ public class VoucherController {
                             Unknown status value. The retired `DELIVERED` is still \
                             ACCEPTED here and binds to `ISSUED` (V48 merged the two), \
                             so an operator console still sending the old filter keeps \
-                            working — but the service never RETURNS `DELIVERED`.""",
+                            working — but the service never RETURNS `DELIVERED`. Also \
+                            `sort=code` from a caller whose codes are withheld \
+                            (`loyalty-reports:read`).""",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Bad status", value = """
-                                    {
-                                      "code": "400 BAD_REQUEST",
-                                      "message": "Invalid value for 'status'. Accepted values: ISSUED, VIEWED, REDEEMED, PARTIALLY_USED, EXPIRED, REVOKED.",
-                                      "data": null
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Bad status", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Invalid value for 'status'. Accepted values: ISSUED, VIEWED, REDEEMED, PARTIALLY_USED, EXPIRED, REVOKED.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Sort by code while codes are withheld", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "sort": "Voucher codes are not shown to this account, so the list can't be sorted by code." }
+                                            }
+                                            """)
+                            }
                     )
             )
     })
@@ -1218,6 +1243,9 @@ public class VoucherController {
         // A merchant or shop admin lists its own merchants' vouchers, never a
         // sibling merchant's in the same tenant (codes included).
         UUID tenantId = tenantContext.requireTenantId();
+        // Codes withheld means codes cannot be rebuilt either: no ordering by
+        // the hidden column (FC-79).
+        ReportsPermissions.refuseCodeSortWhenWithheld(pageable.getSort());
         Page<Dtos.VoucherResponse> page = voucherService.findByStatus(tenantId,
                 merchantAuthz.readableMerchants(tenantId), status, pageable);
         // Read-only platform access lists every merchant's vouchers and none of

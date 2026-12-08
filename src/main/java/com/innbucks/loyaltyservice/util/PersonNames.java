@@ -62,9 +62,6 @@ public final class PersonNames {
             return null;
         }
         String s = HtmlSanitizer.stripAll(raw);
-        if (s == null) {
-            return null;
-        }
         s = UNSENDABLE.matcher(s).replaceAll(" ").replaceAll("\\s+", " ").strip();
         return s.isEmpty() ? null : s;
     }

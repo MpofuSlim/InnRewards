@@ -253,7 +253,7 @@ public class VoucherService {
             users.findById(assignedUserId)
                     .filter(u -> tenantId.equals(u.getTenantId()))
                     .map(LoyaltyUser::getPhoneNumber)
-                    .filter(p -> p != null && !p.isBlank())
+                    .filter(p -> !p.isBlank())
                     .ifPresent(phones::add);
         }
         return phones;

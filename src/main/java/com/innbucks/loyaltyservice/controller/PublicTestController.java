@@ -402,10 +402,12 @@ public class PublicTestController {
 
                     `merchantId` may be omitted when the tenant has exactly one merchant (the usual case \
                     on a test cell) or when `LOYALTY_PUBLIC_TEST_MERCHANT_ID` is pinned; otherwise supply \
-                    it. `reference` is an idempotency key, bound to its customer: a repeat with the same \
-                    (merchant, reference) for the SAME phone replays the original instead of debiting twice; \
-                    the same reference for a DIFFERENT phone is 409 `DUPLICATE_REFERENCE` (nothing moves, no \
-                    balance is returned), as is a reference already used by a non-redemption transaction.
+                    it. `reference` is the customer's own idempotency key: a repeat with the same \
+                    (merchant, reference) for the SAME phone replays the original instead of debiting twice. \
+                    It is stored as `C:<the customer's loyalty user id>:<reference>`, so it never claims a \
+                    till's receipt number and another phone's identical reference is that phone's own. A \
+                    reference already used by one of the customer's non-redemption transactions is 409 \
+                    `DUPLICATE_REFERENCE` (nothing moves, no balance is returned).
 
                     **Authenticated equivalent:** `POST /loyalty/redeem`.""")
     @ApiResponses({
@@ -432,18 +434,11 @@ public class PublicTestController {
                     responseCode = "404", description = "Public test endpoints are disabled, or no such customer"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "409",
-                    description = "DUPLICATE_REFERENCE — the reference is already tied to ANOTHER phone's "
-                                + "redemption at this merchant, or to a non-redemption transaction. Nothing is "
-                                + "debited and no balance is returned; use a fresh reference.",
+                    description = "DUPLICATE_REFERENCE — the customer's reference is already tied to one of "
+                                + "their non-redemption transactions at this merchant. Nothing is debited and no "
+                                + "balance is returned; use a fresh reference.",
                     content = @Content(mediaType = "application/json",
                             examples = {
-                                    @ExampleObject(name = "Reference used by another customer's redemption", value = """
-                                    {
-                                      "code": "DUPLICATE_REFERENCE",
-                                      "message": "transaction with this merchant reference already exists",
-                                      "data": null
-                                    }
-                                    """),
                                     @ExampleObject(name = "Reference used by a non-redemption transaction", value = """
                                     {
                                       "code": "DUPLICATE_REFERENCE",

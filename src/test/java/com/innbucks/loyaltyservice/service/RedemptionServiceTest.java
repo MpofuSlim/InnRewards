@@ -158,7 +158,7 @@ class RedemptionServiceTest {
         prior.setMerchantId(MERCHANT);
         prior.setUserId(owner);
         prior.setReference("ref-1");
-        when(transactions.findFirstByMerchantIdAndReference(MERCHANT, "ref-1"))
+        when(transactions.findMerchantReference(MERCHANT, "ref-1"))
                 .thenReturn(java.util.Optional.of(prior));
     }
 

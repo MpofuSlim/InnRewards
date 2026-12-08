@@ -125,6 +125,7 @@ public class TransferService {
         LoyaltyTransaction debit = new LoyaltyTransaction();
         // Attribution (V32): both legs carry the initiating caller.
         debit.setPostedBy(com.innbucks.loyaltyservice.security.CallerDetails.currentUserId());
+        debit.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         debit.setTenantId(tenantId);
         debit.setMerchantId(merchantContext);
         debit.setUserId(sender.getId());
@@ -135,6 +136,7 @@ public class TransferService {
 
         LoyaltyTransaction credit = new LoyaltyTransaction();
         credit.setPostedBy(com.innbucks.loyaltyservice.security.CallerDetails.currentUserId());
+        credit.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         credit.setTenantId(tenantId);
         credit.setMerchantId(merchantContext);
         credit.setUserId(recipient.getId());

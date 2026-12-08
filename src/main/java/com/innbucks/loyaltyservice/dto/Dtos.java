@@ -690,7 +690,9 @@ public class Dtos {
                                   "redemption (e.g. the booking id). A repeat redeem with the same " +
                                   "(merchant, reference) for the SAME customer replays the original instead of " +
                                   "debiting the wallet again, so a retry can't double-spend; the same reference " +
-                                  "for a DIFFERENT customer is 409 DUPLICATE_REFERENCE. Omit for one-off " +
+                                  "for a DIFFERENT customer, or one a customer or another shop's till posted, is 409 " +
+                                  "DUPLICATE_REFERENCE. A CUSTOMER's reference is kept as their own " +
+                                  "(`C:<loyalty user id>:<reference>`), never the merchant's. Omit for one-off " +
                                   "redemptions. At most 96 characters (POS guide v2.4).")
             @Size(max = 96) String reference,
             @Schema(example = "5.0000", nullable = true,
@@ -1393,7 +1395,10 @@ public class Dtos {
             @NotBlank String signature,
             @Schema(example = "11111111-2222-3333-4444-555555555555", description = "Loyalty user ID of the customer scanning the QR.")
             @NotNull UUID userId,
-            @Schema(example = "POS-20260504-0042", nullable = true, description = "Merchant's external reference for this transaction.")
+            @Schema(example = "POS-20260504-0042", nullable = true,
+                    description = "Your own note for this scan. It is stored as `C:<your loyalty user id>:<value>` "
+                            + "(over 61 characters, `C:<id>:#` and its SHA-256), never as the merchant's "
+                            + "receipt reference, and a second scan with the same value is 409 DUPLICATE_REFERENCE.")
             String reference
     ) {}
 

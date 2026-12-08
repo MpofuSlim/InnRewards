@@ -620,8 +620,11 @@ public class Dtos {
                                   + "CARD_PAYMENT earns (400 REFERENCE_REQUIRED without it) so every sale "
                                   + "earn reconciles against a receipt; optional for other types and for "
                                   + "the QR flow. Unique per merchant — a duplicate replays as 409 "
-                                  + "DUPLICATE_REFERENCE rather than double-earning.")
-            String reference
+                                  + "DUPLICATE_REFERENCE rather than double-earning. At most 96 characters "
+                                  + "(POS guide v2.4).")
+            // At most 96 (FC-66): the column holds 100, and a longer value used to fail at the
+            // insert and read back as a misleading "already being processed".
+            @Size(max = 96) String reference
     ) {}
 
     public record TransactionResponse(UUID id, TransactionType type, BigDecimal amount,
@@ -688,8 +691,8 @@ public class Dtos {
                                   "(merchant, reference) for the SAME customer replays the original instead of " +
                                   "debiting the wallet again, so a retry can't double-spend; the same reference " +
                                   "for a DIFFERENT customer is 409 DUPLICATE_REFERENCE. Omit for one-off " +
-                                  "redemptions.")
-            String reference,
+                                  "redemptions. At most 96 characters (POS guide v2.4).")
+            @Size(max = 96) String reference,
             @Schema(example = "5.0000", nullable = true,
                     description = "Currency value to redeem (e.g. $5.00 off), expressed in `currency`. When " +
                                   "present the server converts it to USD, then to a whole-points debit at the " +
@@ -1732,7 +1735,9 @@ public class Dtos {
      */
     public record PointsReverseRequestDTO(
             @Schema(example = "Customer refund", nullable = true, description = "Why the transaction is being reversed.")
-            @Size(max = 1000) String reason
+            // 192, not more: the ledger stores "reverse:" + reason in a 200-character column, and
+            // POS guide v2.4 promises 192 (FC-66). A longer reason used to reach the till as a 500.
+            @Size(max = 192) String reason
     ) {}
 
     /**

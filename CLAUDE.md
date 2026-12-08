@@ -4291,6 +4291,12 @@ documenting a 422.
   version first and move the tests to it in the same PR, telling Tawanda.
 - A change to a till endpoint (a role, a field, a code, a limit) is a guide
   change: run both before opening the PR.
+- **The till's text fields stop at the guide's lengths (FC-66, 2026-12-08).** A
+  points reversal `reason` is at most 192 (the ledger stores `"reverse:" +
+  reason` in a 200-character column) and an earn or burn `reference` at most 96
+  (the column holds 100). Longer is a 400 "Validation failed" naming the field.
+  Before the fix a long reason reached the till as a 500 and a long reference as
+  a misleading "already being processed". `TillFieldLengthsTest` pins all three.
 
 ## Local build (no Docker in some sandboxes)
 

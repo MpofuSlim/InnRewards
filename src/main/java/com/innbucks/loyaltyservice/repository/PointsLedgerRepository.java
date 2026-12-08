@@ -35,4 +35,18 @@ public interface PointsLedgerRepository extends JpaRepository<PointsLedger, UUID
      */
     @Query("SELECT COALESCE(SUM(p.delta), 0) FROM PointsLedger p WHERE p.transactionId = :transactionId")
     BigDecimal sumDeltaByTransactionId(@Param("transactionId") UUID transactionId);
+
+    /**
+     * Serialises every points transfer out of one wallet for the rest of the
+     * calling transaction (FC-84), so the per-sender count in
+     * {@code TransferService} is exact under a burst. Key space
+     * {@code transfer-sender:}; only the transfer takes it, and before any
+     * wallet row lock.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('transfer-sender:' || :walletId, 0))",
+            nativeQuery = true)
+    Integer lockTransferSender(@Param("walletId") String walletId);
+
+    /** Ledger rows of one wallet with one reason since {@code since} (V55's (wallet_id, created_at) index). */
+    long countByWalletIdAndReasonAndCreatedAtGreaterThanEqual(UUID walletId, String reason, java.time.Instant since);
 }

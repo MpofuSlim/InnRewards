@@ -605,8 +605,12 @@ public class TransactionController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
                     description = "Bean validation on the body, or one of INSUFFICIENT_FUNDS (the sender's "
-                            + "wallet cannot cover it), BAD_AMOUNT, SELF_TRANSFER, RECIPIENT_REQUIRED or "
-                            + "NO_MERCHANT_CONTEXT. A cross-tenant sender or recipient returns 403. "
+                            + "wallet cannot cover it), BAD_AMOUNT, SELF_TRANSFER, RECIPIENT_REQUIRED, "
+                            + "NO_MERCHANT_CONTEXT, TRANSFER_WHOLE_POINTS_ONLY (points must be a whole number), "
+                            + "TRANSFER_BELOW_MINIMUM (under the cell's minimum, 1 point by default), BAD_PHONE "
+                            + "(`toPhone` is not a phone number) or RECIPIENT_NOT_LOCAL_MOBILE (`toPhone` is a "
+                            + "landline or another country's number). A cross-tenant sender or recipient "
+                            + "returns 403. "
                             + "Branch on `code`: bean validation is the status-format \"400 BAD_REQUEST\" "
                             + "with the offending field in `data`, while the rest keep their domain code "
                             + "and a `data` of null.",
@@ -627,8 +631,46 @@ public class TransactionController {
                                               "message": "You don't have enough loyalty points for this.",
                                               "data": null
                                             }
+                                            """),
+                                    @ExampleObject(name = "A fraction of a point", value = """
+                                            {
+                                              "code": "TRANSFER_WHOLE_POINTS_ONLY",
+                                              "message": "Points can only be transferred in whole numbers.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Under the minimum", value = """
+                                            {
+                                              "code": "TRANSFER_BELOW_MINIMUM",
+                                              "message": "You can transfer at least 1 point.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Not a local mobile number", value = """
+                                            {
+                                              "code": "RECIPIENT_NOT_LOCAL_MOBILE",
+                                              "message": "Points can only be sent to a local mobile number.",
+                                              "data": null
+                                            }
                                             """)
                             }
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "TRANSFER_LIMIT_REACHED: the sender has made the cell's maximum number of "
+                            + "transfers in the window (by default 20 in 24 hours, across every tenant, since "
+                            + "the wallet is the phone's). Nothing moved; try again later.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Sender's limit reached", value = """
+                                    {
+                                      "code": "TRANSFER_LIMIT_REACHED",
+                                      "message": "You've made 20 transfers in the last 24 hours. Please try again later.",
+                                      "data": null
+                                    }
+                                    """)
                     )
             )
     })
@@ -705,7 +747,8 @@ public class TransactionController {
                             + "offending field in `data`), or a domain code with `data` null: "
                             + "RECIPIENT_REQUIRED (both or neither of `userId` / `assigneePhone`), BAD_PHONE "
                             + "(`assigneePhone` is not a phone number), BAD_AMOUNT (neither points nor amount "
-                            + "sent — a zero or negative value is the bean-validation 400), MERCHANT_REQUIRED "
+                            + "sent — a zero or negative value is the bean-validation 400 — or an amount worth "
+                            + "less than one point, which would debit nothing), MERCHANT_REQUIRED "
                             + "(no `merchantId` in the body and none on the token), UNSUPPORTED_CURRENCY, "
                             + "NO_FX_RATE (a non-USD currency with no in-force exchange rate), RATE_MISMATCH, "
                             + "WALLET_LOCKED, or INSUFFICIENT_FUNDS when the wallet cannot cover the debit. "
@@ -732,6 +775,13 @@ public class TransactionController {
                                     {
                                       "code": "BAD_PHONE",
                                       "message": "Invalid phone number: 0771-23",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Amount worth less than one point", value = """
+                                    {
+                                      "code": "BAD_AMOUNT",
+                                      "message": "This amount is worth less than one point. Enter a larger amount.",
                                       "data": null
                                     }
                                     """),

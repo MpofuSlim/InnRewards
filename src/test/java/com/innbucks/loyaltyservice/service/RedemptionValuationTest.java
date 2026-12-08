@@ -143,6 +143,48 @@ class RedemptionValuationTest {
 
     /** Real FX service on a USD-only allowlist: USD converts by identity without
      *  touching the repository, so no stubbing is needed. */
+    @Test
+    @DisplayName("FC-84: an amount worth less than one point is refused, nothing written or debited")
+    void anAmountWorthNothing_isRefused() {
+        // 0.004 USD at 100 points a dollar is 0.4, which rounds to 0 whole points
+        // (as a few ZWG do). Before FC-84 that burn succeeded and debited 0.
+        when(rateService.pointsFor(any(), eq("USD"))).thenReturn(BigDecimal.ZERO);
+        Dtos.RedemptionRequest req =
+                new Dtos.RedemptionRequest(MERCHANT, USER, null, "reason", null, new BigDecimal("0.004"));
+
+        assertThatThrownBy(() -> service.redeemPoints(TENANT, MERCHANT, req))
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getStatus().value()).isEqualTo(400);
+                    assertThat(e.getCode()).isEqualTo("BAD_AMOUNT");
+                    assertThat(e.getMessage()).isEqualTo("This amount is worth less than one point. Enter a larger amount.");
+                });
+        verify(walletService, never()).apply(any(), any(), any(), any(), any());
+        verify(transactions, never()).save(any());
+        verify(transactions, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("FC-84: a points burn that would be stored as 0 is refused too")
+    void aPointsBurnStoredAsZero_isRefused() {
+        Dtos.RedemptionRequest req = new Dtos.RedemptionRequest(MERCHANT, USER, new BigDecimal("0.00004"), "r", null);
+
+        assertThatThrownBy(() -> service.redeemPoints(TENANT, MERCHANT, req))
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> assertThat(e.getCode()).isEqualTo("BAD_AMOUNT"));
+        verify(walletService, never()).apply(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("FC-84: a normal till burn is unchanged: 2.00 USD debits 200 points, half-up as before")
+    void aNormalBurn_isUnchanged() {
+        when(rateService.pointsFor(new BigDecimal("2.0000"), "USD")).thenReturn(new BigDecimal("200"));
+        when(rateService.valueOf(new BigDecimal("200"), "USD")).thenReturn(new BigDecimal("2.0000"));
+
+        service.redeemPoints(TENANT, MERCHANT,
+                new Dtos.RedemptionRequest(MERCHANT, USER, null, "reason", null, new BigDecimal("2.00")));
+
+        verify(walletService).apply(any(), eq(new BigDecimal("-200")), any(), any(), eq(TENANT));
+    }
+
     private static ExchangeRateService usdOnlyFx() {
         return new ExchangeRateService(
                 org.mockito.Mockito.mock(com.innbucks.loyaltyservice.repository.ExchangeRateRepository.class),

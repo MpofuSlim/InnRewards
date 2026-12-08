@@ -697,9 +697,12 @@ can set `LoyaltyUser.status = BLOCKED`. Two rules, both learned the hard way:
   path is `req.userId()` — a raw body field passed in on the FIRST branch of
   `VoucherService.doRedeem`, before the voucher is known to exist and before any
   ownership check. Five malformed redeems naming a victim's UUID blocked that
-  victim, in any tenant. Only a plain `ROLE_CUSTOMER` caller whose `userId` claim
-  resolves to a row matching their `phoneNumber` claim can be blocked, and only
-  ever themselves.
+  victim, in any tenant. Only a plain customer (`CallerDetails.currentProvenPhone()`
+  non-null) can be blocked, and only ever themselves: the account found by
+  their PROVEN phone in the attempt's tenant (FC-84). The token's `userId` claim
+  is never read for it: it is user-service's account uuid (loyalty's own session
+  tokens carry none), never a `loyalty_users.id`, which is why the old
+  `findById(userId claim)` lookup found nothing and the block never fired.
 - **`fraud_attempts.user_id` is a CLAIM, not an attribution.** Several callers
   store an unvalidated body field there, so the row may name someone with no
   connection to the attempt. Never block an account on the strength of one.
@@ -715,6 +718,123 @@ punishment is withheld where it cannot be aimed.
 tenant-scoped) is the **only** way out of BLOCKED — nothing else in the service
 clears it. It refuses a non-BLOCKED account rather than becoming a general
 make-it-active lever that bypasses PENDING/INACTIVE.
+
+## Points abuse paths closed (FC-84, security review 2026-12-08)
+
+Seven findings, each checked against master (e5be7a9) before fixing. All seven
+held; item 7 was still broken after FC-77 (below).
+
+1. **Transfers have a floor, a count and a recipient rule**
+   (`TransferService`, `config/TransferProperties`, `loyalty.transfer.*`).
+   0.00004 points passed `signum() > 0`, was stored as 0 on both legs
+   (NUMERIC(19,4)), created an account and a wallet for any number in the world
+   and sent it "you received points"; 0.00005 rounded to 0.0001 on the credit
+   leg and minted it.
+   - **Whole points only** (`400 TRANSFER_WHOLE_POINTS_ONLY` "Points can only be
+     transferred in whole numbers."), **at least `min-points`**
+     (`LOYALTY_TRANSFER_MIN_POINTS`, default 1; `400 TRANSFER_BELOW_MINIMUM`
+     "You can transfer at least 1 point."). `250.0000` is whole. The same rule
+     runs at transfer-QR ISSUE (`TransferService.requireTransferable`), so a QR
+     that could never be consumed is never minted.
+   - **At most `max-per-window` transfers out of one sender's wallet per
+     `window`** (`LOYALTY_TRANSFER_MAX_PER_WINDOW` 20, `LOYALTY_TRANSFER_WINDOW`
+     24h; 0 = no count): `429 TRANSFER_LIMIT_REACHED` "You've made 20 transfers
+     in the last 24 hours. Please try again later.". The wallet is the phone's,
+     so the count spans tenants. Counted from `points_ledger` rows with reason
+     `transfer-out` (V55's `(wallet_id, created_at)` index) under a
+     transaction-scoped advisory lock `transfer-sender:<walletId>`
+     (`PointsLedgerRepository.lockTransferSender`), the `SupportMessageLedger`
+     shape, so a burst cannot each see room. No Redis key, so no TTL to get
+     wrong. Checked BEFORE the recipient is resolved, so a refused transfer
+     creates no account. The lock is taken before any wallet row lock and
+     nothing else takes it.
+   - **A `toPhone` recipient must be a mobile number of the cell's country**
+     (`UserService.normalizeLocalMobile` → `MsisdnValidator.isLocalMobile`:
+     the number's own region is `innbucks.country` and libphonenumber types it
+     MOBILE or FIXED_LINE_OR_MOBILE): `400 RECIPIENT_NOT_LOCAL_MOBILE` "Points
+     can only be sent to a local mobile number."; unparseable stays `BAD_PHONE`.
+     A `toUserId` recipient already exists here and is not checked.
+   - The Super app is the only client; tills never transfer.
+2. **The till's balance lookup answers `points: 0`, `pointsValue: 0` for a
+   phone with no account at the brand** (`accountStatus: NONE`; owner decision
+   2026-12-08, the guide stays at 2.5). The MAIN wallet is global per phone, so
+   it used to hand any till the exact balance a stranger earned at OTHER brands.
+   Everything else in that answer is unchanged (200, NONE, `canSpendHere:
+   false`, currency, rate, message, fields), and ACTIVE / PENDING / BLOCKED /
+   INACTIVE answers are unchanged. `PosGuideV24ContractIT.s61_*` already
+   asserted `points: 0` for an unknown phone (one with no wallet anywhere).
+3. **A BRAND voucher redeems only at merchants of the issuing merchant's
+   ORGANIZATION** (`VoucherService.sameBusinessAndNotEscrow`): a tenant can
+   hold several businesses, and nothing settles a voucher's value between two
+   of them. A merchant with no `organization_id` matches nothing but itself
+   (the issuer's own merchant is matched before). The refusal is the existing
+   `403 WRONG_MERCHANT` "This voucher can't be redeemed at this shop.", word for
+   word: no new answer a till sees. The issuer is read only on a cross-merchant
+   BRAND redeem (one more `requireMerchant`), so an ordinary redeem costs
+   nothing new. **Residual, stated:** the delivery message still names the
+   brand (tenant) as where a BRAND voucher spends (`NotificationGateway.everyMerchant`);
+   naming the business needs an organization name loyalty does not hold.
+4. **A refused QR consume writes its evidence after its transaction ends**
+   (`QrService.consume`, `SUPPORTS`, running the work in its own
+   `TransactionTemplate` and collecting `Evidence` instead of calling
+   `FraudService.record`). The REQUIRES_NEW evidence write used to need a
+   second pooled connection while the consume held its first (and the QR row
+   lock): a burst of bad consumes from one customer token, as many as the pool,
+   each held one and waited for another, and every till's earn and burn waited
+   behind them. Now one connection at a time, and the evidence still survives
+   the refusal. A failed evidence write is a WARN and never replaces the
+   refusal. **Not changed, same shape elsewhere:** the voucher-redeem,
+   earn-guard and adjustment refusals still call `FraudService.record` inside
+   their transaction; a burst there is bounded by the voucher guess guard and
+   by staff roles, but the same fix applies if it ever shows.
+5. **The per-operator daily adjustment ceiling is race-safe**: an advisory lock
+   `adjustment-operator:<operator>` (`LoyaltyTransactionRepository.lockAdjustmentOperator`)
+   is taken before the 24-hour sum, only when the ceiling applies (not for
+   SUPER_ADMIN on the merchant screen). Parallel adjustments used to read the
+   same total and all pass.
+6. **A burn that would debit 0 points is refused**: `400 BAD_AMOUNT` "This
+   amount is worth less than one point. Enter a larger amount." (the code the
+   till already handles), before anything is written. A few ZWG, or a sub-cent
+   USD amount, converts to 0 whole points; a points burn under 0.00005 is
+   stored as 0; either way the till was told "Points redeemed successfully".
+   **Not built, stopped on the POS guide:** rounding the debit UP. With the
+   seed rate (100 points a USD), a 2-decimal USD amount always converts to whole
+   points, but a normal ZWG burn does not (e.g. 7.00 ZWG at 26.5 is 0.2642 USD
+   = 26.42 points: 26 today, 27 rounded up), so rounding up changes a normal
+   till burn's `pointsDelta` and `newBalance`, and breaks the balance lookup's
+   "use all never overshoots" (it works the value out with the same HALF_UP).
+   Needs the owner's call and a guide change.
+7. **The fraud auto-block fires** (section above): the caller's account is
+   found by `(tenant, proven phone)`. It used to look the caller up with
+   `users.findById(the token's userId claim)`, which is never a loyalty row id,
+   so nobody was ever blocked. **Residual, stated, now that it fires:** the
+   velocity count is still keyed by the caller-chosen `deviceFingerprint`, so
+   attempts made by anyone under the same fingerprint count toward the caller's
+   threshold, and a caller can rotate it to stay under. The block only ever
+   lands on the caller who presents the failing attempt, and unblock is
+   `POST /loyalty/users/{userId}/unblock`. The QR consume passes no fingerprint
+   and never blocks.
+
+**What tills see:** a 0-point burn is now `400 BAD_AMOUNT` instead of a free
+200; a BRAND voucher of another business of the tenant is `403 WRONG_MERCHANT`;
+the balance lookup of a phone with no account at the brand reads 0. Nothing
+else in POS guide v2.4 changes; `PosGuideV24ShapeTest` passes unchanged.
+
+**Rules not to break:** a transfer's count lock comes before the recipient and
+before any wallet lock; a BRAND scope decision compares organizations, never
+tenants alone; a new refusal path inside a transaction does not write
+REQUIRES_NEW evidence while holding a connection a burst can multiply; a new
+count of one actor's writes takes that actor's advisory lock before it sums.
+
+**Deploy:** loyalty-service alone, no migration. Rollback is a clean
+`set image` (and reopens the holes).
+
+Pinned by `TransferAbuseLimitsTest`, `TillBalanceServiceTest.fc84_*`,
+`BrandWideVoucherPostgresIT.fc84_*`, `QrConsumeEvidenceAfterTransactionTest`,
+`AdjustmentCapTest.fc84_*`, `RedemptionValuationTest` (the FC-84 cases),
+`FraudServiceAutoBlockTest` (now with real-shaped tokens) and `PointsAbuseRacesIT`
+(Postgres: the forced adjustment and transfer races, a QR burst three times the
+pool, a dust transfer creating no account).
 
 ## A merchant belongs to an ORGANIZATION, not an email (V51)
 

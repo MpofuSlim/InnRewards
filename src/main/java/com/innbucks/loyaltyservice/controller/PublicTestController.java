@@ -369,7 +369,9 @@ public class PublicTestController {
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "BAD_AMOUNT, SELF_TRANSFER or INSUFFICIENT_FUNDS. A phone spanning "
+                    description = "BAD_AMOUNT, SELF_TRANSFER or INSUFFICIENT_FUNDS; TRANSFER_WHOLE_POINTS_ONLY, "
+                                + "TRANSFER_BELOW_MINIMUM or RECIPIENT_NOT_LOCAL_MOBILE (FC-84; a sender over its "
+                                + "transfer count is 429 TRANSFER_LIMIT_REACHED). A phone spanning "
                                 + "several tenants no longer returns AMBIGUOUS_TENANT — the acting "
                                 + "projection is resolved for you (ACTIVE first, then oldest)."),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(

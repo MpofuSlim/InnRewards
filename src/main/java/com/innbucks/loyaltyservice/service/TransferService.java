@@ -1,5 +1,7 @@
 package com.innbucks.loyaltyservice.service;
 
+import com.innbucks.loyaltyservice.config.TransferProperties;
+import com.innbucks.loyaltyservice.repository.PointsLedgerRepository;
 import com.innbucks.loyaltyservice.util.AfterCommit;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.LoyaltyTransaction;
@@ -9,10 +11,12 @@ import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.LoyaltyTransactionRepository;
 import com.innbucks.loyaltyservice.repository.MerchantRepository;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.UUID;
 
 @Service
@@ -24,6 +28,21 @@ public class TransferService {
     private final LoyaltyTransactionRepository transactions;
     private final MerchantRepository merchants;
     private final com.innbucks.loyaltyservice.integration.MemberActivityNotifier memberNotifier;
+
+    // FC-84: the transfer floor and the per-sender count. Setter-injected so a
+    // TransferService built by hand in a unit test keeps working: it then gets
+    // the default floor (1 whole point) and no count (no ledger to count).
+    private TransferProperties limits = TransferProperties.defaults();
+    private PointsLedgerRepository ledger;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLimits(TransferProperties limits, PointsLedgerRepository ledger) {
+        this.limits = limits == null ? TransferProperties.defaults() : limits;
+        this.ledger = ledger;
+    }
+
+    /** Ledger reason of a transfer's debit leg; counted by the per-sender limit. */
+    static final String TRANSFER_OUT = "transfer-out";
 
     public TransferService(UserService users, WalletService walletService,
                            LoyaltyTransactionRepository transactions,
@@ -70,6 +89,7 @@ public class TransferService {
         if (req.points() == null || req.points().signum() <= 0) {
             throw LoyaltyException.badRequest("BAD_AMOUNT", "Please enter an amount greater than zero.");
         }
+        requireTransferablePoints(req.points(), limits.minPoints());
         // Recipient may be a UUID (registered) or a phone (auto-enrol as PENDING).
         boolean hasToUserId = req.toUserId() != null;
         boolean hasToPhone = req.toPhone() != null && !req.toPhone().isBlank();
@@ -94,10 +114,19 @@ public class TransferService {
         }
         // Senders cannot be PENDING — you must be registered to spend.
         users.requireSpendable(sender);
+        // The per-sender count (FC-84) before the recipient is resolved, so a
+        // refused transfer never creates an account for the number it named.
+        Wallet from = walletService.mainWallet(sender.getPhoneNumber());
+        requireWithinSenderLimit(from);
 
+        // A phone recipient must be a mobile number of this cell's country
+        // (FC-84): a transfer to an unknown number creates an account and sends
+        // that number a message, so it may only reach a phone that can be one of
+        // our customers. A named account (toUserId) already exists here.
         var recipient = hasToUserId
                 ? users.require(tenantId, req.toUserId())
-                : users.findOrCreatePending(tenantId, req.toPhone(), sender.getMerchantId());
+                : users.findOrCreatePending(tenantId, users.normalizeLocalMobile(req.toPhone()),
+                        sender.getMerchantId());
 
         if (sender.getId().equals(recipient.getId())) {
             throw LoyaltyException.badRequest("SELF_TRANSFER", "You can't transfer points to yourself.");
@@ -110,7 +139,6 @@ public class TransferService {
                     .orElseThrow(() -> LoyaltyException.badRequest("NO_MERCHANT_CONTEXT",
                             "tenant has no merchant configured"));
 
-        Wallet from = walletService.mainWallet(sender.getPhoneNumber());
         Wallet to = walletService.mainWallet(recipient.getPhoneNumber());
         // Wallets are global per phone, so two LoyaltyUser projections for the
         // same customer resolve to one wallet — block that as a self-transfer.
@@ -148,11 +176,11 @@ public class TransferService {
         // Lock wallets in canonical UUID order to avoid deadlocks when two
         // transfers between the same pair race in opposite directions.
         if (from.getId().compareTo(to.getId()) < 0) {
-            walletService.apply(from.getId(), req.points().negate(), debit.getId(), "transfer-out", tenantId);
+            walletService.apply(from.getId(), req.points().negate(), debit.getId(), TRANSFER_OUT, tenantId);
             walletService.apply(to.getId(), req.points(), credit.getId(), "transfer-in", tenantId);
         } else {
             walletService.apply(to.getId(), req.points(), credit.getId(), "transfer-in", tenantId);
-            walletService.apply(from.getId(), req.points().negate(), debit.getId(), "transfer-out", tenantId);
+            walletService.apply(from.getId(), req.points().negate(), debit.getId(), TRANSFER_OUT, tenantId);
         }
         BigDecimal senderBalance = walletService.totalBalance(sender.getPhoneNumber());
         BigDecimal recipientBalance = walletService.totalBalance(recipient.getPhoneNumber());
@@ -168,4 +196,65 @@ public class TransferService {
         return senderBalance;
     }
 
+
+    /** {@link #requireTransferablePoints} at this cell's configured floor. */
+    public void requireTransferable(BigDecimal points) {
+        requireTransferablePoints(points, limits.minPoints());
+    }
+
+    /**
+     * FC-84: a transfer moves WHOLE points, at least {@code minPoints}. Shared
+     * with the transfer QR's issue, so a QR that could never be consumed is
+     * never minted. Before this, 0.00004 points passed the "greater than zero"
+     * check, was stored as 0 and still sent "you received points" to any
+     * number (and 0.00005 rounded up to 0.0001 on the credit leg).
+     */
+    public static void requireTransferablePoints(BigDecimal points, BigDecimal minPoints) {
+        if (points == null || points.signum() <= 0) {
+            throw LoyaltyException.badRequest("BAD_AMOUNT", "Please enter an amount greater than zero.");
+        }
+        if (points.stripTrailingZeros().scale() > 0) {
+            throw LoyaltyException.badRequest("TRANSFER_WHOLE_POINTS_ONLY",
+                    "Points can only be transferred in whole numbers.");
+        }
+        if (points.compareTo(minPoints) < 0) {
+            throw LoyaltyException.badRequest("TRANSFER_BELOW_MINIMUM",
+                    "You can transfer at least " + minPoints.stripTrailingZeros().toPlainString()
+                            + (minPoints.compareTo(BigDecimal.ONE) == 0 ? " point." : " points."));
+        }
+    }
+
+    /**
+     * FC-84: at most {@code maxPerWindow} transfers out of one sender's wallet in
+     * {@code window}. The wallet is global per phone, so this is per sender
+     * phone across every tenant. Counted from the ledger's transfer-out rows
+     * under a transaction-scoped advisory lock on the wallet (the
+     * {@code SupportMessageLedger} shape), so a burst of parallel transfers
+     * cannot each see room: the second waits, then counts the first. Taken
+     * BEFORE either wallet row lock; nothing else takes this lock, so no cycle.
+     * A refused transfer writes nothing and does not count.
+     */
+    private void requireWithinSenderLimit(Wallet from) {
+        int max = limits.maxPerWindow();
+        if (ledger == null || max <= 0) {
+            return;
+        }
+        ledger.lockTransferSender(from.getId().toString());
+        long sent = ledger.countByWalletIdAndReasonAndCreatedAtGreaterThanEqual(
+                from.getId(), TRANSFER_OUT, Instant.now().minus(limits.window()));
+        if (sent >= max) {
+            throw new LoyaltyException(HttpStatus.TOO_MANY_REQUESTS, "TRANSFER_LIMIT_REACHED",
+                    "You've made " + max + " transfers in the last " + describe(limits.window())
+                            + ". Please try again later.");
+        }
+    }
+
+    static String describe(java.time.Duration window) {
+        long hours = window.toHours();
+        if (hours > 0 && window.equals(java.time.Duration.ofHours(hours))) {
+            return hours == 1 ? "hour" : hours + " hours";
+        }
+        long minutes = Math.max(1, window.toMinutes());
+        return minutes == 1 ? "minute" : minutes + " minutes";
+    }
 }

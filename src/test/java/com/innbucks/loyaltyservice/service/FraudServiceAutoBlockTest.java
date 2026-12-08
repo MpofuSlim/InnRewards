@@ -63,8 +63,9 @@ class FraudServiceAutoBlockTest {
 
         attacker = user(ATTACKER_PHONE);
         victim = user(VICTIM_PHONE);
-        when(users.findById(attacker.getId())).thenReturn(Optional.of(attacker));
-        when(users.findById(victim.getId())).thenReturn(Optional.of(victim));
+        // The caller's account is found by (tenant, PROVEN phone) — FC-84.
+        when(users.findByTenantIdAndPhoneNumber(TENANT, ATTACKER_PHONE)).thenReturn(Optional.of(attacker));
+        when(users.findByTenantIdAndPhoneNumber(TENANT, VICTIM_PHONE)).thenReturn(Optional.of(victim));
 
         // Every call in this class is at or over the velocity threshold, so the
         // block branch is always reached; what differs is who it may act on.
@@ -86,11 +87,20 @@ class FraudServiceAutoBlockTest {
         return u;
     }
 
-    /** Authenticates as a customer, the way a real bearer token or the public surface does. */
+    /**
+     * Authenticates as a customer, the way a real bearer token does: the
+     * {@code userUuid} claim is user-service's account id, which is NEVER a
+     * {@code loyalty_users.id} (FC-84). Tests used to put the loyalty row id
+     * there, a token no service mints, and that is what hid the bug.
+     */
     private void authenticateAsCustomer(LoyaltyUser self) {
+        authenticateAsCustomer(self.getPhoneNumber(), UUID.randomUUID());
+    }
+
+    private void authenticateAsCustomer(String phone, UUID userUuidClaim) {
         var auth = new UsernamePasswordAuthenticationToken(
                 "customer", null, List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
-        auth.setDetails(new CallerDetails(null, null, self.getPhoneNumber(), self.getId()));
+        auth.setDetails(new CallerDetails(null, null, phone, userUuidClaim));
         SecurityContextHolder.getContext().setAuthentication(auth);
     }
 
@@ -194,19 +204,69 @@ class FraudServiceAutoBlockTest {
     }
 
     @Test
-    @DisplayName("a token whose phone doesn't match the resolved row blocks nobody")
-    void mismatchedPhoneClaim_blocksNobody() {
-        // Belt and braces on a malformed or stale token: the userId claim is
-        // only acted on when the row it resolves to is genuinely the caller's,
-        // proven by the phone claim the ownership checks elsewhere rely on.
-        var auth = new UsernamePasswordAuthenticationToken(
-                "customer", null, List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
-        auth.setDetails(new CallerDetails(null, null, ATTACKER_PHONE, victim.getId()));
-        SecurityContextHolder.getContext().setAuthentication(auth);
+    @DisplayName("a userId claim naming someone else's row does not aim the block: the proven phone does")
+    void aUserIdClaimNamingAnotherRow_isIgnored() {
+        // The userId claim is never read for the block (FC-84): a token whose
+        // claim happens to equal the victim's loyalty row id still blocks only
+        // the account on its own proven phone.
+        authenticateAsCustomer(ATTACKER_PHONE, victim.getId());
 
         recordAttempt(victim.getId());
 
         assertThat(victim.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+    }
+
+    @Test
+    @DisplayName("FC-84: a real customer token (user-service's userUuid, not a loyalty row id) IS blocked")
+    void aRealCustomerToken_isBlocked() {
+        // THE BUG. The block looked the caller up with users.findById(the token's
+        // userId claim). That claim is user-service's account uuid, never a
+        // loyalty_users.id, so the lookup found nothing and nobody was ever
+        // blocked. Fails on the code before FC-84.
+        UUID userServiceAccountId = UUID.randomUUID();
+        when(users.findById(userServiceAccountId)).thenReturn(Optional.empty());
+        authenticateAsCustomer(ATTACKER_PHONE, userServiceAccountId);
+
+        recordAttempt(attacker.getId());
+
+        assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+    }
+
+    @Test
+    @DisplayName("FC-84: loyalty's own session token (no userId claim at all) is blocked too")
+    void aLoyaltySessionToken_withNoUserIdClaim_isBlocked() {
+        authenticateAsCustomer(ATTACKER_PHONE, null);
+
+        recordAttempt(null);
+
+        assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+    }
+
+    @Test
+    @DisplayName("FC-84: the block stays in the attempt's tenant: the same phone elsewhere is untouched")
+    void theBlockIsTheAttemptsTenantOnly() {
+        LoyaltyUser elsewhere = user(ATTACKER_PHONE);
+        UUID otherTenant = UUID.randomUUID();
+        elsewhere.setTenantId(otherTenant);
+        when(users.findByTenantIdAndPhoneNumber(otherTenant, ATTACKER_PHONE)).thenReturn(Optional.of(elsewhere));
+        authenticateAsCustomer(attacker);
+
+        recordAttempt(attacker.getId());
+
+        assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+        assertThat(elsewhere.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+    }
+
+    @Test
+    @DisplayName("a caller with no account in the tenant blocks nobody")
+    void noAccountInTheTenant_blocksNobody() {
+        authenticateAsCustomer("+263773333333", UUID.randomUUID());
+
+        recordAttempt(victim.getId());
+
+        assertThat(victim.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
     }
 
     @Test

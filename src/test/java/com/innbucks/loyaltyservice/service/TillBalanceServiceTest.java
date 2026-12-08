@@ -134,6 +134,29 @@ class TillBalanceServiceTest {
     }
 
     @Test
+    void fc84_aPhoneWithNoAccountHere_holdingPointsEarnedAtAnotherBrand_readsZero() {
+        // The wallet is global per phone: 970 points earned at ANOTHER brand.
+        // Before FC-84 a till of this brand typing the number was told 970 and
+        // 9.70, the exact balance of a stranger. Owner decision 2026-12-08: 0.
+        merchantIn("USD");
+        mainWallet("970");
+        when(users.findByPhone(TENANT, PHONE)).thenReturn(Optional.empty());
+        when(fx.fromBase(eq(TENANT), any(), eq("USD"))).thenAnswer(inv -> inv.getArgument(1));
+        when(fx.toBase(eq(TENANT), any(), eq("USD"))).thenAnswer(inv -> inv.getArgument(1));
+
+        Dtos.TillBalanceResponse r = service.lookup(TENANT, MERCHANT, "0771234567");
+
+        assertThat(r.points()).isEqualByComparingTo("0");
+        assertThat(r.pointsValue()).isEqualByComparingTo("0.00");
+        // Everything else exactly as before.
+        assertThat(r.accountStatus()).isEqualTo("NONE");
+        assertThat(r.canSpendHere()).isFalse();
+        assertThat(r.currency()).isEqualTo("USD");
+        assertThat(r.pointsPerUnit()).isEqualByComparingTo("100");
+        assertThat(r.phoneMasked()).isEqualTo("****4567");
+    }
+
+    @Test
     void aPendingRowWhosePhoneIsRegistered_readsActive_becauseTheBurnHealsIt() {
         merchantIn("USD");
         mainWallet("0");

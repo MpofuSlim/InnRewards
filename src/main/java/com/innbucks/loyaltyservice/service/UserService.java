@@ -780,6 +780,22 @@ public class UserService {
                 .orElseThrow(() -> LoyaltyException.badRequest("BAD_PHONE", "Invalid phone number: " + raw));
     }
 
+    /**
+     * {@link #normalizePhone}, then refused unless it is a mobile number of this
+     * cell's country (FC-84). For the points transfer's recipient: a transfer to
+     * an unknown number creates an account and messages that number, so it may
+     * only reach a phone that can be one of our customers. An unparseable
+     * number keeps its {@code BAD_PHONE}.
+     */
+    public String normalizeLocalMobile(String raw) {
+        String e164 = normalizePhone(raw);
+        if (!MsisdnValidator.isLocalMobile(e164, deploymentCountry)) {
+            throw LoyaltyException.badRequest("RECIPIENT_NOT_LOCAL_MOBILE",
+                    "Points can only be sent to a local mobile number.");
+        }
+        return e164;
+    }
+
     public static Dtos.UserResponse toResponse(LoyaltyUser u) {
         return new Dtos.UserResponse(u.getId(), u.getTenantId(), u.getPhoneNumber(),
                 u.getRole().name(), u.getStatus().name());

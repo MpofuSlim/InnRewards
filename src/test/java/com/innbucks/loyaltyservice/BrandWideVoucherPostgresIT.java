@@ -93,11 +93,23 @@ class BrandWideVoucherPostgresIT extends PostgresIntegrationTestBase {
         userId = u.getId();
     }
 
+    /**
+     * The business every merchant of this test belongs to (FC-84): a BRAND
+     * voucher spends only at merchants of the issuer's own organization.
+     */
+    private final UUID business = UUID.randomUUID();
+
     private UUID merchant(String name) {
-        return merchantService.create(tenantId,
+        return merchant(name, business);
+    }
+
+    private UUID merchant(String name, UUID organizationId) {
+        UUID id = merchantService.create(tenantId,
                 new Dtos.MerchantRequest(name, "F&B", "USD", Merchant.BillingCycle.MONTHLY,
                         new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.05"), null),
                         new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.10"), null))).id();
+        jdbc.update("UPDATE merchants SET organization_id = ? WHERE id = ?", organizationId, id);
+        return id;
     }
 
     private void brandScoped() {
@@ -136,6 +148,47 @@ class BrandWideVoucherPostgresIT extends PostgresIntegrationTestBase {
 
         assertThat(r.value()).isEqualByComparingTo("20.00");
         assertThat(r.remainingBalance()).isEqualByComparingTo("30.00");
+    }
+
+    @Test
+    void fc84_anotherBusinessSharingTheTenant_isRefusedWrongMerchant() {
+        // The bug: a BRAND voucher of one business spent at ANOTHER business of
+        // the same tenant, with nothing to settle the value between them. The
+        // refusal is the one a till already knows, word for word.
+        brandScoped();
+        Dtos.VoucherResponse v = issueAt(chickenInn);
+        UUID otherBusiness = merchant("Other Business Test", UUID.randomUUID());
+
+        assertThatThrownBy(() -> redeemAt(otherBusiness, v.code(), "20.00"))
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getStatus().value()).isEqualTo(403);
+                    assertThat(e.getCode()).isEqualTo("WRONG_MERCHANT");
+                    assertThat(e.getMessage()).isEqualTo("This voucher can't be redeemed at this shop.");
+                });
+        assertThat(voucherRepository.findById(v.id()).orElseThrow().getRemainingBalance())
+                .isEqualByComparingTo("50.00");
+        // ...while the issuer's own business still takes it.
+        assertThat(redeemAt(pizzaInn, v.code(), "20.00").value()).isEqualByComparingTo("20.00");
+    }
+
+    @Test
+    void fc84_aMerchantWithNoOrganization_matchesNothingButItself() {
+        brandScoped();
+        UUID loneIssuer = merchant("Lone Issuer Test", null);
+        UUID loneAcceptor = merchant("Lone Acceptor Test", null);
+        Dtos.VoucherResponse fromLone = issueAt(loneIssuer);
+        Dtos.VoucherResponse fromBusiness = issueAt(chickenInn);
+
+        assertThatThrownBy(() -> redeemAt(loneAcceptor, fromLone.code(), "5.00"))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("WRONG_MERCHANT"));
+        assertThatThrownBy(() -> redeemAt(loneAcceptor, fromBusiness.code(), "5.00"))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("WRONG_MERCHANT"));
+        assertThatThrownBy(() -> redeemAt(chickenInn, fromLone.code(), "5.00"))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("WRONG_MERCHANT"));
+        assertThat(redeemAt(loneIssuer, fromLone.code(), "5.00").value()).isEqualByComparingTo("5.00");
     }
 
     @Test

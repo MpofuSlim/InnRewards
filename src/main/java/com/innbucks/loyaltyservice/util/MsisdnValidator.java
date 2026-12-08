@@ -71,4 +71,28 @@ public final class MsisdnValidator {
     public static boolean isValid(String raw, String defaultRegion) {
         return normalizeToE164(raw, defaultRegion).isPresent();
     }
+
+    /**
+     * True when {@code e164} is a MOBILE number of {@code region} (FC-84): the
+     * number's own country is the cell's, and libphonenumber types it as
+     * mobile (or fixed-line-or-mobile, for plans that cannot tell). A landline,
+     * a premium or shared-cost number, or another country's number is false.
+     */
+    public static boolean isLocalMobile(String e164, String region) {
+        if (e164 == null || region == null) {
+            return false;
+        }
+        try {
+            Phonenumber.PhoneNumber parsed = PHONE_UTIL.parse(e164, region);
+            if (!PHONE_UTIL.isValidNumber(parsed)
+                    || !region.equalsIgnoreCase(PHONE_UTIL.getRegionCodeForNumber(parsed))) {
+                return false;
+            }
+            PhoneNumberUtil.PhoneNumberType type = PHONE_UTIL.getNumberType(parsed);
+            return type == PhoneNumberUtil.PhoneNumberType.MOBILE
+                    || type == PhoneNumberUtil.PhoneNumberType.FIXED_LINE_OR_MOBILE;
+        } catch (NumberParseException e) {
+            return false;
+        }
+    }
 }

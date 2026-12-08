@@ -4,6 +4,7 @@ import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.LoyaltySessionIssuer;
+import com.innbucks.loyaltyservice.security.PhoneProof;
 import com.innbucks.loyaltyservice.service.LoyaltySessionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -45,8 +46,8 @@ import java.util.Map;
  *       OTP verify that minted the session.</li>
  *   <li>{@code POST /loyalty/session/refresh} — <b>credential: the refresh token
  *       in the body</b>. Rotates it and returns a fresh access token.</li>
- *   <li>{@code POST /loyalty/session/logout} — same credential, ends the
- *       chain.</li>
+ *   <li>{@code POST /loyalty/session/logout} — same credential, ends every
+ *       chain of the token's phone (FC-83).</li>
  * </ul>
  *
  * <h2>Why refresh and logout carry no Authorization header</h2>
@@ -113,6 +114,11 @@ public class LoyaltySessionController {
                     renews with `POST /loyalty/session/refresh` and never needs another SMS while \
                     it keeps refreshing.
 
+                    The bearer must be the token the OTP verify just returned: minted within the \
+                    last 10 minutes, never used for an exchange before, and not a `loyaltyToken` \
+                    an exchange or refresh handed out. Anything else is `401 \
+                    SESSION_EXCHANGE_REJECTED`; verify the phone again.
+
                     Requires a phone-scoped loyalty session bearer — the token ticketing's OTP \
                     verify returns. A staff or admin token is refused (403): a refresh chain is a \
                     customer credential, and the phone is taken from the caller's own token claim, \
@@ -146,15 +152,25 @@ public class LoyaltySessionController {
                                       "message": "A loyalty session can only be exchanged by a token carrying a phoneNumber claim",
                                       "data": null
                                     }"""))),
-            @ApiResponse(responseCode = "401", description = "Missing or expired bearer",
+            @ApiResponse(responseCode = "401", description = "Missing or expired bearer, or a bearer that may "
+                    + "not open a chain: older than 10 minutes, already exchanged once, or handed out by an "
+                    + "exchange or refresh (SESSION_EXCHANGE_REJECTED, deliberately opaque)",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(value = """
-                                    {
-                                      "code": "401 UNAUTHORIZED",
-                                      "message": "Invalid or missing token",
-                                      "data": null
-                                    }"""))),
+                            examples = {
+                                    @ExampleObject(name = "Missing or expired bearer", value = """
+                                            {
+                                              "code": "401 UNAUTHORIZED",
+                                              "message": "Invalid or missing token",
+                                              "data": null
+                                            }"""),
+                                    @ExampleObject(name = "Not a fresh, unused phone proof", value = """
+                                            {
+                                              "code": "SESSION_EXCHANGE_REJECTED",
+                                              "message": "This sign-in can no longer start a session. Please verify your phone again.",
+                                              "data": null
+                                            }""")
+                            })),
             @ApiResponse(responseCode = "403", description = "Not a phone-scoped loyalty session (e.g. a staff token)",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -177,7 +193,9 @@ public class LoyaltySessionController {
             throw LoyaltyException.badRequest("NO_PHONE_CLAIM",
                     "A loyalty session can only be exchanged by a token carrying a phoneNumber claim");
         }
-        LoyaltySessionService.Session session = sessions.start(phone, originScope());
+        // jti, iat and the chain marker, as JwtFilter read them off the verified
+        // bearer (FC-83). Absent = refused by start(), never a pass.
+        LoyaltySessionService.Session session = sessions.start(phone, originScope(), PhoneProof.current());
         return ResponseEntity.ok(ApiResult.ok("Session established", body(session)));
     }
 
@@ -245,10 +263,10 @@ public class LoyaltySessionController {
     }
 
     @PostMapping("/logout")
-    @Operation(summary = "End the loyalty session chain",
+    @Operation(summary = "Sign the customer out of every loyalty session",
             description = """
-                    Revokes every refresh token in the presented token's chain, so neither this \
-                    device nor a stolen copy can renew again. Call it on sign-out.
+                    Revokes every refresh token of the presented token's phone, on every device, \
+                    so no device and no stolen copy can renew again. Call it on sign-out.
 
                     Always `200`, even for a token that is unknown or already dead — the outcome \
                     the caller wanted (this credential no longer works) is true either way, and \
@@ -256,7 +274,7 @@ public class LoyaltySessionController {
                     exists. The current `loyaltyToken` keeps working until its own TTL elapses; \
                     discard it client-side.""")
     @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Chain revoked, or was already dead",
+            @ApiResponse(responseCode = "200", description = "Every session of the phone revoked, or the token was unknown",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(value = """

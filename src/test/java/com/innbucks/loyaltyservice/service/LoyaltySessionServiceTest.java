@@ -5,6 +5,7 @@ import com.innbucks.loyaltyservice.entity.LoyaltyRefreshToken;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.LoyaltyRefreshTokenRepository;
 import com.innbucks.loyaltyservice.security.LoyaltySessionIssuer;
+import com.innbucks.loyaltyservice.security.PhoneProof;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -56,19 +57,24 @@ class LoyaltySessionServiceTest {
     /** Everything {@code save()} was handed, in order — the persisted rows. */
     private final List<LoyaltyRefreshToken> saved = new ArrayList<>();
 
+    /** How many times each row id was handed to {@code save()}. */
+    private final java.util.Map<UUID, Integer> saveCount = new java.util.HashMap<>();
+
     @BeforeEach
     void setUp() {
         tokens = mock(LoyaltyRefreshTokenRepository.class);
         issuer = mock(LoyaltySessionIssuer.class);
         users = mock(UserService.class);
 
-        when(issuer.issue(anyString())).thenReturn("access-token");
+        when(issuer.issueForChain(anyString())).thenReturn("access-token");
         when(issuer.ttlSeconds()).thenReturn(43200L);
         when(users.isPhoneRegistered(PHONE)).thenReturn(true);
 
         saved.clear();
+        saveCount.clear();
         when(tokens.save(any(LoyaltyRefreshToken.class))).thenAnswer(inv -> {
             LoyaltyRefreshToken row = inv.getArgument(0);
+            saveCount.merge(row.getId(), 1, Integer::sum);
             saved.removeIf(existing -> existing.getId().equals(row.getId()));
             saved.add(row);
             return row;
@@ -78,7 +84,30 @@ class LoyaltySessionServiceTest {
             return saved.stream().filter(r -> hash.equals(r.getTokenHash())).findFirst();
         });
 
-        service = new LoyaltySessionService(tokens, issuer, users, mock(LoyaltyMetrics.class), 90);
+        // The repository's guarded statements, with the SQL's semantics over
+        // the rows above, so the service's decisions run as they do on Postgres.
+        when(tokens.markUsed(any(UUID.class), any(Instant.class))).thenAnswer(inv -> {
+            UUID id = inv.getArgument(0);
+            Instant now = inv.getArgument(1);
+            return saved.stream().filter(r -> r.getId().equals(id) && r.isLive(now)).peek(r -> r.setUsedAt(now))
+                    .toList().size();
+        });
+        when(tokens.findStateById(any(UUID.class))).thenAnswer(inv -> {
+            UUID id = inv.getArgument(0);
+            return saved.stream().filter(r -> r.getId().equals(id)).findFirst()
+                    .map(r -> (LoyaltyRefreshTokenRepository.RowState) new LoyaltyRefreshTokenRepository.RowState() {
+                        public Instant getUsedAt() { return r.getUsedAt(); }
+                        public Instant getRevokedAt() { return r.getRevokedAt(); }
+                    });
+        });
+        when(tokens.revokeChain(any(UUID.class), any(Instant.class), anyString())).thenAnswer(inv -> revoke(
+                r -> r.getChainId().equals(inv.getArgument(0)), inv.getArgument(1), inv.getArgument(2)));
+        when(tokens.revokeAllForPhone(anyString(), any(Instant.class), anyString())).thenAnswer(inv -> revoke(
+                r -> r.getPhoneNumber().equals(inv.getArgument(0)), inv.getArgument(1), inv.getArgument(2)));
+        when(tokens.existsByOriginJtiHash(anyString())).thenAnswer(inv ->
+                saved.stream().anyMatch(r -> inv.getArgument(0).equals(r.getOriginJtiHash())));
+
+        service = new LoyaltySessionService(tokens, issuer, users, mock(LoyaltyMetrics.class), 90, 600);
     }
 
     // ---------------------------------------------------------------- start
@@ -86,7 +115,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("start opens a chain and hands back both credentials")
     void startOpensAChain() {
-        LoyaltySessionService.Session session = service.start(PHONE, OTP_SCOPE);
+        LoyaltySessionService.Session session = service.start(PHONE, OTP_SCOPE, fresh());
 
         assertThat(session.phoneNumber()).isEqualTo(PHONE);
         assertThat(session.accessToken()).isEqualTo("access-token");
@@ -106,7 +135,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("SECURITY: the token itself is never stored — only its SHA-256")
     void onlyTheHashIsStored() {
-        String refreshToken = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String refreshToken = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
 
         LoyaltyRefreshToken row = saved.getFirst();
         assertThat(row.getTokenHash())
@@ -120,8 +149,8 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("two chains for the same phone are independent")
     void chainsAreIndependent() {
-        UUID first = chainOf(service.start(PHONE, OTP_SCOPE).refreshToken());
-        UUID second = chainOf(service.start(PHONE, OTP_SCOPE).refreshToken());
+        UUID first = chainOf(service.start(PHONE, OTP_SCOPE, fresh()).refreshToken());
+        UUID second = chainOf(service.start(PHONE, OTP_SCOPE, fresh()).refreshToken());
 
         assertThat(first).isNotEqualTo(second);
     }
@@ -131,7 +160,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("refresh rotates: the presented token is spent and a successor is issued")
     void refreshRotates() {
-        String first = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String first = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
 
         LoyaltySessionService.Session renewed = service.refresh(first);
 
@@ -151,7 +180,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("a chain still names the proof channel it came from after rotating")
     void originScopeSurvivesRotation() {
-        String first = service.start(PHONE, "loyalty-session").refreshToken();
+        String first = service.start(PHONE, "loyalty-session", fresh()).refreshToken();
         String second = service.refresh(first).refreshToken();
 
         assertThat(rowFor(second).getOriginScope()).isEqualTo("loyalty-session");
@@ -160,7 +189,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("SECURITY: reusing a spent token revokes the WHOLE chain, not just that row")
     void reusingASpentTokenRevokesTheWholeChain() {
-        String stolen = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String stolen = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         service.refresh(stolen);                       // the real device rotates
         UUID chainId = rowFor(stolen).getChainId();
 
@@ -210,7 +239,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("a revoked token is refused")
     void revokedTokenIsRefused() {
-        String token = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         rowFor(token).setRevokedAt(Instant.now());
 
         assertThatThrownBy(() -> service.refresh(token)).isInstanceOf(LoyaltyException.class);
@@ -219,7 +248,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("an expired token is refused — the bound on an abandoned device")
     void expiredTokenIsRefused() {
-        String token = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         rowFor(token).setExpiresAt(Instant.now().minusSeconds(1));
 
         assertThatThrownBy(() -> service.refresh(token)).isInstanceOf(LoyaltyException.class);
@@ -228,7 +257,7 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("SECURITY: revoking the phone's registration ends the chain at the next refresh")
     void revokedRegistrationEndsTheChain() {
-        String token = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         UUID chainId = rowFor(token).getChainId();
         // The operator revoked the V40 registration — a refresh continues a
         // proof, so it must not outlive the proof being withdrawn.
@@ -242,9 +271,9 @@ class LoyaltySessionServiceTest {
     @Test
     @DisplayName("every refusal answers with the same opaque code")
     void everyRefusalIsOpaque() {
-        String revoked = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String revoked = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         rowFor(revoked).setRevokedAt(Instant.now());
-        String expired = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String expired = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         rowFor(expired).setExpiresAt(Instant.now().minusSeconds(1));
 
         for (String token : List.of(revoked, expired, "LRT-unknown")) {
@@ -258,17 +287,156 @@ class LoyaltySessionServiceTest {
         }
     }
 
+    // ------------------------------------------------ FC-83: refresh races
+
+    @Test
+    @DisplayName("FC-83: refresh spends the row with the guarded statement under the phone's lock, never a save of it")
+    void refreshSpendsWithTheGuardedStatement() {
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
+        LoyaltyRefreshToken presented = rowFor(token);
+
+        service.refresh(token);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(tokens);
+        order.verify(tokens).lockPhone(PHONE);
+        order.verify(tokens).markUsed(eq(presented.getId()), any(Instant.class));
+        // Two saves: the chain's first row (when start created it) and the
+        // successor. The presented row is never saved again, so nothing it read
+        // can be written back.
+        assertThat(saveCount).containsEntry(presented.getId(), 1);
+        assertThat(saveCount.values().stream().mapToInt(Integer::intValue).sum()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("FC-83: a sign-out committed while the refresh waited for the lock -> 401, no successor")
+    void aRevocationWhileWaiting_isHonoured() {
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
+        // The refresh read the row live; while it waits for the phone's lock a
+        // "sign out everywhere" commits.
+        when(tokens.lockPhone(PHONE)).thenAnswer(inv -> {
+            revoke(r -> r.getPhoneNumber().equals(PHONE), Instant.now(), "support_sign_out");
+            return 1;
+        });
+
+        assertThatThrownBy(() -> service.refresh(token))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("SESSION_REFRESH_REJECTED"));
+
+        assertThat(saved).hasSize(1);
+        assertThat(rowFor(token).getUsedAt()).isNull();
+        // Revoked is not reuse: nothing more is revoked and the reason stays.
+        verify(tokens, never()).revokeChain(any(), any(), eq("reuse_detected"));
+        assertThat(rowFor(token).getRevokedReason()).isEqualTo("support_sign_out");
+    }
+
+    @Test
+    @DisplayName("FC-83: a refresh that overlapped another refresh of the same token is a replay and ends the chain")
+    void anOverlappingRefresh_isAReplay() {
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
+        UUID chainId = chainOf(token);
+        // While this refresh waits for the lock, the other one spends the row
+        // and commits its successor.
+        String[] winner = new String[1];
+        boolean[] otherStarted = {false};
+        when(tokens.lockPhone(PHONE)).thenAnswer(inv -> {
+            if (!otherStarted[0]) {
+                otherStarted[0] = true;
+                winner[0] = service.refresh(token).refreshToken();
+            }
+            return 1;
+        });
+
+        assertThatThrownBy(() -> service.refresh(token)).isInstanceOf(LoyaltyException.class);
+
+        verify(tokens).revokeChain(eq(chainId), any(Instant.class), eq("reuse_detected"));
+        // The winner's successor is revoked with the rest, stamped after it was issued.
+        LoyaltyRefreshToken successor = rowFor(winner[0]);
+        assertThat(successor.getRevokedAt()).isNotNull();
+        assertThat(successor.getRevokedAt()).isAfterOrEqualTo(successor.getIssuedAt());
+        assertThatThrownBy(() -> service.refresh(winner[0])).isInstanceOf(LoyaltyException.class);
+    }
+
+    @Test
+    @DisplayName("FC-83: the access tokens a chain hands out carry the chain marker")
+    void chainAccessTokensAreMarked() {
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
+        service.refresh(token);
+
+        verify(issuer, org.mockito.Mockito.times(2)).issueForChain(PHONE);
+        verify(issuer, never()).issue(anyString());
+    }
+
+    // ---------------------------------------------- FC-83: exchange is a proof
+
+    @Test
+    @DisplayName("FC-83: one proof opens one chain; the second exchange is refused and writes nothing")
+    void oneProofOpensOneChain() {
+        PhoneProof proof = fresh();
+        service.start(PHONE, OTP_SCOPE, proof);
+
+        assertExchangeRefused(() -> service.start(PHONE, OTP_SCOPE, proof));
+        assertThat(saved).hasSize(1);
+        assertThat(saved.getFirst().getOriginJtiHash()).isEqualTo(LoyaltySessionService.hash(proof.tokenId()));
+    }
+
+    @Test
+    @DisplayName("FC-83: a proof older than ten minutes, from a chain, with no jti or from the future opens nothing")
+    void staleOrChainProofsAreRefused() {
+        Instant now = Instant.now();
+        List<PhoneProof> refused = List.of(
+                new PhoneProof(UUID.randomUUID().toString(), now.minus(Duration.ofMinutes(11)), false),
+                new PhoneProof(UUID.randomUUID().toString(), now, true),
+                new PhoneProof(null, now, false),
+                new PhoneProof(" ", now, false),
+                new PhoneProof(UUID.randomUUID().toString(), null, false),
+                new PhoneProof(UUID.randomUUID().toString(), now.plus(Duration.ofMinutes(5)), false));
+        for (PhoneProof proof : refused) {
+            assertExchangeRefused(() -> service.start(PHONE, OTP_SCOPE, proof));
+        }
+        assertExchangeRefused(() -> service.start(PHONE, OTP_SCOPE, null));
+
+        assertThat(saved).isEmpty();
+        verify(tokens, never()).lockPhone(anyString());
+    }
+
+    @Test
+    @DisplayName("FC-83: a proof nine minutes old, or a little ahead of this clock, still opens a chain")
+    void aRecentProofOpensAChain() {
+        Instant now = Instant.now();
+        service.start(PHONE, OTP_SCOPE, new PhoneProof("a", now.minus(Duration.ofMinutes(9)), false));
+        service.start(PHONE, OTP_SCOPE, new PhoneProof("b", now.plusSeconds(30), false));
+
+        assertThat(saved).hasSize(2);
+        verify(tokens, org.mockito.Mockito.times(2)).lockPhone(PHONE);
+    }
+
+    private static void assertExchangeRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(LoyaltyException.class, e -> {
+            assertThat(e.getCode()).isEqualTo("SESSION_EXCHANGE_REJECTED");
+            assertThat(e.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            assertThat(e.getMessage()).isEqualTo(
+                    "This sign-in can no longer start a session. Please verify your phone again.");
+        });
+    }
+
     // ------------------------------------------------------------- sign-out
 
     @Test
-    @DisplayName("sign-out revokes the chain")
-    void signOutRevokesTheChain() {
-        String token = service.start(PHONE, OTP_SCOPE).refreshToken();
-        UUID chainId = rowFor(token).getChainId();
+    @DisplayName("FC-83: sign-out ends EVERY chain of the phone, not just the presented one")
+    void signOutEndsEveryChainOfThePhone() {
+        String thisDevice = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
+        String otherDevice = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
+        String someoneElse = service.start("+263771111111", OTP_SCOPE, fresh()).refreshToken();
 
-        service.signOut(token);
+        org.mockito.Mockito.clearInvocations(tokens);
+        service.signOut(thisDevice);
 
-        verify(tokens).revokeChain(eq(chainId), any(Instant.class), eq("signed_out"));
+        verify(tokens).lockPhone(PHONE);
+        verify(tokens).revokeAllForPhone(eq(PHONE), any(Instant.class), eq("signed_out"));
+        assertThat(rowFor(thisDevice).getRevokedAt()).isNotNull();
+        assertThat(rowFor(otherDevice).getRevokedAt()).isNotNull();
+        assertThat(rowFor(someoneElse).getRevokedAt()).isNull();
+        assertThatThrownBy(() -> service.refresh(otherDevice)).isInstanceOf(LoyaltyException.class);
     }
 
     @Test
@@ -278,14 +446,19 @@ class LoyaltySessionServiceTest {
         service.signOut(null);
 
         verify(tokens, never()).revokeChain(any(), any(), anyString());
+        verify(tokens, never()).revokeAllForPhone(anyString(), any(), anyString());
     }
 
     @Test
-    @DisplayName("revokeAllForPhone signs the customer out everywhere")
+    @DisplayName("revokeAllForPhone signs the customer out everywhere, under the phone's lock")
     void revokeAllForPhone() {
-        when(tokens.revokeAllForPhone(eq(PHONE), any(Instant.class), eq("fraud_hold"))).thenReturn(3);
+        service.start(PHONE, OTP_SCOPE, fresh());
+        service.start(PHONE, OTP_SCOPE, fresh());
 
-        assertThat(service.revokeAllForPhone(PHONE, "fraud_hold")).isEqualTo(3);
+        assertThat(service.revokeAllForPhone(PHONE, "fraud_hold")).isEqualTo(2);
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(tokens);
+        order.verify(tokens).lockPhone(PHONE);
+        order.verify(tokens).revokeAllForPhone(eq(PHONE), any(Instant.class), eq("fraud_hold"));
     }
 
     // --------------------------------------------------------------- helpers
@@ -301,12 +474,29 @@ class LoyaltySessionServiceTest {
         return rowFor(token).getChainId();
     }
 
+    /** A proof the OTP verify just minted: a new jti, issued now, not from a chain. */
+    private static PhoneProof fresh() {
+        return new PhoneProof(UUID.randomUUID().toString(), Instant.now(), false);
+    }
+
+    private int revoke(java.util.function.Predicate<LoyaltyRefreshToken> which, Instant now, String reason) {
+        int n = 0;
+        for (LoyaltyRefreshToken r : saved) {
+            if (which.test(r) && r.getRevokedAt() == null) {
+                r.setRevokedAt(now);
+                r.setRevokedReason(reason);
+                n++;
+            }
+        }
+        return n;
+    }
+
     /** Guards the fake: {@code findByTokenHash} must return spent rows too, or
      *  reuse detection would silently degrade into "unknown token". */
     @Test
     @DisplayName("the lookup returns a spent row rather than empty")
     void lookupReturnsSpentRows() {
-        String token = service.start(PHONE, OTP_SCOPE).refreshToken();
+        String token = service.start(PHONE, OTP_SCOPE, fresh()).refreshToken();
         service.refresh(token);
 
         Optional<LoyaltyRefreshToken> found = tokens.findByTokenHash(LoyaltySessionService.hash(token));

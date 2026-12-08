@@ -145,7 +145,7 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
     void spentRowOfALiveChain_survives_andStillTripsReuseDetection() {
         Instant now = Instant.now();
         String phone = registeredPhone();
-        String first = sessions.start(phone, "loyalty-otp").refreshToken();
+        String first = sessions.start(phone, "loyalty-otp", freshProof()).refreshToken();
         String tip = sessions.refresh(first).refreshToken();   // `first` is now spent
         UUID chain = row(first).getChainId();
 
@@ -174,7 +174,7 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
     @DisplayName("a refresh refused because the phone's registration was revoked COMMITS the chain revocation")
     void registrationRevokedRefusal_commitsTheRevocation() {
         String phone = registeredPhone();
-        String tip = sessions.start(phone, "loyalty-otp").refreshToken();
+        String tip = sessions.start(phone, "loyalty-otp", freshProof()).refreshToken();
         jdbc.update("UPDATE phone_registrations SET revoked_at = now(), revoked_reason = 'it' WHERE phone_number = ?",
                 phone);
 
@@ -189,7 +189,7 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
     void expiredChainBeyondRetention_isDeletedWhole() {
         Instant now = Instant.now();
         String phone = registeredPhone();
-        String first = sessions.start(phone, "loyalty-otp").refreshToken();
+        String first = sessions.start(phone, "loyalty-otp", freshProof()).refreshToken();
         String tip = sessions.refresh(first).refreshToken();
         UUID chain = row(first).getChainId();
 
@@ -210,7 +210,7 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
     @DisplayName("an expired chain still inside the grace period is kept")
     void expiredChainWithinRetention_isKept() {
         Instant now = Instant.now();
-        String tip = sessions.start(registeredPhone(), "loyalty-otp").refreshToken();
+        String tip = sessions.start(registeredPhone(), "loyalty-otp", freshProof()).refreshToken();
         UUID chain = row(tip).getChainId();
         // Lapsed 30 days ago: no longer renewable, but not yet past retention.
         setWindow(tip, now.minus(120, ChronoUnit.DAYS), now.minus(30, ChronoUnit.DAYS));
@@ -224,8 +224,8 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
     @DisplayName("a REVOKED chain goes once its revocation is older than retention, not before")
     void revokedChain_goesAfterRetentionFromRevocation() {
         Instant now = Instant.now();
-        String oldRevoked = sessions.start(registeredPhone(), "loyalty-otp").refreshToken();
-        String recentRevoked = sessions.start(registeredPhone(), "loyalty-otp").refreshToken();
+        String oldRevoked = sessions.start(registeredPhone(), "loyalty-otp", freshProof()).refreshToken();
+        String recentRevoked = sessions.start(registeredPhone(), "loyalty-otp", freshProof()).refreshToken();
         UUID oldChain = row(oldRevoked).getChainId();
         UUID recentChain = row(recentRevoked).getChainId();
         // Both rows' windows are still open (fresh), so only revocation can end them.
@@ -242,7 +242,7 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
     @DisplayName("a revoked chain that grew a fresh, unrevoked row (refresh racing a revocation) survives")
     void chainWithAnyLiveRow_survivesWhole() {
         Instant now = Instant.now();
-        String first = sessions.start(registeredPhone(), "loyalty-otp").refreshToken();
+        String first = sessions.start(registeredPhone(), "loyalty-otp", freshProof()).refreshToken();
         String tip = sessions.refresh(first).refreshToken();
         UUID chain = row(first).getChainId();
         // `first` revoked long ago; `tip` unrevoked and live.
@@ -262,7 +262,7 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
         Instant dead = now.minus(RETENTION_DAYS + 5L, ChronoUnit.DAYS);
         List<UUID> chains = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            String t = sessions.start(registeredPhone(), "loyalty-otp").refreshToken();
+            String t = sessions.start(registeredPhone(), "loyalty-otp", freshProof()).refreshToken();
             setWindow(t, dead.minus(90, ChronoUnit.DAYS), dead);
             chains.add(row(t).getChainId());
         }
@@ -374,5 +374,11 @@ class TokenRetentionPurgeIT extends PostgresIntegrationTestBase {
             jdbc.execute("SET LOCAL enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("EXPLAIN " + literal, String.class));
         });
+    }
+
+    /** A proof the OTP verify just minted (FC-83: one chain per proof). */
+    private static com.innbucks.loyaltyservice.security.PhoneProof freshProof() {
+        return new com.innbucks.loyaltyservice.security.PhoneProof(
+                UUID.randomUUID().toString(), Instant.now(), false);
     }
 }

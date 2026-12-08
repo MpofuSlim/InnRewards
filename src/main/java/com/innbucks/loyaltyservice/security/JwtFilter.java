@@ -299,6 +299,13 @@ public class JwtFilter extends OncePerRequestFilter {
                     && phoneScopedSession
                     && phoneNumber != null && !phoneNumber.isBlank()) {
                 authorities.add(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
+                // What POST /loyalty/session/exchange checks before it opens a
+                // chain: how fresh the proof is, that it is used once, and that
+                // it was not itself handed out by a chain (FC-83).
+                request.setAttribute(PhoneProof.REQUEST_ATTRIBUTE, new PhoneProof(
+                        jwtUtil.extractTokenId(token),
+                        jwtUtil.extractIssuedAt(token),
+                        jwtUtil.extractSessionChain(token)));
             }
 
             // Permissions (the `perms` claim) — user-service resolves them from

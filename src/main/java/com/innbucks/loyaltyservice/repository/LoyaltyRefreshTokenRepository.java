@@ -37,6 +37,56 @@ public interface LoyaltyRefreshTokenRepository extends JpaRepository<LoyaltyRefr
     Optional<LoyaltyRefreshToken> findByTokenHash(String tokenHash);
 
     /**
+     * Serialises every session write of one phone (FC-83): refresh, exchange,
+     * logout and "sign out everywhere" each take it, in their own transaction,
+     * before they read or write that phone's rows. Without it a refresh could
+     * insert its successor after a concurrent revocation had taken its
+     * snapshot, and the new row came out live. Transaction-scoped, so it is
+     * released at commit or rollback; it conflicts with nothing else in the
+     * service (its own key space).
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('loyalty-session-phone:' || :phone, 0))",
+            nativeQuery = true)
+    Integer lockPhone(@Param("phone") String phone);
+
+    /**
+     * Spends the presented row, and only if it is still live (FC-83). ONE
+     * guarded statement, never a save of the row read earlier: a whole-row save
+     * wrote the stale {@code revoked_at = NULL} it had read back over a
+     * revocation committed in between, and two overlapping refreshes of one
+     * token both "won". Returns 1 when this call spent it, 0 when it was
+     * already used, revoked or expired; the caller re-reads to tell which.
+     */
+    @Modifying
+    @Query("""
+            UPDATE LoyaltyRefreshToken t
+               SET t.usedAt = :now
+             WHERE t.id = :id AND t.usedAt IS NULL AND t.revokedAt IS NULL AND t.expiresAt > :now
+            """)
+    int markUsed(@Param("id") UUID id, @Param("now") Instant now);
+
+    /**
+     * The row's state as the database holds it NOW, as plain values. Not an
+     * entity: a query for the entity would hand back the copy already in the
+     * persistence context, read before the lock.
+     */
+    @Query("SELECT t.usedAt AS usedAt, t.revokedAt AS revokedAt FROM LoyaltyRefreshToken t WHERE t.id = :id")
+    Optional<RowState> findStateById(@Param("id") UUID id);
+
+    /** What {@link #findStateById} returns. */
+    interface RowState {
+        Instant getUsedAt();
+        Instant getRevokedAt();
+    }
+
+    /**
+     * Whether a chain was already opened from this access token (FC-83): the
+     * SHA-256 of its {@code jti}, kept on the chain's first row. One proof opens
+     * one chain. {@code uq_loyalty_refresh_origin_jti} is the backstop.
+     */
+    boolean existsByOriginJtiHash(String originJtiHash);
+
+    /**
      * Revokes every unrevoked row of a chain — the response to a replayed token,
      * and to an explicit sign-out.
      *

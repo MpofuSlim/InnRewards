@@ -96,6 +96,22 @@ class ReferencePlantingTest {
         SecurityContextHolder.getContext().setAuthentication(auth);
     }
 
+    /** A merchant-wide POS key's token that named no shop (POS guide v2.4 §2.2). */
+    static void asMerchantKey(UUID keyId) {
+        var auth = new UsernamePasswordAuthenticationToken(CallerDetails.POS_KEY_SUBJECT_PREFIX + keyId, null,
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_USER")));
+        auth.setDetails(new CallerDetails(MERCHANT, null, null, keyId));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
+    /** A merchant admin: no merchant and no shop on the token. */
+    static void asMerchantAdmin(UUID userUuid) {
+        var auth = new UsernamePasswordAuthenticationToken("admin-" + userUuid + "@test.local", null,
+                List.of(new SimpleGrantedAuthority("ROLE_MERCHANT_ADMIN")));
+        auth.setDetails(new CallerDetails(null, null, null, userUuid));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
     /** A plain customer, signed in to the app. */
     static void asCustomer(UUID userUuid) {
         var auth = new UsernamePasswordAuthenticationToken(PHONE, null,
@@ -114,6 +130,14 @@ class ReferencePlantingTest {
 
     static LoyaltyTransaction row(TransactionType type, UUID postedBy, String reference) {
         return row(type, postedBy, reference, null, null);
+    }
+
+    /** {@link #row} with the V74 marker: what kind of token wrote it. */
+    static LoyaltyTransaction row(TransactionType type, UUID postedBy, String reference, UUID shop,
+                                  EarnChannel channel, Boolean postedByStaff) {
+        LoyaltyTransaction t = row(type, postedBy, reference, shop, channel);
+        t.setPostedByStaff(postedByStaff);
+        return t;
     }
 
     /** A row written at {@code shop} (a till's) through {@code channel} (an earn's door). */
@@ -244,8 +268,10 @@ class ReferencePlantingTest {
 
         @Test
         void aBurnAtAnotherShopOfTheMerchant_isA409() {
-            when(transactions.findMerchantReference(MERCHANT, RECEIPT))
-                    .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT, OTHER_SHOP, null)));
+            // A till's own burn there, staff-written: a caller with a shop on its
+            // token keeps the shop rule all the same.
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(
+                    row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT, OTHER_SHOP, null, Boolean.TRUE)));
 
             asPosKey(KEY);
             assertThatThrownBy(() -> service.redeemPoints(TENANT, MERCHANT, burn("till", RECEIPT), true))
@@ -254,15 +280,85 @@ class ReferencePlantingTest {
         }
 
         @Test
-        void anotherCallersBurnWithNoShop_isA409() {
-            // A merchant key that named no shop, or a merchant admin: no shop on
-            // the row, so only its own poster can have it replayed.
-            when(transactions.findMerchantReference(MERCHANT, RECEIPT))
-                    .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT)));
+        void anotherCallersBurnWithNoShop_isA409ForATillWithAShop() {
+            // A merchant key that named no shop, or a merchant admin, wrote it: no
+            // shop on the row, and this caller's token names a shop, so the shop
+            // rule decides and it is not this till's.
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(
+                    row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT, null, null, Boolean.TRUE)));
 
             asPosKey(KEY);
             assertThatThrownBy(() -> service.redeemPoints(TENANT, MERCHANT, burn("till", RECEIPT), true))
                     .isInstanceOf(LoyaltyException.class).extracting("code").isEqualTo("DUPLICATE_REFERENCE");
+        }
+
+        @Test
+        void aShoplessKeysRetryUnderTheRotatedKey_replaysOnce_withNoSecondDebit() {
+            // POS guide v2.4 §2.2 and §2.4: a merchant-wide key that named no shop
+            // burned under the old key; the retry goes out under the new one.
+            // Neither the poster nor a shop matches; the row is staff-written.
+            LoyaltyTransaction first = row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT, null, null, Boolean.TRUE);
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(first));
+
+            asMerchantKey(KEY);
+            RedemptionService.RedemptionResult r =
+                    service.redeemPointsIdempotent(TENANT, MERCHANT, burn("till", RECEIPT), true);
+
+            assertThat(r.transactionId()).isEqualTo(first.getId());
+            assertThat(r.balance()).isEqualByComparingTo("1000");
+            verify(walletService, never()).apply(any(), any(), any(), any(), any());
+            verify(transactions, never()).saveAndFlush(any());
+        }
+
+        @Test
+        void anotherMerchantAdminsRetry_replays_withNoSecondDebit() {
+            UUID firstAdmin = UUID.randomUUID();
+            LoyaltyTransaction first = row(TransactionType.REDEMPTION, firstAdmin, RECEIPT, null, null, Boolean.TRUE);
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(first));
+
+            asMerchantAdmin(UUID.randomUUID());
+            RedemptionService.RedemptionResult r =
+                    service.redeemPointsIdempotent(TENANT, MERCHANT, burn("till", RECEIPT), true);
+
+            assertThat(r.transactionId()).isEqualTo(first.getId());
+            verify(walletService, never()).apply(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void aCustomersBurn_isA409ForAShoplessTill_markedOrFromBeforeTheMarker() {
+            // FALSE: written under the customer's own token since V74. NULL: a
+            // burn written before V74, with no shop, the plant this fix closes;
+            // posted_by is the customer's account or NULL (a phone session).
+            for (LoyaltyTransaction planted : List.of(
+                    row(TransactionType.REDEMPTION, CUSTOMER_UUID, RECEIPT, null, null, Boolean.FALSE),
+                    row(TransactionType.REDEMPTION, CUSTOMER_UUID, RECEIPT, null, null, null),
+                    row(TransactionType.REDEMPTION, null, RECEIPT, null, null, null))) {
+                when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(planted));
+                for (Runnable caller : List.<Runnable>of(() -> asMerchantKey(KEY),
+                        () -> asMerchantAdmin(UUID.randomUUID()))) {
+                    caller.run();
+                    assertThatThrownBy(() -> service.redeemPoints(TENANT, MERCHANT, burn("till", RECEIPT), true))
+                            .isInstanceOf(LoyaltyException.class).extracting("code")
+                            .isEqualTo("DUPLICATE_REFERENCE");
+                }
+            }
+            verify(walletService, never()).mainWallet(any());
+            verify(walletService, never()).apply(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void everyBurn_recordsWhatKindOfTokenWroteIt() {
+            asMerchantKey(KEY);
+            service.redeemPoints(TENANT, MERCHANT, burn("till", RECEIPT), true);
+            asCustomer(CUSTOMER_UUID);
+            service.redeemPoints(TENANT, MERCHANT, burn("coffee", "ORDER-1"), true);
+            SecurityContextHolder.clearContext();
+            service.redeemPoints(TENANT, MERCHANT, burn("ticket-redeem", "INN-20261208-ab12cd:redeem"));
+
+            ArgumentCaptor<LoyaltyTransaction> saved = ArgumentCaptor.forClass(LoyaltyTransaction.class);
+            verify(transactions, org.mockito.Mockito.times(3)).saveAndFlush(saved.capture());
+            assertThat(saved.getAllValues()).extracting(LoyaltyTransaction::getPostedByStaff)
+                    .containsExactly(Boolean.TRUE, Boolean.FALSE, null);
         }
 
         @Test
@@ -434,6 +530,51 @@ class ReferencePlantingTest {
                     .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, burnRef, OTHER_SHOP, null)));
 
             asPosKey(KEY);
+            assertRefusedAndNothingRan();
+        }
+
+        @Test
+        void aShoplessTokensRetry_replaysOnTheShopInTheUrl_andMovesNothing() {
+            // Another merchant admin (or a rotated merchant-wide key) retries the
+            // checkout another one rang up at this shop: the token has no shop,
+            // so the URL's decides, and both legs carry it.
+            UUID firstAdmin = UUID.randomUUID();
+            LoyaltyTransaction earn = row(TransactionType.PURCHASE, firstAdmin, RECEIPT, SHOP,
+                    EarnChannel.TYPED_PHONE, Boolean.TRUE);
+            LoyaltyTransaction burn = row(TransactionType.REDEMPTION, firstAdmin, burnRef, SHOP, null, Boolean.TRUE);
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(earn));
+            when(transactions.findMerchantReference(MERCHANT, burnRef)).thenReturn(Optional.of(burn));
+
+            asMerchantAdmin(UUID.randomUUID());
+            ShopCheckoutService.TillResult t = checkout();
+
+            assertThat(t.replayed()).isTrue();
+            assertThat(t.result().purchaseTransactionId()).isEqualTo(earn.getId());
+            assertThat(t.result().redemptionTransactionId()).isEqualTo(burn.getId());
+            verify(redemptionService, never()).redeemPoints(any(), any(), any(), anyBoolean());
+            verify(transactionService, never()).post(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void aShoplessTokensCheckout_isA409WhenTheReferenceWasRungUpAtAnotherShop() {
+            // Staff-written at the merchant's other shop: the marker alone is not
+            // enough at a checkout, whose shop is in the URL.
+            UUID firstAdmin = UUID.randomUUID();
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(row(
+                    TransactionType.PURCHASE, firstAdmin, RECEIPT, OTHER_SHOP, EarnChannel.TYPED_PHONE, Boolean.TRUE)));
+            when(transactions.findMerchantReference(MERCHANT, burnRef)).thenReturn(Optional.of(
+                    row(TransactionType.REDEMPTION, firstAdmin, burnRef, OTHER_SHOP, null, Boolean.TRUE)));
+
+            asMerchantKey(KEY);
+            assertRefusedAndNothingRan();
+        }
+
+        @Test
+        void aShoplessToken_stillGets409ForARedeemRowTheCustomerSeeded() {
+            when(transactions.findMerchantReference(MERCHANT, burnRef)).thenReturn(Optional.of(
+                    row(TransactionType.REDEMPTION, CUSTOMER_UUID, burnRef, null, null, Boolean.FALSE)));
+
+            asMerchantAdmin(UUID.randomUUID());
             assertRefusedAndNothingRan();
         }
 

@@ -10,6 +10,7 @@ import com.innbucks.loyaltyservice.entity.TransactionType;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.LoyaltyTransactionRepository;
 import com.innbucks.loyaltyservice.repository.ShopRepository;
+import com.innbucks.loyaltyservice.security.CallerDetails;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -357,11 +358,12 @@ public class ShopCheckoutService {
      *
      * <p>A leg replays only when it is one a checkout writes — the earn a
      * PURCHASE or CARD_PAYMENT, the burn a REDEMPTION — for this customer, and
-     * was written by this till (FC-78): posted by this caller, or at the shop on
-     * this caller's token (another key of the shop mid-rotation, another cashier
-     * at it). By shop, the earn leg must also be a till's earn
-     * ({@code TYPED_PHONE}): a QR earn carries the shop that issued the QR, and a
-     * customer scanned it. Anything else under the reference is a 409: a
+     * was written by this till (FC-78): posted by this caller, or at this
+     * checkout's shop (another key of the shop mid-rotation, another cashier at
+     * it, another merchant admin). The shop is the token's, else, for a token
+     * that names none, the shop in the URL: both legs of a checkout carry it. By
+     * shop, the earn leg must also be a till's earn ({@code TYPED_PHONE}): a QR
+     * earn carries the shop that issued the QR, and a customer scanned it. Anything else under the reference is a 409: a
      * {@code <reference>:redeem} burn a customer posted for themselves (no shop),
      * or a QR earn they scanned under it, used to answer the till's checkout
      * {@code replayed: true} with neither leg run, so the points part was free.
@@ -374,14 +376,21 @@ public class ShopCheckoutService {
             return null;
         }
         LoyaltyUser u = users.findByPhone(tenantId, phoneNumber).orElse(null);
+        // The shop the checkout is rung up at: the token's, else the one in the
+        // URL. A token that names a shop may only check out at that shop
+        // (ShopController.requireTillShop), so for it the two are the same. A
+        // merchant admin, SUPER_ADMIN or a merchant-wide POS key that named no
+        // shop has only the URL, and both legs of every checkout carry it.
+        UUID tokenShop = CallerDetails.currentShopId();
+        UUID replayShop = tokenShop != null ? tokenShop : shopId;
         boolean mine = u != null
                 && earn.map(t -> CHECKOUT_EARN_TYPES.contains(t.getType()) && u.getId().equals(t.getUserId())
                                 && (MerchantReferences.postedByCaller(t)
                                     || (t.getChannel() == com.innbucks.loyaltyservice.entity.EarnChannel.TYPED_PHONE
-                                        && MerchantReferences.atCallersShop(t))))
+                                        && MerchantReferences.atShop(t, replayShop))))
                         .orElse(true)
                 && burn.map(t -> t.getType() == TransactionType.REDEMPTION && u.getId().equals(t.getUserId())
-                                && MerchantReferences.replayableByCaller(t))
+                                && (MerchantReferences.postedByCaller(t) || MerchantReferences.atShop(t, replayShop)))
                         .orElse(true);
         if (!mine) {
             throw LoyaltyException.conflict("DUPLICATE_REFERENCE",

@@ -690,7 +690,7 @@ public class Dtos {
                                   "redemption (e.g. the booking id). A repeat redeem with the same " +
                                   "(merchant, reference) for the SAME customer replays the original instead of " +
                                   "debiting the wallet again, so a retry can't double-spend; the same reference " +
-                                  "for a DIFFERENT customer, or one another caller posted, is 409 " +
+                                  "for a DIFFERENT customer, or one a customer or another shop's till posted, is 409 " +
                                   "DUPLICATE_REFERENCE. A CUSTOMER's reference is kept as their own " +
                                   "(`C:<loyalty user id>:<reference>`), never the merchant's. Omit for one-off " +
                                   "redemptions. At most 96 characters (POS guide v2.4).")

@@ -103,7 +103,10 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
                 new Dtos.MerchantRequest("Planting Cafe " + UUID.randomUUID(), "F&B", "USD",
                         Merchant.BillingCycle.MONTHLY,
                         new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.05"), null),
-                        new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.10"), null))).id();
+                        new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.10"), null),
+                        null, null, null,
+                        // Owned by the organization the test's merchant-admin tokens act for.
+                        TestJwtFactory.DEFAULT_ORGANIZATION)).id();
         ruleAdminService.createRule(tenantId, merchantId, new Dtos.RuleRequest(null, TransactionType.PURCHASE,
                 BigDecimal.ONE, BigDecimal.ONE, null, null, null, null));
         Shop shop = new Shop();
@@ -151,6 +154,9 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
         assertThat(balance(alicePhone)).isEqualByComparingTo("899");
         assertThat(transactions.findFirstByMerchantIdAndReference(merchantId, receipt))
                 .get().extracting(LoyaltyTransaction::getPostedBy).isEqualTo(keyId);
+        // V74: what kind of token wrote each row, from the token alone.
+        assertThat(transactions.findById(theirs).orElseThrow().getPostedByStaff()).isFalse();
+        assertThat(transactions.findById(transactionId(tills)).orElseThrow().getPostedByStaff()).isTrue();
     }
 
     @Test
@@ -207,6 +213,63 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
         assertThat(balance(alicePhone)).as("debited once").isEqualByComparingTo("990");
     }
 
+    // ---- a till with no shop on its token (V74 posted_by_staff) ----
+
+    @Test
+    void aShoplessKeysBurn_retriedUnderTheRotatedKey_replays_andDebitsOnce() throws Exception {
+        // POS guide v2.4 §2.2: a merchant-wide key may name no shop, and its token
+        // then has none. §2.4: during a rotation both keys work, so the retry can
+        // go out under the new key. Neither the poster nor a shop matches.
+        String receipt = receipt();
+        UUID first = transactionId(redeem(till(keyId, null), byPhone(alicePhone, 100, receipt))
+                .andExpect(status().isOk()));
+        LoyaltyTransaction row = transactions.findById(first).orElseThrow();
+        assertThat(row.getShopId()).isNull();
+        assertThat(row.getPostedByStaff()).isTrue();
+
+        // Before: 409 "nothing was debited", and the till burned again.
+        ResultActions retry = redeem(till(otherKeyId, null), byPhone(alicePhone, 100, receipt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Points redeemed successfully"));
+        assertThat(transactionId(retry)).isEqualTo(first);
+        assertThat(newBalance(retry)).isEqualByComparingTo("900");
+        assertThat(balance(alicePhone)).as("debited once").isEqualByComparingTo("900");
+    }
+
+    @Test
+    void anotherMerchantAdminsRetry_replays_andDebitsOnce() throws Exception {
+        String receipt = receipt();
+        UUID first = transactionId(redeem(merchantAdmin(UUID.randomUUID()), byPhone(alicePhone, 100, receipt))
+                .andExpect(status().isOk()));
+
+        ResultActions retry = redeem(merchantAdmin(UUID.randomUUID()), byPhone(alicePhone, 100, receipt))
+                .andExpect(status().isOk());
+        assertThat(transactionId(retry)).isEqualTo(first);
+        assertThat(balance(alicePhone)).as("debited once").isEqualByComparingTo("900");
+    }
+
+    @Test
+    void aCustomersBurnUnderTheReceipt_isA409ForAShoplessTill_markedOrFromBeforeTheMarker() throws Exception {
+        // FALSE: a customer's token wrote it. NULL: written before V74, no shop,
+        // the plant this fix closes (posted_by the customer's account, or NULL
+        // for a phone session).
+        String marked = receipt();
+        plant(TransactionType.REDEMPTION, aliceId, marked, aliceUuid, null, null, Boolean.FALSE);
+        String old = receipt();
+        plant(TransactionType.REDEMPTION, aliceId, old, aliceUuid);
+        String oldUnattributed = receipt();
+        plant(TransactionType.REDEMPTION, aliceId, oldUnattributed, null);
+
+        for (String receipt : List.of(marked, old, oldUnattributed)) {
+            for (String token : List.of(till(keyId, null), merchantAdmin(UUID.randomUUID()))) {
+                redeem(token, byPhone(alicePhone, 100, receipt))
+                        .andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("DUPLICATE_REFERENCE"));
+            }
+        }
+        assertThat(balance(alicePhone)).isEqualByComparingTo("1000");
+    }
+
     // ---- the till's checkout ----
 
     @Test
@@ -221,6 +284,41 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
         checkout(till(otherKeyId), alicePhone, "7.00", "5.00", receipt)
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.replayed").value(true));
+        assertThat(balance(alicePhone)).isEqualByComparingTo(after);
+    }
+
+    @Test
+    void aShoplessTokensCheckoutRetry_replaysOnTheShopInTheUrl_andMovesNothing() throws Exception {
+        // One merchant admin rings it up at this shop; another (or a merchant-wide
+        // key that names no shop) retries it there. The token has no shop, so the
+        // shop in the URL decides.
+        String receipt = receipt();
+        checkout(merchantAdmin(UUID.randomUUID()), shopId, alicePhone, "7.00", "5.00", receipt)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.replayed").value(false));
+        BigDecimal after = balance(alicePhone);
+        assertThat(after).isEqualByComparingTo("507");
+
+        for (String token : List.of(merchantAdmin(UUID.randomUUID()), till(otherKeyId, null))) {
+            checkout(token, shopId, alicePhone, "7.00", "5.00", receipt)
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.data.replayed").value(true));
+        }
+        assertThat(balance(alicePhone)).isEqualByComparingTo(after);
+    }
+
+    @Test
+    void aShoplessTokensCheckout_isA409WhenTheReceiptWasRungUpAtAnotherShop() throws Exception {
+        String receipt = receipt();
+        checkout(merchantAdmin(UUID.randomUUID()), otherShopId, alicePhone, "7.00", "5.00", receipt)
+                .andExpect(status().isCreated());
+        BigDecimal after = balance(alicePhone);
+
+        for (String token : List.of(merchantAdmin(UUID.randomUUID()), till(otherKeyId, null))) {
+            checkout(token, shopId, alicePhone, "7.00", "5.00", receipt)
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("DUPLICATE_REFERENCE"));
+        }
         assertThat(balance(alicePhone)).isEqualByComparingTo(after);
     }
 
@@ -317,6 +415,8 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
                 .isInstanceOfSatisfying(LoyaltyException.class,
                         e -> assertThat(e.getCode()).isEqualTo("DUPLICATE_REFERENCE"));
         assertThat(first.replayed()).isFalse();
+        // No token on the S2S path: the marker is NULL, never a guess.
+        assertThat(transactions.findById(first.transactionId()).orElseThrow().getPostedByStaff()).isNull();
     }
 
     // ---- helpers ----
@@ -346,7 +446,13 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
 
     private void plant(TransactionType type, UUID userId, String reference, UUID postedBy, UUID shop,
                        EarnChannel channel) {
+        plant(type, userId, reference, postedBy, shop, channel, null);
+    }
+
+    private void plant(TransactionType type, UUID userId, String reference, UUID postedBy, UUID shop,
+                       EarnChannel channel, Boolean postedByStaff) {
         LoyaltyTransaction t = new LoyaltyTransaction();
+        t.setPostedByStaff(postedByStaff);
         t.setShopId(shop);
         t.setChannel(channel);
         t.setTenantId(tenantId);
@@ -380,6 +486,12 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
 
     private String till(UUID key, UUID shop) {
         return TestJwtFactory.posKey(key, merchantId, shop, jwtSecret);
+    }
+
+    /** A merchant admin of the seeded merchant's organization: no merchant and no shop on the token. */
+    private String merchantAdmin(UUID userUuid) {
+        return TestJwtFactory.builder("admin-" + userUuid + "@test.local")
+                .role("MERCHANT_ADMIN").userId(userUuid).sign(jwtSecret);
     }
 
     private String customer(String phone, UUID userUuid) {
@@ -421,7 +533,12 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
 
     private ResultActions checkout(String token, String phone, String cash, String pointsValue, String reference)
             throws Exception {
-        return mockMvc.perform(post("/loyalty/shops/{shopId}/guest-checkout", shopId)
+        return checkout(token, shopId, phone, cash, pointsValue, reference);
+    }
+
+    private ResultActions checkout(String token, UUID shop, String phone, String cash, String pointsValue,
+                                   String reference) throws Exception {
+        return mockMvc.perform(post("/loyalty/shops/{shopId}/guest-checkout", shop)
                 .header("Authorization", bearer(token))
                 .header("X-Tenant-Id", tenantId.toString())
                 .contentType(MediaType.APPLICATION_JSON)

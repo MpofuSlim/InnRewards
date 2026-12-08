@@ -1054,7 +1054,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V73**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V74**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -3160,8 +3160,9 @@ together.
   `PhoneKeyedRedemptionTest`, `RedemptionServiceTest`, `PhoneKeyedBurnIT` and
   `EligibilityDeferralIT`.
 - **A replayed redemption belongs to the customer it debited** — and, since
-  FC-78, to the till that wrote it: the same caller, or the same shop (section
-  "A till's reference is the till's own" below). A repeat with the
+  FC-78, to the till that wrote it: the same caller, the same shop, or, for a
+  token with no shop, a burn a business or staff token wrote (`posted_by_staff`,
+  V74; section "A till's reference is the till's own" below). A repeat with the
   same `(merchant, reference)` replays the original — but it used to answer with
   the REQUEST's account's balance without ever comparing it with the stored
   REDEMPTION's `userId`, so a staff caller could resend a known reference with
@@ -3267,7 +3268,8 @@ phone came from a real payment; on this path no payment exists.
   real Postgres.
 - **`reference` is the idempotency key for both legs** (the burn stores
   `reference + ":redeem"`). A resend for the same customer from the same till
-  (the same caller, or another key or login of the same shop) returns the
+  (the same caller, or another key, login or merchant admin at the same shop:
+  the token's shop, else the one in the URL) returns the
   original checkout with `replayed: true`, moves nothing and sends no second
   message; another customer, another shop, or a row that is not a checkout's own
   leg gets `409 DUPLICATE_REFERENCE` (FC-78, below). With no reference the server
@@ -3331,7 +3333,8 @@ backend could not refund through the API. `TillReversalGuard`, before
 ## A till's reference is the till's own: no customer can plant one (FC-78, 2026-12-08)
 
 **`(merchant_id, reference)` is the till's idempotency key. Only the till that
-wrote a row (the same caller, or a caller of the same shop) may have it replayed,
+wrote a row (the same caller, a caller of the same shop, or, for a till whose
+token names no shop, any business or staff token's row) may have it replayed,
 and a customer's own strings never enter that namespace.** Before this, a customer could write into it, and the till's replay
 trusted whatever it found there:
 
@@ -3349,8 +3352,9 @@ trusted whatever it found there:
   a 409, which the POS guide tells a till to treat as "already landed": that
   customer silently earned nothing. Or a burn a 409.
 
-**The fix (owner's go on the outline, 2026-12-08).** No migration: the column,
-the index and every response field a till reads are unchanged.
+**The fix (owner's go on the outline, 2026-12-08).** One additive migration
+(V74, below); the `reference` column, its index and every response field a till
+reads are unchanged, and nothing in POS guide v2.4 changes.
 
 1. **A replay answers only the till that wrote the row**
    (`MerchantReferences.replayableByCaller`), for the same customer as before:
@@ -3364,13 +3368,30 @@ the index and every response field a till reads are unchanged.
      another cashier's login at the same till. A 409 there would be read, per
      §6.4, as "nothing was debited, use a new reference" for a burn that DID
      debit: the till would burn twice. A customer's row never carries a shop
-     (their token has none), so a planted row still never replays for a till.
+     (their token has none), so a planted row still never replays for a till;
+   - **or, for a caller whose token names NO shop, a row a business or staff
+     token wrote** (`staffWrittenForShoplessCaller`: the row's
+     `posted_by_staff` is TRUE). That caller is a merchant-wide POS key that
+     named no shop (§2.2), a MERCHANT_ADMIN or SUPER_ADMIN (§6.4), and its burn
+     rows have `shop_id` NULL, so neither half above matched a retry under a
+     rotated key or by another admin: a 409, and a double burn when the till
+     followed §6.4. **Owner decision (2026-12-08): close it without changing the
+     guide** (so not "a merchant key must name a shop"), and never accept a
+     possible double debit. The burn has already refused a caller that does not
+     administer or work for the merchant (`requireCallerAdministersMerchant`), so
+     a TRUE row there is one of that merchant's own tills, staff, or InnBucks.
+     A caller with a shop on its token keeps the shop rule, marker or not.
 
-   Applied to the burn replay (`RedemptionService`), the checkout replay
-   (`ShopCheckoutService.replay`: the earn leg PURCHASE or CARD_PAYMENT, the burn
-   leg REDEMPTION, the only types a checkout writes; and by SHOP the earn leg must
-   also be `TYPED_PHONE`, because a QR earn carries the shop that ISSUED the QR
-   and, before this fix, a reference its scanning customer chose) and the
+   Applied to the burn replay (`RedemptionService`, all three halves), the
+   checkout replay (`ShopCheckoutService.replay`: the earn leg PURCHASE or
+   CARD_PAYMENT, the burn leg REDEMPTION, the only types a checkout writes; same
+   poster, or same SHOP, where the shop is the token's, else the one in the URL,
+   because both legs of every checkout carry the URL's and a token with a shop
+   may only check out there (`requireTillShop`). No marker half: a checkout
+   always has its shop, and another shop's checkout under the receipt is a 409.
+   By shop the earn leg must also be `TYPED_PHONE`, because a QR earn carries the
+   shop that ISSUED the QR and, before this fix, a reference its scanning
+   customer chose) and the
    ticketing earn replay (`TicketingLoyaltyService.earn`: an earn, for the same
    phone's account, same poster; its rows carry no shop, so there is no shop
    half there). A mismatch is the existing `409 DUPLICATE_REFERENCE` "transaction
@@ -3391,7 +3412,17 @@ the index and every response field a till reads are unchanged.
    replays; a till never sends that shape. The prefixed value is what history,
    reports and the shop feed show, which tells a merchant reconciling receipts
    that the row was the customer's, not a till's. Don't strip it for display.
-3. **The namespace is the index's, by type.** Every idempotency pre-check and
+3. **`loyalty_transactions.posted_by_staff` (V74), on every new row**: TRUE
+   when written under a business or staff token (any ROLE besides exactly
+   CUSTOMER: a POS key, a cashier, a shop or merchant admin, InnBucks staff, a
+   token mixing CUSTOMER with another role), FALSE under a plain customer's token
+   or one holding no role, NULL with no token (the S2S paths, jobs) and on every
+   row written before V74. `CallerDetails.currentPosterIsStaff()` is the one
+   source, read from the verified token; every writer (earn, burn, reversal,
+   adjustment, both transfer legs) stamps it. A NULL row keeps the poster and
+   shop rules only, so a burn a customer planted before the deploy still never
+   replays. Only the burn replay reads it.
+4. **The namespace is the index's, by type.** Every idempotency pre-check and
    replay reads `LoyaltyTransactionRepository.findMerchantReference`, which leaves
    out `OUTSIDE_MERCHANT_REFERENCES` (TRANSFER, ADJUSTMENT): exactly the types
    V16's `uq_txn_merchant_reference` leaves out (`MerchantReferenceNamespaceTest`
@@ -3400,8 +3431,16 @@ the index and every response field a till reads are unchanged.
    Transfers still store their note as `reference` (it shows in history).
 
 **Rules not to break:**
-- A replay compares the customer AND the poster, never `(merchant, reference,
-  customer)` alone.
+- A replay compares the customer AND who wrote the row (poster, shop, or the
+  marker for a shopless till), never `(merchant, reference, customer)` alone.
+- `posted_by_staff` comes from the verified token only
+  (`CallerDetails.currentPosterIsStaff()`), never from a request field, and
+  every `new LoyaltyTransaction()` stamps it (`PostedByStaffWriterSitesTest`
+  counts them). A writer that forgot it would leave NULL (the till's rotated-key
+  retry 409s again); one that took it from the body would let a customer set it.
+- The marker means anything only on a burn the caller was authorised to make at
+  that merchant. Don't read it on a path that skips
+  `requireCallerAdministersMerchant`, and don't let it override a token's shop.
 - Never write a customer-chosen string raw into `reference` on a type the index
   covers. A new customer-reachable writer goes through `customerScoped`.
 - A new pre-check or replay reads `findMerchantReference`. The any-type
@@ -3409,15 +3448,19 @@ the index and every response field a till reads are unchanged.
   idempotency decision.
 
 **Accepted, stated:**
-- **Rows with no shop replay only for their own poster.** POS guide §2.2: "A
-  merchant key with no shopId gets a token with no shop", and such a token can
-  burn (§6.4), as can a MERCHANT_ADMIN (§6.4 asks it for `merchantId`) or
-  SUPER_ADMIN. Their burn rows have `shop_id` NULL, so a retry of one under a
-  rotated merchant key, or by another admin, is the 409 (and a double burn if the
-  till then follows §6.4). Same for their checkouts: the legs carry the path's
-  shop, but a token with no shop has no shop to match. Raised with the owner, not
-  guessed at; closing it means a merchant key always naming its shop, or a
-  replay rule for no-shop tokens.
+- **A shopless till's burn written BEFORE V74 has no marker**, so its retry
+  under another key or admin after the deploy is still the 409. That needs a
+  retry spanning the deploy with a different `userUuid`; the same key's retry
+  replays (same poster).
+- **A shopless staff caller replays any staff-written burn of that customer
+  at that merchant under the reference**, another shop's included: it has no
+  shop to tell them apart, and the burn is the merchant's own either way.
+- **Pre-existing, not changed here:** a MERCHANT_ADMIN reaches
+  `guest-checkout` and `balance-lookup` on any shop of its TENANT
+  (`requireTillShop` checks the tenant, and a cash-only checkout reaches no
+  `requireCallerAdministersMerchant`). The checkout replay now answers such a
+  caller on the URL's shop, which tells it no more than `balance-lookup` already
+  does. A follow-up for the owner.
 - **Rows a customer planted before this deploy stay in the namespace.** A till
   meeting one now gets a 409 for that receipt (a nuisance, never a free replay).
   The S2S paths post with no token, and a phone-session customer's token has no
@@ -3435,16 +3478,25 @@ the index and every response field a till reads are unchanged.
   still accepted (an amount that rounds to 0 points). Both are follow-ups for the
   owner.
 
-**Deploy:** loyalty-service alone, no migration. **Rollback** is a clean `set
-image`: the old build reads a `C:` row as an ordinary reference nobody sends.
-Only a customer's retry spanning the rollback would not find its own row.
+**Deploy:** loyalty-service alone. V74 adds one nullable BOOLEAN with no default
+and no backfill (catalogue only, no table rewrite, `lock_timeout` 10s so it
+fails fast instead of queueing every earn and burn behind a long transaction).
+**Rollback** is a clean `set image`: the old build ignores the column and reads
+a `C:` row as an ordinary reference nobody sends. Only a customer's retry
+spanning the rollback would not find its own row; rows the old build writes
+have the marker NULL, which the new build treats like pre-V74 rows.
 
 Pinned by `ReferencePlantingTest` (burn, checkout, earn and QR; every planting
 case fails on the old code, the till's own retry and the S2S replay still
 replay, a retry under another key of the same shop replays, another shop's is a
-409, and a QR earn at the till's shop is not a checkout's earn),
-`ReferencePlantingIT` (the same end to end against Postgres, plus the ticketing
-bridge), `MerchantReferencesTest` and `MerchantReferenceNamespaceTest`.
+409, a QR earn at the till's shop is not a checkout's earn; a shopless key's
+retry under the rotated key and another merchant admin's retry replay once, a
+customer's burn marked FALSE or from before V74 is still a 409 for them, and a
+shopless token's checkout replays on the URL's shop and is a 409 at another),
+`ReferencePlantingIT` (the same end to end against Postgres, the stamped marker,
+plus the ticketing bridge), `MerchantReferencesTest` (the rules and
+`currentPosterIsStaff`), `PostedByStaffWriterSitesTest` and
+`MerchantReferenceNamespaceTest`.
 
 ## A voucher is worth its face value, ONCE — MULTI_USE is retired
 

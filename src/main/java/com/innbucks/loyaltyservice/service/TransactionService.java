@@ -284,6 +284,7 @@ public class TransactionService {
         // Attribution (V32): WHO created the row and through WHICH door. Null
         // postedBy = server-to-server (no JWT) — never an error.
         t.setPostedBy(com.innbucks.loyaltyservice.security.CallerDetails.currentUserId());
+        t.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         t.setChannel(channel);
         // saveAndFlush so a unique-constraint violation on (merchant_id, reference)
         // surfaces here as DataIntegrityViolationException rather than at txn
@@ -398,6 +399,7 @@ public class TransactionService {
         // Attribution: the operator who posted the reversal (channel stays
         // null — reversals aren't earns).
         rev.setPostedBy(operator);
+        rev.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         rev.setReference(reversalReference(orig.getReference()));
         // saveAndFlush so the uq_txn_reverses_id unique index (V20) surfaces a
         // second reversal as a clean ALREADY_REVERSED here — and crucially
@@ -495,6 +497,7 @@ public class TransactionService {
         t.setPointsDelta(points);
         // Attribution: the operator who keyed the adjustment.
         t.setPostedBy(operator);
+        t.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         // Adjustments inherit the merchant's currency (previously left at the
         // entity "USD" default — the audit's mislabelled-ledger finding).
         t.setCurrency(m.getCurrency());

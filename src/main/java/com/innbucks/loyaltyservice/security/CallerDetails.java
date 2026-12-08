@@ -226,6 +226,36 @@ public record CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUI
         return isPlainCustomer(SecurityContextHolder.getContext().getAuthentication());
     }
 
+    /**
+     * What kind of token is writing a transaction row, for
+     * {@code loyalty_transactions.posted_by_staff} (V74, FC-78): {@code null}
+     * with no caller (the service-to-service paths and jobs carry no token),
+     * {@code false} for a plain customer ({@link #isPlainCustomer()}) and for a
+     * token that holds no role at all, {@code true} for any other token: a POS
+     * key, a cashier, a shop or merchant admin, InnBucks staff, and a token that
+     * mixes CUSTOMER with another role.
+     *
+     * <p>Read from the verified token only, never from a request, so a customer
+     * cannot set it. It is consulted only on a burn (REDEMPTION) row, and the
+     * burn refuses a caller that is not a plain customer unless it administers
+     * or works for that merchant ({@code MerchantAuthz.requireCallerAdministersMerchant}),
+     * so {@code true} on a merchant's burn means one of that merchant's own
+     * tills, staff or InnBucks wrote it.
+     */
+    public static Boolean currentPosterIsStaff() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()
+                || auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken) {
+            return null;
+        }
+        if (isPlainCustomer(auth)) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .map(org.springframework.security.core.GrantedAuthority::getAuthority)
+                .anyMatch(a -> a != null && a.startsWith("ROLE_"));
+    }
+
     /** {@link #isPlainCustomer()} for an explicit authentication. */
     public static boolean isPlainCustomer(Authentication auth) {
         if (auth == null) return false;

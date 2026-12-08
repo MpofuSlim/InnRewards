@@ -23,14 +23,17 @@ import java.util.UUID;
  *       ({@link #replayableByCaller}): the same poster ({@code posted_by} is the
  *       caller's {@code userUuid}: a POS key's id, a cashier's account, NULL for
  *       the service-to-service paths), OR the same shop (the row's non-null
- *       {@code shop_id} is the shop on the caller's token). The shop half keeps a
- *       retry working when it goes out under another key of that shop (POS guide
- *       v2.4 §2.4: during a rotation "both work in between") or another cashier's
- *       login at it: a 409 there would tell the till "nothing was debited" for a
- *       burn that was, and it would burn again. A customer's row never carries a
- *       shop (their token has none), so it never replays for a till. Anything
- *       else under the same reference is the 409 a reference collision always
- *       was.</li>
+ *       {@code shop_id} is the shop on the caller's token), OR, for a caller
+ *       whose token names no shop, a row a business or staff token wrote
+ *       ({@code posted_by_staff} TRUE, V74). The shop and staff halves keep a
+ *       retry working when it goes out under another key (POS guide v2.4 §2.4:
+ *       during a rotation "both work in between"), another cashier's login at
+ *       the shop, or another merchant admin: a 409 there would tell the till
+ *       "nothing was debited" for a burn that was, and it would burn again. A
+ *       customer's row never carries a shop (their token has none) and is never
+ *       staff-written ({@code posted_by_staff} FALSE, or NULL before V74), so it
+ *       never replays for a till. Anything else under the same reference is the
+ *       409 a reference collision always was.</li>
  *   <li><b>A customer's own string never enters the merchant's namespace</b>
  *       ({@link #customerScoped}). A plain customer's redeem {@code reference}
  *       (or its {@code reason}, stored in its place when no reference is sent)
@@ -58,11 +61,33 @@ public final class MerchantReferences {
     private MerchantReferences() {}
 
     /**
-     * True when the current caller may have this row replayed to it:
-     * {@link #postedByCaller} or {@link #atCallersShop}.
+     * True when the current caller may have this burn replayed to it:
+     * {@link #postedByCaller}, {@link #atCallersShop} or
+     * {@link #staffWrittenForShoplessCaller}.
      */
     public static boolean replayableByCaller(LoyaltyTransaction row) {
-        return postedByCaller(row) || atCallersShop(row);
+        return postedByCaller(row) || atCallersShop(row) || staffWrittenForShoplessCaller(row);
+    }
+
+    /**
+     * True when the caller is a business or staff token that names no shop (a
+     * merchant-wide POS key that named none, a merchant admin, SUPER_ADMIN) and
+     * a business or staff token wrote the row ({@code posted_by_staff} TRUE).
+     * Such a till has no shop to compare, so this is how its retry under a
+     * rotated key, or another admin's, finds its own burn. Callers on the burn
+     * have already been refused unless they administer or work for the row's
+     * merchant, so the row is one of that merchant's own.
+     *
+     * <p>Never true for a row a customer wrote ({@code FALSE}), for a row with
+     * no token behind it, or for one written before V74 ({@code NULL}): those
+     * keep the poster and shop rules, so a burn a customer planted before the
+     * fix never replays. Never true for a caller with a shop on its token, who
+     * keeps the shop rule.
+     */
+    public static boolean staffWrittenForShoplessCaller(LoyaltyTransaction row) {
+        return CallerDetails.currentShopId() == null
+                && Boolean.TRUE.equals(CallerDetails.currentPosterIsStaff())
+                && Boolean.TRUE.equals(row.getPostedByStaff());
     }
 
     /**
@@ -82,7 +107,11 @@ public final class MerchantReferences {
      * for a row with no shop.
      */
     public static boolean atCallersShop(LoyaltyTransaction row) {
-        UUID shop = CallerDetails.currentShopId();
+        return atShop(row, CallerDetails.currentShopId());
+    }
+
+    /** True when {@code shop} is non-null and is the row's shop. */
+    public static boolean atShop(LoyaltyTransaction row, UUID shop) {
         return shop != null && shop.equals(row.getShopId());
     }
 

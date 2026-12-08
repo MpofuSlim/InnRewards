@@ -217,9 +217,12 @@ public class RedemptionService {
                     //
                     // ...and to the TILL that wrote it (FC-78): the same poster, or
                     // the same shop (another key of that shop mid-rotation, another
-                    // cashier at it). A customer's burn carries no shop, so one they
-                    // wrote under the till's receipt before this fix is a
-                    // collision, never a free replay.
+                    // cashier at it), or, for a caller with no shop on its token (a
+                    // merchant-wide key, a merchant admin), a burn a business or
+                    // staff token wrote (posted_by_staff, V74). A customer's burn
+                    // carries no shop and is never staff-written, so one they wrote
+                    // under the till's receipt before this fix is a collision,
+                    // never a free replay.
                     if (!u.getId().equals(prior.getUserId()) || !MerchantReferences.replayableByCaller(prior)) {
                         throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
                                 "transaction with this merchant reference already exists");
@@ -287,6 +290,9 @@ public class RedemptionService {
         // Attribution (V32): the caller who keyed the redemption (cashier or
         // customer). Channel stays null — a redemption isn't an earn.
         t.setPostedBy(CallerDetails.currentUserId());
+        // ...and what kind of token that was (V74, FC-78): what lets a till with
+        // no shop on its token replay its own burn under a rotated key.
+        t.setPostedByStaff(CallerDetails.currentPosterIsStaff());
         t.setTenantId(tenantId);
         t.setMerchantId(m.getId());
         // Outlet attribution, mirroring the earn path (TransactionService.post

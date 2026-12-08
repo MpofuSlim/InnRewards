@@ -1263,8 +1263,10 @@ public class VoucherController {
         // Codes withheld means codes cannot be rebuilt either: no ordering by
         // the hidden column (FC-79).
         ReportsPermissions.refuseCodeSortWhenWithheld(pageable.getSort());
-        Page<Dtos.VoucherResponse> page = voucherService.findByStatus(tenantId,
-                merchantAuthz.readableMerchants(tenantId), status, pageable);
+        java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
+        Page<Dtos.VoucherResponse> page = voucherService.findByStatus(tenantId, readable, status, pageable);
+        // A partner voucher's last 4 only for that merchant's own staff (FC-79).
+        page = codeVisibility.onReadableList(readable, page);
         // Read-only platform access lists every merchant's vouchers and none of
         // their codes: a code is a bearer credential.
         if (ReportsPermissions.codesWithheld()) {

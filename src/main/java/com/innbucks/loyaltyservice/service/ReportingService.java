@@ -668,9 +668,11 @@ public class ReportingService {
      * every code, asks nothing.
      *
      * <ul>
-     *   <li><b>A PARTNER voucher's code</b> reaches SUPER_ADMIN only; everyone
-     *       else gets its last 4 ({@code voucherCodeLast4}), owner decision
-     *       2026-12-08. The partner rule is read off the stored voucher.</li>
+     *   <li><b>A PARTNER voucher's code</b> reaches SUPER_ADMIN only (owner
+     *       decision 2026-12-08). Its last 4 ({@code voucherCodeLast4}) go to
+     *       that merchant's own staff alone, a {@code scope} holding the
+     *       voucher's merchant; everyone else gets neither (follow-up, same
+     *       day). The partner rule is read off the stored voucher.</li>
      *   <li><b>Another merchant's code.</b> A row is filed under the merchant
      *       whose till REFUSED the code, but the code can be another merchant's
      *       live voucher: shown at the wrong till, presented by someone who is
@@ -702,7 +704,9 @@ public class ReportingService {
                     if (row.voucherCode() == null) return row;
                     Object[] owner = ownerOf.get(row.voucherCode());
                     if (owner != null && owner[2] != null) {
-                        return row.withCodeReplacedBy(PartnerVoucherCodes.last4(row.voucherCode()));
+                        // Its last 4 only for that merchant's own staff (FC-79 follow-up).
+                        return row.withCodeReplacedBy(PartnerVoucherCodes.last4Shown(scope, (UUID) owner[1])
+                                ? PartnerVoucherCodes.last4(row.voucherCode()) : null);
                     }
                     if (scope == null) return row;
                     return owner != null && scope.contains((UUID) owner[1]) ? row : row.withoutCode();
@@ -1284,10 +1288,11 @@ public class ReportingService {
         // code column: a substring match on a hidden code, one request per
         // guess, rebuilds the code (FC-79). Everything else still matches.
         boolean searchCodes = !ReportsPermissions.codesWithheld();
-        // A PARTNER voucher's code is withheld from everyone but SUPER_ADMIN, who
-        // is shown its last 4 instead (FC-79, owner decision 2026-12-08). With the
-        // last 4 in hand, a substring search would rebuild the rest a digit at a
-        // time, so for everyone else the code search skips partner vouchers.
+        // A PARTNER voucher's code is withheld from everyone but SUPER_ADMIN; its
+        // own merchant's staff see its last 4 instead (FC-79, owner decision
+        // 2026-12-08). With the last 4 in hand, a substring search would rebuild
+        // the rest a digit at a time, so for everyone else the code search skips
+        // partner vouchers.
         boolean searchPartnerCodes = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN");
         return (root, query, cb) -> {
             if (f == null || f.isEmpty()) return cb.conjunction();
@@ -1517,9 +1522,10 @@ public class ReportingService {
                 && v.getStatus() != Voucher.Status.REDEEMED
                 && v.getStatus() != Voucher.Status.REVOKED
                 && v.getStatus() != Voucher.Status.EXPIRED;
-        // A partner voucher's code reaches SUPER_ADMIN only; everyone else gets
-        // its last 4 (FC-79, owner decision 2026-12-08). Rows, detail and CSV
-        // all come through here, so they cannot disagree.
+        // A partner voucher's code reaches SUPER_ADMIN only; the row carries its
+        // last 4 instead (FC-79, owner decision 2026-12-08), which each read edge
+        // keeps only for that merchant's own staff (PartnerVoucherCodes.last4Shown).
+        // Rows, detail and CSV all come through here, so they cannot disagree.
         boolean codeWithheld = PartnerVoucherCodes.withheld(v.getPartnerId(), v.getAssigneePhone());
         return new VoucherDetail(
                 v.getId(), codeWithheld ? null : v.getCode(), v.getStatus() == null ? null : v.getStatus().name(),
@@ -1656,6 +1662,19 @@ public class ReportingService {
     public void writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
                                 Set<UUID> merchantScope, Voucher.Status status, LocalDate from, LocalDate to,
                                 VoucherReportFilters filters, boolean withholdCodes) {
+        writeVoucherCsv(out, level, tenantId, scopeId, merchantScope, status, from, to, filters, withholdCodes, null);
+    }
+
+    /**
+     * ... and the {@code codeLast4} column filled only on rows of the
+     * {@code last4Merchants} ({@code MerchantAuthz.readableMerchants}; {@code null}
+     * fills none): a partner voucher's last 4 go to that merchant's own staff
+     * alone (FC-79 follow-up, owner decision 2026-12-08). The column is always
+     * there, blank otherwise, so a positional parser reads the same layout.
+     */
+    public void writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
+                                Set<UUID> merchantScope, Voucher.Status status, LocalDate from, LocalDate to,
+                                VoucherReportFilters filters, boolean withholdCodes, Set<UUID> last4Merchants) {
         UUID excludeTenantId = null, filterTenantId = null, merchantId = null, shopId = null;
         switch (level == null ? "" : level.toUpperCase()) {
             case "OPERATOR" -> excludeTenantId = TicketingLoyaltyService.TICKETING_TENANT_ID;
@@ -1697,7 +1716,9 @@ public class ReportingService {
                             .and(Sort.by(Sort.Direction.DESC, "id"))));
             StringBuilder sb = new StringBuilder();
             for (VoucherDetail row : enrich(page).getContent()) {
-                VoucherDetail d = withholdCodes ? row.withoutCode() : row;
+                VoucherDetail shaped = PartnerVoucherCodes.last4Shown(last4Merchants, row.merchantId())
+                        ? row : row.withoutLast4();
+                VoucherDetail d = withholdCodes ? shaped.withoutCode() : shaped;
                 sb.append(csvField(d.id())).append(',')
                         // Grouped with hyphens HERE only — never in toDetail, which also
                         // feeds the JSON report, where the code must stay raw. A raw
@@ -1740,8 +1761,8 @@ public class ReportingService {
                         .append(csvField(d.orderRef())).append(',')
                         .append(csvField(d.remainingBalance())).append(',')
                         .append(csvField(d.redeemScope())).append(',')
-                        // FC-79: a partner voucher's last 4 where its code is withheld,
-                        // blank otherwise. Appended LAST, like every column since V56.
+                        // FC-79: a partner voucher's last 4 where its code is withheld and
+                        // the caller is that merchant's own staff, blank otherwise. Appended LAST, like every column since V56.
                         // Written "****0053" so a spreadsheet keeps it as text (a bare
                         // 0053 loses its zeros, the same reason the code is grouped).
                         .append(csvField(d.codeLast4() == null ? null : "****" + d.codeLast4()))

@@ -2246,9 +2246,11 @@ public class VoucherService {
     /**
      * The one mapper from a voucher to the API's shape. A PARTNER voucher's code
      * is withheld here from every caller but SUPER_ADMIN and the holder on their
-     * own customer session, who gets its last 4 instead (FC-79, owner decision
+     * own customer session, and its last 4 set instead (FC-79, owner decision
      * 2026-12-08): every read that lists or returns a voucher comes through this
-     * method, so none can show the code by forgetting to hide it. An ordinary
+     * method, so none can show the code by forgetting to hide it. This mapper
+     * cannot know the caller's merchants, so each read edge then keeps the last
+     * 4 only for that merchant's own staff ({@code PartnerVoucherCodes.last4Shown}). An ordinary
      * voucher maps exactly as before. The partner's own surfaces read the code
      * from the entity, never from here.
      */

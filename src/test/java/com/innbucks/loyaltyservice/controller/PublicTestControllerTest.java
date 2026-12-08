@@ -5,6 +5,7 @@ import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.entity.LoyaltyUser;
 import com.innbucks.loyaltyservice.entity.TransactionType;
+import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.exception.GlobalExceptionHandler;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.LoyaltyUserRepository;
@@ -423,6 +424,44 @@ class PublicTestControllerTest {
                 .satisfies(ex -> assertThat(((LoyaltyException) ex).getStatus())
                         .isEqualTo(org.springframework.http.HttpStatus.NOT_FOUND));
         verify(voucherService, never()).redeemIdempotent(any(), any(), any());
+    }
+
+    @Test
+    void vouchersByPhone_aPartnerVoucher_carriesNeitherItsCodeNorItsLast4() {
+        // Nothing on this unauthenticated surface proves who is asking, and no caller
+        // here is the partner merchant's own staff (FC-79 follow-up, 2026-12-08). The
+        // holder reads the code on /loyalty/users/me/vouchers.
+        UUID userId = UUID.randomUUID();
+        when(users.findByPhoneNumber(PHONE)).thenReturn(List.of(user(userId)));
+        Voucher partner = voucher("4829137605128368", UUID.randomUUID());
+        Voucher ordinary = voucher("5630219487361501", null);
+        when(vouchers.findByAssignedUserIdInAndStatusIn(eq(List.of(userId)), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(partner, ordinary), PageRequest.of(0, 20), 2));
+
+        List<Dtos.VoucherResponse> listed =
+                controller(true).vouchersByPhone(PHONE, PageRequest.of(0, 20)).getBody().getData().getContent();
+
+        assertThat(listed.get(0).code()).isNull();
+        assertThat(listed.get(0).codeLast4()).isNull();
+        assertThat(listed.get(1).code()).isEqualTo("5630219487361501");
+    }
+
+    private static Voucher voucher(String code, UUID partnerId) {
+        Voucher v = new Voucher();
+        v.setId(UUID.randomUUID());
+        v.setTenantId(UUID.randomUUID());
+        v.setMerchantId(UUID.randomUUID());
+        v.setPartnerId(partnerId);
+        v.setCode(code);
+        v.setStatus(Voucher.Status.ISSUED);
+        v.setVoucherType(Voucher.VoucherType.SINGLE_USE);
+        v.setAssigneePhone(PHONE);
+        v.setValue(new BigDecimal("20.00"));
+        v.setCurrency("USD");
+        v.setRemainingBalance(new BigDecimal("20.00"));
+        v.setUsesRemaining(1);
+        v.setIssuedAt(Instant.now());
+        return v;
     }
 
     private static LoyaltyUser user(UUID id) {

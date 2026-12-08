@@ -12,6 +12,7 @@ import com.innbucks.loyaltyservice.repository.MerchantRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.security.PartnerJtiStore;
+import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.service.MerchantService;
 import com.innbucks.loyaltyservice.testsupport.ControllerSecurityTestBase;
 import com.innbucks.loyaltyservice.testsupport.MerchantFixtures;
@@ -568,7 +569,7 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
     }
 
     @Test
-    void aPartnerVouchersCode_reachesOnlySuperAdminAndTheHolder_everyoneElseGetsTheLast4() throws Exception {
+    void aPartnerVouchersCode_reachesOnlySuperAdminAndTheHolder_onlyItsMerchantsStaffGetTheLast4() throws Exception {
         // FC-79, owner decision 2026-12-08: "hide them, show the last 4".
         String phone = newPhone();
         Call issued = partner("generate", cashSale("MWOS-FC79-" + UUID.randomUUID(), phone, "20.00"));
@@ -626,6 +627,33 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
         assertThat(read(superAdmin, get("/loyalty/reports/vouchers/merchant/" + merchantId
                 + "?q=" + code.substring(code.length() - 8))).path("data").path("vouchers").path("content")
                 .findValuesAsText("id")).contains(voucherId.toString());
+
+        // FC-79 follow-up (owner decision 2026-12-08): the last 4 are the escrow
+        // merchant's own staff's alone. Read-only access gets neither...
+        String reader = TestJwtFactory.builder("dev@innbucks.co.zw").role("PRODUCT_OFFICER")
+                .permissions(List.of(ReportsPermissions.READ)).sign(jwtSecret);
+        JsonNode asReader = only(read(reader, get("/loyalty/vouchers?status=ISSUED&size=100")), voucherId);
+        assertThat(asReader.path("code").isNull()).isTrue();
+        assertThat(asReader.has("codeLast4")).isFalse();
+        JsonNode readerDetail = read(reader, get("/loyalty/reports/vouchers/detail/" + voucherId)).path("data");
+        assertThat(readerDetail.path("code").isNull()).isTrue();
+        assertThat(readerDetail.has("codeLast4")).isFalse();
+        // ...and so does another business's merchant admin in the same program.
+        UUID otherOrganization = UUID.randomUUID();
+        UUID otherMerchant = MerchantFixtures.createAsPlatform(merchantService, tenantId,
+                new Dtos.MerchantRequest("Chicken Inn " + UUID.randomUUID(), "Food", "USD",
+                        Merchant.BillingCycle.MONTHLY,
+                        new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.05"), null),
+                        new Dtos.FeeModel(Merchant.FeeType.FIXED, new BigDecimal("0.10"), null))).id();
+        Merchant other = merchantRepository.findById(otherMerchant).orElseThrow();
+        other.setOrganizationId(otherOrganization);
+        merchantRepository.save(other);
+        String otherAdmin = TestJwtFactory.builder("chicken-admin@test.local").role("MERCHANT_ADMIN")
+                .organization(otherOrganization, "OWNER", List.of("loyalty")).sign(jwtSecret);
+        JsonNode asOther = read(otherAdmin, get("/loyalty/vouchers/users/by-phone/" + phone + "/active"))
+                .path("data").path("content").get(0);
+        assertThat(asOther.path("code").isNull()).isTrue();
+        assertThat(asOther.has("codeLast4")).isFalse();
 
         // The holder, on their own customer session, sees the whole code.
         JsonNode mine = read(holder, get("/loyalty/users/me/vouchers")).path("data").path("content").get(0);

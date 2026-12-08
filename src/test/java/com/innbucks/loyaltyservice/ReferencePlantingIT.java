@@ -87,6 +87,7 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
     private UUID tenantId;
     private UUID merchantId;
     private UUID shopId;
+    private UUID otherShopId;
     private final UUID keyId = UUID.randomUUID();
     private final UUID otherKeyId = UUID.randomUUID();
     private String alicePhone;
@@ -110,6 +111,11 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
         shop.setMerchantId(merchantId);
         shop.setName("Planting Cafe First Street");
         shopId = shopRepository.save(shop).getId();
+        Shop second = new Shop();
+        second.setTenantId(tenantId);
+        second.setMerchantId(merchantId);
+        second.setName("Planting Cafe Second Street");
+        otherShopId = shopRepository.save(second).getId();
 
         alicePhone = uniquePhone();
         aliceId = seedCustomer(alicePhone);
@@ -163,7 +169,7 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
     }
 
     @Test
-    void theTillsOwnRetry_replays_butAnotherKeysBurnUnderItsReceipt_isA409() throws Exception {
+    void theTillsOwnRetry_replays_andSoDoesARetryUnderAnotherKeyOfTheSameShop() throws Exception {
         String receipt = receipt();
         UUID first = transactionId(redeem(till(keyId), byPhone(alicePhone, 100, receipt)).andExpect(status().isOk()));
 
@@ -171,7 +177,20 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
         assertThat(transactionId(retry)).isEqualTo(first);
         assertThat(newBalance(retry)).isEqualByComparingTo("900");
 
-        redeem(till(otherKeyId), byPhone(alicePhone, 100, receipt))
+        // POS guide §2.4: during a rotation both keys work, so the retry can go
+        // out under the new one. A 409 would tell the till nothing was debited.
+        ResultActions newKey = redeem(till(otherKeyId), byPhone(alicePhone, 100, receipt))
+                .andExpect(status().isOk());
+        assertThat(transactionId(newKey)).isEqualTo(first);
+        assertThat(balance(alicePhone)).as("debited once").isEqualByComparingTo("900");
+    }
+
+    @Test
+    void aBurnRetriedAtAnotherShopOfTheMerchant_isA409() throws Exception {
+        String receipt = receipt();
+        redeem(till(keyId), byPhone(alicePhone, 100, receipt)).andExpect(status().isOk());
+
+        redeem(till(otherKeyId, otherShopId), byPhone(alicePhone, 100, receipt))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DUPLICATE_REFERENCE"));
         assertThat(balance(alicePhone)).as("debited once").isEqualByComparingTo("900");
@@ -191,12 +210,41 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
     // ---- the till's checkout ----
 
     @Test
+    void aCheckoutRetriedUnderAnotherKeyOfTheSameShop_replays_andMovesNothing() throws Exception {
+        String receipt = receipt();
+        checkout(till(keyId), alicePhone, "7.00", "5.00", receipt)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.replayed").value(false));
+        BigDecimal after = balance(alicePhone);
+        assertThat(after).isEqualByComparingTo("507");
+
+        checkout(till(otherKeyId), alicePhone, "7.00", "5.00", receipt)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.replayed").value(true));
+        assertThat(balance(alicePhone)).isEqualByComparingTo(after);
+    }
+
+    @Test
+    void aQrEarnPlantedAtTheTillsShop_isNotACheckoutReplay() throws Exception {
+        String receipt = receipt();
+        // Before the fix a scanner chose a QR earn's reference; the row carries
+        // the shop that issued the QR.
+        plant(TransactionType.PURCHASE, aliceId, receipt, aliceUuid, shopId, EarnChannel.QR_PRESENCE);
+
+        checkout(till(keyId), alicePhone, "0", "5.00", receipt)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DUPLICATE_REFERENCE"));
+        assertThat(balance(alicePhone)).isEqualByComparingTo("1000");
+    }
+
+    @Test
     void aSeededRedeemRow_isNotAReplayOfTheTillsCheckout() throws Exception {
         String receipt = receipt();
+        // A customer's burn: no shop on the row.
         plant(TransactionType.REDEMPTION, aliceId, receipt + ":redeem", aliceUuid);
 
         // Before the fix: 201 replayed:true, neither leg run, the $5 points part free.
-        checkout(alicePhone, "7.00", "5.00", receipt)
+        checkout(till(keyId), alicePhone, "7.00", "5.00", receipt)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DUPLICATE_REFERENCE"));
         assertThat(balance(alicePhone)).isEqualByComparingTo("1000");
@@ -293,7 +341,14 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
 
     /** A row written straight into the ledger, as the old build let a customer write it. */
     private void plant(TransactionType type, UUID userId, String reference, UUID postedBy) {
+        plant(type, userId, reference, postedBy, null, null);
+    }
+
+    private void plant(TransactionType type, UUID userId, String reference, UUID postedBy, UUID shop,
+                       EarnChannel channel) {
         LoyaltyTransaction t = new LoyaltyTransaction();
+        t.setShopId(shop);
+        t.setChannel(channel);
         t.setTenantId(tenantId);
         t.setMerchantId(merchantId);
         t.setUserId(userId);
@@ -320,7 +375,11 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
     }
 
     private String till(UUID key) {
-        return TestJwtFactory.posKey(key, merchantId, shopId, jwtSecret);
+        return till(key, shopId);
+    }
+
+    private String till(UUID key, UUID shop) {
+        return TestJwtFactory.posKey(key, merchantId, shop, jwtSecret);
     }
 
     private String customer(String phone, UUID userUuid) {
@@ -360,10 +419,10 @@ class ReferencePlantingIT extends ControllerSecurityTestBase {
                         """.formatted(phone, amount, reference)));
     }
 
-    private ResultActions checkout(String phone, String cash, String pointsValue, String reference)
+    private ResultActions checkout(String token, String phone, String cash, String pointsValue, String reference)
             throws Exception {
         return mockMvc.perform(post("/loyalty/shops/{shopId}/guest-checkout", shopId)
-                .header("Authorization", bearer(till(keyId)))
+                .header("Authorization", bearer(token))
                 .header("X-Tenant-Id", tenantId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""

@@ -215,11 +215,12 @@ public class RedemptionService {
                     // balance at its merchant. Same code and message as the earn's
                     // reused reference; nothing moves and nothing is revealed.
                     //
-                    // ...and to the POSTER that wrote it (FC-78). A till only ever
-                    // retries its own call; a row another caller wrote under this
-                    // reference — another key, another cashier, a customer before
-                    // this fix — is a collision, never a free replay.
-                    if (!u.getId().equals(prior.getUserId()) || !MerchantReferences.postedByCaller(prior)) {
+                    // ...and to the TILL that wrote it (FC-78): the same poster, or
+                    // the same shop (another key of that shop mid-rotation, another
+                    // cashier at it). A customer's burn carries no shop, so one they
+                    // wrote under the till's receipt before this fix is a
+                    // collision, never a free replay.
+                    if (!u.getId().equals(prior.getUserId()) || !MerchantReferences.replayableByCaller(prior)) {
                         throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
                                 "transaction with this merchant reference already exists");
                     }

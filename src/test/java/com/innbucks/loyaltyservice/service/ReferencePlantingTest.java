@@ -73,6 +73,8 @@ class ReferencePlantingTest {
     static final UUID TENANT = UUID.randomUUID();
     static final UUID MERCHANT = UUID.randomUUID();
     static final UUID SHOP = UUID.randomUUID();
+    /** Another shop of the same merchant. */
+    static final UUID OTHER_SHOP = UUID.randomUUID();
     static final UUID CUSTOMER_ID = UUID.randomUUID();
     /** The customer's own account across the fleet ({@code userUuid} on their token). */
     static final UUID CUSTOMER_UUID = UUID.randomUUID();
@@ -111,7 +113,15 @@ class ReferencePlantingTest {
     }
 
     static LoyaltyTransaction row(TransactionType type, UUID postedBy, String reference) {
+        return row(type, postedBy, reference, null, null);
+    }
+
+    /** A row written at {@code shop} (a till's) through {@code channel} (an earn's door). */
+    static LoyaltyTransaction row(TransactionType type, UUID postedBy, String reference, UUID shop,
+                                  EarnChannel channel) {
         LoyaltyTransaction t = new LoyaltyTransaction();
+        t.setShopId(shop);
+        t.setChannel(channel);
         t.setId(UUID.randomUUID());
         t.setTenantId(TENANT);
         t.setMerchantId(MERCHANT);
@@ -172,7 +182,8 @@ class ReferencePlantingTest {
         @Test
         void aBurnTheCustomerPlantedUnderTheTillsReceipt_isA409ForTheTill_neverAFreeReplay() {
             // The customer's own 0-point burn, written before this fix: right
-            // merchant, right customer, the till's next receipt number.
+            // merchant, right customer, the till's next receipt number, and no
+            // shop (a customer's token carries none).
             LoyaltyTransaction planted = row(TransactionType.REDEMPTION, CUSTOMER_UUID, RECEIPT);
             when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(planted));
 
@@ -216,7 +227,36 @@ class ReferencePlantingTest {
         }
 
         @Test
-        void anotherKeysBurnUnderTheSameReceipt_isA409() {
+        void aRetryUnderAnotherKeyOfTheSameShop_replays_withNoSecondDebit() {
+            // POS guide §2.4: during a rotation "both work in between", so a retry
+            // can go out under the new key. A 409 here would say "nothing was
+            // debited" for a burn that was, and the till would burn again.
+            LoyaltyTransaction first = row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT, SHOP, null);
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(first));
+
+            asPosKey(KEY);
+            RedemptionService.RedemptionResult r =
+                    service.redeemPointsIdempotent(TENANT, MERCHANT, burn("till", RECEIPT), true);
+
+            assertThat(r.transactionId()).isEqualTo(first.getId());
+            verify(walletService, never()).apply(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void aBurnAtAnotherShopOfTheMerchant_isA409() {
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT))
+                    .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT, OTHER_SHOP, null)));
+
+            asPosKey(KEY);
+            assertThatThrownBy(() -> service.redeemPoints(TENANT, MERCHANT, burn("till", RECEIPT), true))
+                    .isInstanceOf(LoyaltyException.class).extracting("code").isEqualTo("DUPLICATE_REFERENCE");
+            verify(walletService, never()).apply(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void anotherCallersBurnWithNoShop_isA409() {
+            // A merchant key that named no shop, or a merchant admin: no shop on
+            // the row, so only its own poster can have it replayed.
             when(transactions.findMerchantReference(MERCHANT, RECEIPT))
                     .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, RECEIPT)));
 
@@ -350,6 +390,34 @@ class ReferencePlantingTest {
         }
 
         @Test
+        void aRetryUnderAnotherKeyOfTheSameShop_replays_andMovesNothing() {
+            LoyaltyTransaction earn = row(TransactionType.PURCHASE, OTHER_KEY, RECEIPT, SHOP, EarnChannel.TYPED_PHONE);
+            LoyaltyTransaction burn = row(TransactionType.REDEMPTION, OTHER_KEY, burnRef, SHOP, null);
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(earn));
+            when(transactions.findMerchantReference(MERCHANT, burnRef)).thenReturn(Optional.of(burn));
+
+            asPosKey(KEY);
+            ShopCheckoutService.TillResult t = checkout();
+
+            assertThat(t.replayed()).isTrue();
+            assertThat(t.result().redemptionTransactionId()).isEqualTo(burn.getId());
+            verify(redemptionService, never()).redeemPoints(any(), any(), any(), anyBoolean());
+            verify(transactionService, never()).post(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void aQrEarnTheCustomerScannedAtThisShop_isNotACheckoutsEarn() {
+            // A QR earn carries the shop that ISSUED the QR, and before this fix
+            // the scanning customer chose its reference. Same shop, a PURCHASE
+            // type: still not the till's earn.
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(
+                    row(TransactionType.PURCHASE, CUSTOMER_UUID, RECEIPT, SHOP, EarnChannel.QR_PRESENCE)));
+
+            asPosKey(KEY);
+            assertRefusedAndNothingRan();
+        }
+
+        @Test
         void aQrEarnUnderTheReceipt_isNotACheckoutsEarn_evenFromTheSamePoster() {
             when(transactions.findMerchantReference(MERCHANT, RECEIPT))
                     .thenReturn(Optional.of(row(TransactionType.QR_PAY, KEY, RECEIPT)));
@@ -359,11 +427,11 @@ class ReferencePlantingTest {
         }
 
         @Test
-        void anotherKeysCheckoutUnderTheSameReceipt_isA409() {
-            when(transactions.findMerchantReference(MERCHANT, RECEIPT))
-                    .thenReturn(Optional.of(row(TransactionType.PURCHASE, OTHER_KEY, RECEIPT)));
+        void aCheckoutAtAnotherShopOfTheMerchant_isA409() {
+            when(transactions.findMerchantReference(MERCHANT, RECEIPT)).thenReturn(Optional.of(
+                    row(TransactionType.PURCHASE, OTHER_KEY, RECEIPT, OTHER_SHOP, EarnChannel.TYPED_PHONE)));
             when(transactions.findMerchantReference(MERCHANT, burnRef))
-                    .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, burnRef)));
+                    .thenReturn(Optional.of(row(TransactionType.REDEMPTION, OTHER_KEY, burnRef, OTHER_SHOP, null)));
 
             asPosKey(KEY);
             assertRefusedAndNothingRan();

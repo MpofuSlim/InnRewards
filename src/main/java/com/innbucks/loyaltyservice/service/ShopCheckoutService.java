@@ -357,11 +357,14 @@ public class ShopCheckoutService {
      *
      * <p>A leg replays only when it is one a checkout writes — the earn a
      * PURCHASE or CARD_PAYMENT, the burn a REDEMPTION — for this customer, and
-     * was posted by this caller (FC-78). Anything else under the reference is a
-     * 409: a {@code <reference>:redeem} burn a customer posted for themselves,
+     * was written by this till (FC-78): posted by this caller, or at the shop on
+     * this caller's token (another key of the shop mid-rotation, another cashier
+     * at it). By shop, the earn leg must also be a till's earn
+     * ({@code TYPED_PHONE}): a QR earn carries the shop that issued the QR, and a
+     * customer scanned it. Anything else under the reference is a 409: a
+     * {@code <reference>:redeem} burn a customer posted for themselves (no shop),
      * or a QR earn they scanned under it, used to answer the till's checkout
      * {@code replayed: true} with neither leg run, so the points part was free.
-     * A till only ever replays its own checkout.
      */
     private TillResult replay(UUID tenantId, UUID shopId, UUID merchantId, String phoneNumber,
                               String reference, String burnRef, String ccy) {
@@ -373,10 +376,12 @@ public class ShopCheckoutService {
         LoyaltyUser u = users.findByPhone(tenantId, phoneNumber).orElse(null);
         boolean mine = u != null
                 && earn.map(t -> CHECKOUT_EARN_TYPES.contains(t.getType()) && u.getId().equals(t.getUserId())
-                                && MerchantReferences.postedByCaller(t))
+                                && (MerchantReferences.postedByCaller(t)
+                                    || (t.getChannel() == com.innbucks.loyaltyservice.entity.EarnChannel.TYPED_PHONE
+                                        && MerchantReferences.atCallersShop(t))))
                         .orElse(true)
                 && burn.map(t -> t.getType() == TransactionType.REDEMPTION && u.getId().equals(t.getUserId())
-                                && MerchantReferences.postedByCaller(t))
+                                && MerchantReferences.replayableByCaller(t))
                         .orElse(true);
         if (!mine) {
             throw LoyaltyException.conflict("DUPLICATE_REFERENCE",

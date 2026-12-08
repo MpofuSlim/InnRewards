@@ -96,6 +96,38 @@ class MerchantReferencesTest {
         assertThat(MerchantReferences.postedByCaller(postedBy(UUID.randomUUID()))).isFalse();
     }
 
+    // ---- atCallersShop / replayableByCaller ----
+
+    @Test
+    void aRowAtTheTokensShop_isTheCallersShop_whoeverPostedIt() {
+        UUID shop = UUID.randomUUID();
+        authenticate(UUID.randomUUID(), shop);
+        LoyaltyTransaction row = postedBy(UUID.randomUUID());
+        row.setShopId(shop);
+        assertThat(MerchantReferences.atCallersShop(row)).isTrue();
+        assertThat(MerchantReferences.replayableByCaller(row)).isTrue();
+    }
+
+    @Test
+    void aRowWithNoShop_orAnotherShop_isNeverTheCallersShop() {
+        authenticate(UUID.randomUUID(), UUID.randomUUID());
+        LoyaltyTransaction noShop = postedBy(UUID.randomUUID());
+        LoyaltyTransaction otherShop = postedBy(UUID.randomUUID());
+        otherShop.setShopId(UUID.randomUUID());
+        assertThat(MerchantReferences.atCallersShop(noShop)).isFalse();
+        assertThat(MerchantReferences.atCallersShop(otherShop)).isFalse();
+        assertThat(MerchantReferences.replayableByCaller(noShop)).isFalse();
+        assertThat(MerchantReferences.replayableByCaller(otherShop)).isFalse();
+    }
+
+    @Test
+    void aTokenWithNoShop_hasNoShopToMatch_evenARowWithNone() {
+        authenticate(UUID.randomUUID(), null);
+        assertThat(MerchantReferences.atCallersShop(postedBy(UUID.randomUUID()))).isFalse();
+        SecurityContextHolder.clearContext();
+        assertThat(MerchantReferences.atCallersShop(postedBy(null))).isFalse();
+    }
+
     private static LoyaltyTransaction postedBy(UUID poster) {
         LoyaltyTransaction t = new LoyaltyTransaction();
         t.setPostedBy(poster);
@@ -103,9 +135,13 @@ class MerchantReferencesTest {
     }
 
     private static void authenticate(UUID userId) {
+        authenticate(userId, UUID.randomUUID());
+    }
+
+    private static void authenticate(UUID userId, UUID shop) {
         var auth = new UsernamePasswordAuthenticationToken("pos-key:" + userId, null,
                 List.of(new SimpleGrantedAuthority("ROLE_SHOP_USER")));
-        auth.setDetails(new CallerDetails(UUID.randomUUID(), UUID.randomUUID(), null, userId));
+        auth.setDetails(new CallerDetails(UUID.randomUUID(), shop, null, userId));
         SecurityContextHolder.getContext().setAuthentication(auth);
     }
 }

@@ -19,12 +19,18 @@ import java.util.UUID;
  * that key the till's own:
  *
  * <ol>
- *   <li><b>A replay answers only the poster that wrote the row</b>
- *       ({@link #postedByCaller}). {@code posted_by} is the caller's
- *       {@code userUuid}: a POS key's id, a cashier's account, NULL for the
- *       service-to-service paths (no token). A till only ever retries its own
- *       call, so its retry still replays; anyone else's row under the same
- *       reference is the 409 a reference collision always was.</li>
+ *   <li><b>A replay answers only the till that wrote the row</b>
+ *       ({@link #replayableByCaller}): the same poster ({@code posted_by} is the
+ *       caller's {@code userUuid}: a POS key's id, a cashier's account, NULL for
+ *       the service-to-service paths), OR the same shop (the row's non-null
+ *       {@code shop_id} is the shop on the caller's token). The shop half keeps a
+ *       retry working when it goes out under another key of that shop (POS guide
+ *       v2.4 §2.4: during a rotation "both work in between") or another cashier's
+ *       login at it: a 409 there would tell the till "nothing was debited" for a
+ *       burn that was, and it would burn again. A customer's row never carries a
+ *       shop (their token has none), so it never replays for a till. Anything
+ *       else under the same reference is the 409 a reference collision always
+ *       was.</li>
  *   <li><b>A customer's own string never enters the merchant's namespace</b>
  *       ({@link #customerScoped}). A plain customer's redeem {@code reference}
  *       (or its {@code reason}, stored in its place when no reference is sent)
@@ -52,12 +58,32 @@ public final class MerchantReferences {
     private MerchantReferences() {}
 
     /**
+     * True when the current caller may have this row replayed to it:
+     * {@link #postedByCaller} or {@link #atCallersShop}.
+     */
+    public static boolean replayableByCaller(LoyaltyTransaction row) {
+        return postedByCaller(row) || atCallersShop(row);
+    }
+
+    /**
      * True when the current caller is the poster this row recorded: the same
      * {@code userUuid}, or both without one (a service-to-service call). A
      * POS key's tokens all carry the key's id, so its retry is always its own.
      */
     public static boolean postedByCaller(LoyaltyTransaction row) {
         return Objects.equals(row.getPostedBy(), CallerDetails.currentUserId());
+    }
+
+    /**
+     * True when the row was written at the shop on the caller's token: a shop
+     * key, a merchant key's token that names a shop, a cashier's or a
+     * supervisor's login. Never true for a token with no shop (a merchant key
+     * that named none, a merchant admin, SUPER_ADMIN, a customer, no token), nor
+     * for a row with no shop.
+     */
+    public static boolean atCallersShop(LoyaltyTransaction row) {
+        UUID shop = CallerDetails.currentShopId();
+        return shop != null && shop.equals(row.getShopId());
     }
 
     /**

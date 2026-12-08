@@ -178,8 +178,8 @@ class TillCheckoutTest {
     void aResentReference_forTheSameCustomer_replaysAndMovesNothing() {
         LoyaltyTransaction earned = row(TransactionType.PURCHASE, customerId, "12.00", "24");
         LoyaltyTransaction burned = row(TransactionType.REDEMPTION, customerId, "5.00", "-500");
-        when(transactions.findFirstByMerchantIdAndReference(merchantId, ref)).thenReturn(Optional.of(earned));
-        when(transactions.findFirstByMerchantIdAndReference(merchantId, ref + ":redeem"))
+        when(transactions.findMerchantReference(merchantId, ref)).thenReturn(Optional.of(earned));
+        when(transactions.findMerchantReference(merchantId, ref + ":redeem"))
                 .thenReturn(Optional.of(burned));
         when(users.findByPhone(tenantId, phone)).thenReturn(Optional.of(customer()));
 
@@ -199,7 +199,7 @@ class TillCheckoutTest {
     @Test
     void aResentReference_forAnotherCustomer_isRefused() {
         LoyaltyTransaction someoneElses = row(TransactionType.PURCHASE, UUID.randomUUID(), "12.00", "24");
-        when(transactions.findFirstByMerchantIdAndReference(merchantId, ref)).thenReturn(Optional.of(someoneElses));
+        when(transactions.findMerchantReference(merchantId, ref)).thenReturn(Optional.of(someoneElses));
         when(users.findByPhone(tenantId, phone)).thenReturn(Optional.of(customer()));
 
         assertThatThrownBy(() -> service.tillCheckout(tenantId, shopId, phone,

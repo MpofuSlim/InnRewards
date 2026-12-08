@@ -184,8 +184,9 @@ public class TransactionService {
             // zero state). Fails open when the caller's token carries no
             // phone claim — identity we don't have can't be compared; the
             // staff-recipient set (phase 2) closes that from the other side.
+            // The raw claim on purpose: a match can only REFUSE (FC-77).
             String callerPhone = StaffRegistry.compareKey(
-                    com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber());
+                    com.innbucks.loyaltyservice.security.CallerDetails.currentUnprovenPhoneClaim());
             if (callerPhone != null && callerPhone.equals(StaffRegistry.compareKey(u.getPhoneNumber()))) {
                 fraud.record(tenantId, hasUserId ? u.getId() : null, merchantId, null,
                         FraudAttempt.Reason.SELF_EARN, "staff-typed earn to the caller's own phone",
@@ -209,7 +210,11 @@ public class TransactionService {
         }
 
         if (req.reference() != null) {
-            transactions.findFirstByMerchantIdAndReference(merchantId, req.reference())
+            // The merchant's namespace only (FC-78): a customer's transfer note
+            // or an operator's adjustment reason under the same text used to
+            // refuse a till's earn here, and a till treats an earn's 409 as
+            // "already landed", so the customer silently earned nothing.
+            transactions.findMerchantReference(merchantId, req.reference())
                     .ifPresent(existing -> {
                         throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
                                 "transaction with this merchant reference already exists");
@@ -279,6 +284,7 @@ public class TransactionService {
         // Attribution (V32): WHO created the row and through WHICH door. Null
         // postedBy = server-to-server (no JWT) — never an error.
         t.setPostedBy(com.innbucks.loyaltyservice.security.CallerDetails.currentUserId());
+        t.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         t.setChannel(channel);
         // saveAndFlush so a unique-constraint violation on (merchant_id, reference)
         // surfaces here as DataIntegrityViolationException rather than at txn
@@ -393,6 +399,7 @@ public class TransactionService {
         // Attribution: the operator who posted the reversal (channel stays
         // null — reversals aren't earns).
         rev.setPostedBy(operator);
+        rev.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         rev.setReference(reversalReference(orig.getReference()));
         // saveAndFlush so the uq_txn_reverses_id unique index (V20) surfaces a
         // second reversal as a clean ALREADY_REVERSED here — and crucially
@@ -490,6 +497,7 @@ public class TransactionService {
         t.setPointsDelta(points);
         // Attribution: the operator who keyed the adjustment.
         t.setPostedBy(operator);
+        t.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         // Adjustments inherit the merchant's currency (previously left at the
         // entity "USD" default — the audit's mislabelled-ledger finding).
         t.setCurrency(m.getCurrency());

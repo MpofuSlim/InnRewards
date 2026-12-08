@@ -38,7 +38,8 @@ import org.springframework.web.bind.annotation.RestController;
  *       swiped on the till's own machine via {@code confirm-card} with the
  *       slip's approval code (V54).</li>
  *   <li>Poll {@code GET .../{orderRef}} until {@code status=PAID} — the
- *       response then carries the issued voucher (code included), and the
+ *       response then carries the issued voucher (code included, except to
+ *       shop staff when it was sent to the recipient's phone), and the
  *       recipient's WhatsApp/SMS has been dispatched. The sender's own
  *       confirmation copy goes out only when the order named an explicit
  *       {@code senderPhone}; it is never taken from a staff caller's token.</li>
@@ -51,6 +52,14 @@ import org.springframework.web.bind.annotation.RestController;
         + "machine confirmed here), "
         + "and the voucher is issued on confirmation.")
 public class VoucherPurchaseController {
+
+    /** Who sees the issued voucher's code (FC-79, owner decision 2026-12-08). */
+    static final String CODE_FOR_SHOP_STAFF = " To shop staff (a cashier, a shop admin, a POS key) the issued "
+            + "voucher's `code` is null when it was SENT to the recipient's phone (an assignee phone and a "
+            + "`deliveryChannel` other than NONE): the buyer has it on WhatsApp or SMS. With `deliveryChannel` "
+            + "NONE (POS printing), or no assignee phone, nothing is sent, so the code is in this response for "
+            + "the till to print or hand over, until the voucher is transferred: a transfer gives the new "
+            + "holder a new code, which shop staff never get. Merchant admins and SUPER_ADMIN always get the code.";
 
     private final VoucherPurchaseService purchases;
     private final TenantContext tenantContext;
@@ -158,13 +167,14 @@ public class VoucherPurchaseController {
             description = "The console polls this after starting a payment. Once `status` is PAID the "
                     + "response carries the issued voucher (code included) — that is the moment to show "
                     + "the receipt screen. An unpaid order past its deadline reports EXPIRED; create a "
-                    + "new order to retry.")
+                    + "new order to retry." + CODE_FOR_SHOP_STAFF)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Order state",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Paid — voucher issued", value = """
+                            examples = {
+                                    @ExampleObject(name = "Paid — voucher issued", value = """
                                     {
                                       "code": "200 OK",
                                       "message": "Purchase order",
@@ -210,7 +220,55 @@ public class VoucherPurchaseController {
                                         }
                                       }
                                     }
-                                    """))),
+                                    """),
+                                    @ExampleObject(name = "Paid — as a cashier sees it (sent to the recipient's phone)",
+                                            value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "Purchase order",
+                                      "data": {
+                                        "orderRef": "VCH-4F9A1C22B7D3",
+                                        "status": "PAID",
+                                        "amount": 5.0000,
+                                        "currency": "USD",
+                                        "payerPhone": "+263782608767",
+                                        "expiresAt": "2026-09-17T20:15:00Z",
+                                        "paidVia": "GATEWAY",
+                                        "paidAt": "2026-09-17T19:52:10Z",
+                                        "voucher": {
+                                          "id": "c1b7e9f0-9012-3456-0123-456789012345",
+                                          "code": null,
+                                          "status": "ISSUED",
+                                          "voucherType": "SINGLE_USE",
+                                          "merchantId": "b4c0d2e3-2345-6789-abcd-ef0123456789",
+                                          "shopId": null,
+                                          "batchId": null,
+                                          "campaignSource": null,
+                                          "assignedUserId": "d2c8f0a1-0123-4567-1234-567890123456",
+                                          "assigneePhone": "+263786546765",
+                                          "assigneeName": "Sedrick Nyanyiwa",
+                                          "senderName": "Tawanda Mpofu",
+                                          "senderPhone": "+263782608767",
+                                          "issuerUserId": "77777777-7777-7777-7777-777777777777",
+                                          "issuerPhone": "+263772000111",
+                                          "issuerEmail": "shopadmin@westgate.co.zw",
+                                          "usesRemaining": 1,
+                                          "value": 5.0000,
+                                          "currency": "USD",
+                                          "baseValue": 5.0000,
+                                          "issuedAt": "2026-09-17T19:52:10Z",
+                                          "deliveredAt": "2026-09-17T19:52:15Z",
+                                          "viewedAt": null,
+                                          "redeemedAt": null,
+                                          "transferredAt": null,
+                                          "expiresAt": "2027-09-17T19:52:10Z",
+                                          "transferredFromUserId": null,
+                                          "transferredFromPhone": null,
+                                          "remainingBalance": 5.0000
+                                        }
+                                      }
+                                    }
+                                    """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404", description = "Unknown order in this tenant",
                     content = @Content(mediaType = "application/json",
@@ -240,7 +298,7 @@ public class VoucherPurchaseController {
                     + "their own confirmation copy only when the ORDER named an explicit `senderPhone` (it is "
                     + "never filled in from the confirming cashier's token). Idempotent "
                     + "for a double-click; refused when the order was already paid another way or has "
-                    + "expired (create a new order and take payment again).")
+                    + "expired (create a new order and take payment again)." + CODE_FOR_SHOP_STAFF)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Cash confirmed — voucher issued",
@@ -400,7 +458,7 @@ public class VoucherPurchaseController {
                     + "REQUIRED (it reconciles the voucher against the bank's card settlement), and the order "
                     + "must be priced in a currency the card machines settle in "
                     + "(`loyalty.voucher.card-pos-currencies`, USD and ZWG on the ZW cell). Idempotent for a "
-                    + "double-click with the same approval code.")
+                    + "double-click with the same approval code." + CODE_FOR_SHOP_STAFF)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Card payment confirmed — voucher issued",

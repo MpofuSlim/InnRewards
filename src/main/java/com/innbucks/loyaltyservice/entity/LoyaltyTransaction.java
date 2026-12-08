@@ -106,6 +106,15 @@ public class LoyaltyTransaction {
     @Column(name = "posted_by")
     private UUID postedBy;
 
+    // What kind of token wrote this row (V74, FC-78): TRUE a business or staff
+    // token (any role besides exactly CUSTOMER), FALSE a customer's own, NULL no
+    // token (the S2S paths, jobs) and every row before V74. Stamped from the
+    // verified token by CallerDetails.currentPosterIsStaff() on every writer,
+    // never from a request. A till whose token names no shop replays a burn
+    // only when it is TRUE (MerchantReferences.replayableByCaller).
+    @Column(name = "posted_by_staff")
+    private Boolean postedByStaff;
+
     // How an EARN arrived (TYPED_PHONE / QR_PRESENCE / CHECKOUT_S2S). NULL for
     // non-earn rows and legacy rows. The SELF_EARN and REFERENCE_REQUIRED
     // guards fire only on TYPED_PHONE — see EarnChannel's javadoc.

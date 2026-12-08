@@ -81,7 +81,8 @@ class VoucherRedeemLockoutTest {
                 org.mockito.Mockito.mock(com.innbucks.loyaltyservice.security.MerchantAuthz.class),
                 new com.innbucks.loyaltyservice.service.EligibilityDeferral(
                         org.mockito.Mockito.mock(com.innbucks.loyaltyservice.service.OnDemandEligibilityCheck.class),
-                        org.mockito.Mockito.mock(com.innbucks.loyaltyservice.service.UserService.class))))
+                        org.mockito.Mockito.mock(com.innbucks.loyaltyservice.service.UserService.class)),
+                org.mockito.Mockito.mock(com.innbucks.loyaltyservice.security.VoucherCodeVisibility.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
         asCustomer(CUSTOMER_PHONE);

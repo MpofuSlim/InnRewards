@@ -22,6 +22,7 @@ import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.CryptoSigner;
+import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
 import com.innbucks.loyaltyservice.util.MsisdnMasking;
 import com.innbucks.loyaltyservice.util.AfterCommit;
@@ -462,6 +463,84 @@ public class VoucherService {
         return result;
     }
 
+    /**
+     * What every voucher of one voucher list (V73) shares, resolved ONCE before
+     * any line is issued: the currency (allowlist, fail closed), a converter
+     * holding the ONE exchange rate in force (so {@code NO_FX_RATE} refuses the
+     * whole list up front), the expiry from rules, and the redeem scope and
+     * exclusions. Everything /issue resolves per voucher, a list resolves per
+     * list, so its lines cannot disagree and no line costs a query.
+     */
+    public record ListTerms(String currency,
+                            java.util.function.Function<BigDecimal, ExchangeRateService.Conversion> toBase,
+                            Instant expiresAt, VoucherRedeemScope redeemScope,
+                            java.util.List<UUID> excludedMerchantIds) {
+    }
+
+    /** One line of a voucher list: who gets a voucher, and for how much. */
+    public record ListRecipient(UUID assignedUserId, String phone, String name, BigDecimal amount) {
+    }
+
+    /**
+     * Resolves a voucher list's {@link ListTerms}, refusing exactly what /issue
+     * refuses about the money: an unsupported currency, a non-USD currency with
+     * no rate in force. Run before the file is read.
+     */
+    public ListTerms prepareListTerms(UUID tenantId, Merchant merchant, String currency) {
+        requireNotEscrow(merchant);
+        String resolvedCurrency = resolveCurrency(merchant, currency);
+        java.util.function.Function<BigDecimal, ExchangeRateService.Conversion> toBase =
+                fx.toBaseConverter(tenantId, resolvedCurrency);
+        java.util.List<LoyaltyRule> applicable =
+                rules.findApplicable(tenantId, merchant.getId(), TransactionType.PURCHASE);
+        Instant now = Instant.now();
+        return new ListTerms(resolvedCurrency, toBase, resolveExpiry(applicable, now),
+                resolveScope(tenantId, merchant),
+                EffectiveFees.resolveVoucherExclusions(applicable, now));
+    }
+
+    /**
+     * Issues one SINGLE_USE voucher per list line (V73), in line order, through
+     * the same {@code buildVoucher} as /issue: signed per code, the USD worth
+     * frozen at the list's one rate, expiry and scope from rules, the issuer
+     * stamped from the caller's JWT, the sender (presentation) from the list.
+     *
+     * <p>What it deliberately does NOT do, unlike {@link #finishIssue}:
+     * <ul>
+     *   <li>hand the message to the drop-and-count {@code notificationExecutor}.
+     *       The list's own delivery queue sends it, paced and retried, and
+     *       records each outcome on the line;</li>
+     *   <li>send a sender copy. One sender on every line would be messaged once
+     *       per line, the same reason bulk stock has none;</li>
+     *   <li>stamp {@code deliveredAt}: the queue stamps it at the first real
+     *       attempt;</li>
+     *   <li>set {@code batchId}: the voucher report's {@code bulk} filter keeps
+     *       meaning /issue-bulk stock only.</li>
+     * </ul>
+     *
+     * <p>Codes are allocated in one query for the whole list and the vouchers
+     * are only persisted inside the loop, so the inserts batch and no query
+     * runs per line (the bulk-issue lesson).
+     */
+    public List<Voucher> issueForList(UUID tenantId, Merchant merchant, ListTerms terms,
+                                      String senderName, String senderPhone,
+                                      List<ListRecipient> recipients) {
+        List<Voucher> issued = new ArrayList<>(recipients.size());
+        java.util.Iterator<String> codes = allocateUniqueCodes(recipients.size()).iterator();
+        for (ListRecipient r : recipients) {
+            requirePositiveValue(r.amount());
+            IssueTerms one = new IssueTerms(terms.currency(), terms.toBase().apply(r.amount()),
+                    terms.expiresAt(), terms.redeemScope(), terms.excludedMerchantIds());
+            Voucher v = buildVoucher(tenantId, merchant, null, r.assignedUserId(), r.phone(), r.name(),
+                    senderName, senderPhone, null, null, r.amount(), Voucher.VoucherType.SINGLE_USE, 1,
+                    one, codes.next());
+            vouchers.save(v);
+            issued.add(v);
+        }
+        metrics.incVouchersIssued(recipients.size());
+        return issued;
+    }
+
     /** Absent means SINGLE_USE — the overwhelmingly common case.
      *  Package-visible: VoucherPurchaseService applies the same default. */
     static Voucher.VoucherType voucherTypeOrDefault(Voucher.VoucherType type) {
@@ -762,7 +841,7 @@ public class VoucherService {
         v.setExcludedMerchantIds(terms.excludedMerchantIds().isEmpty() ? null : terms.excludedMerchantIds());
         v.setShopId(CallerDetails.currentShopId());
         v.setIssuerUserId(CallerDetails.currentUserId());
-        v.setIssuerPhone(CallerDetails.currentPhoneNumber());
+        v.setIssuerPhone(CallerDetails.currentUnprovenPhoneClaim());
         v.setIssuerEmail(CallerDetails.currentEmail());
         v.setDeliveryChannel(channel);
         v.setCampaignSource(campaign);
@@ -977,8 +1056,10 @@ public class VoucherService {
         // only holderPhone can see, and comparing a live phone claim against ""
         // locked that holder out of viewing and transferring their own voucher.
         // Pinned by VoucherHolderResolutionTest — reverting this line to the raw
-        // column reddens it.
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentPhoneNumber();
+        // column reddens it. The caller's PROVEN phone (FC-77): staff already
+        // passed above on their role, and a token whose phone nobody proved
+        // holds no voucher.
+        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
         String holder = holderPhone(v);
         // Same two properties as the redeem-side check: a null caller phone and a
         // holder-less voucher both refuse, the latter through equals(null). Not
@@ -1008,7 +1089,10 @@ public class VoucherService {
      * </ul>
      */
     private boolean requireCallerMayTransferVoucher(UUID tenantId, Voucher v) {
-        String callerPhone = CallerDetails.currentPhoneNumber();
+        // The PROVEN phone (FC-77). With the raw claim, a merchant admin who made
+        // a SHOP_ADMIN on a customer's number passed here as the HOLDER — no
+        // merchant pin, no STAFF_RECIPIENT guard — and moved the voucher.
+        String callerPhone = CallerDetails.currentProvenPhone();
         if (callerPhone != null && callerPhone.equals(holderPhone(v))) {
             return false;
         }
@@ -1311,7 +1395,10 @@ public class VoucherService {
         boolean staffCaller = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN",
                 "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER");
         if (CallerDetails.hasAnyRole("ROLE_CUSTOMER") && !staffCaller) {
-            String callerPhone = CallerDetails.currentPhoneNumber();
+            // PROVEN, not the raw claim (FC-77): a token mixing CUSTOMER with
+            // another role proves no phone, so it is refused here like any
+            // non-holder.
+            String callerPhone = CallerDetails.currentProvenPhone();
             String holder = holderPhone(v);
             // A voucher with NO holder (bulk stock) refuses a customer bearer too,
             // via equals(null) being false — resolving the holder must not turn
@@ -1991,7 +2078,9 @@ public class VoucherService {
         // guard uses; a staff token with no phone claim cannot be compared and
         // passes, exactly as it does there.
         if (staffActing) {
-            String callerKey = StaffRegistry.compareKey(CallerDetails.currentPhoneNumber());
+            // The raw claim on purpose: a match can only REFUSE, and a staff
+            // member's typed phone is the one they would move it to.
+            String callerKey = StaffRegistry.compareKey(CallerDetails.currentUnprovenPhoneClaim());
             if (callerKey != null && callerKey.equals(StaffRegistry.compareKey(recipient.getPhoneNumber()))) {
                 try {
                     fraud.record(tenantId, null, v.getMerchantId(), null,
@@ -2154,8 +2243,20 @@ public class VoucherService {
                 .map(VoucherService::toResponse);
     }
 
+    /**
+     * The one mapper from a voucher to the API's shape. A PARTNER voucher's code
+     * is withheld here from every caller but SUPER_ADMIN and the holder on their
+     * own customer session, and its last 4 set instead (FC-79, owner decision
+     * 2026-12-08): every read that lists or returns a voucher comes through this
+     * method, so none can show the code by forgetting to hide it. This mapper
+     * cannot know the caller's merchants, so each read edge then keeps the last
+     * 4 only for that merchant's own staff ({@code PartnerVoucherCodes.last4Shown}). An ordinary
+     * voucher maps exactly as before. The partner's own surfaces read the code
+     * from the entity, never from here.
+     */
     public static Dtos.VoucherResponse toResponse(Voucher v) {
-        return new Dtos.VoucherResponse(v.getId(), v.getCode(), v.getStatus().name(),
+        boolean codeWithheld = PartnerVoucherCodes.withheld(v.getPartnerId(), v.getAssigneePhone());
+        return new Dtos.VoucherResponse(v.getId(), codeWithheld ? null : v.getCode(), v.getStatus().name(),
                 v.getVoucherType() == null ? null : v.getVoucherType().name(),
                 v.getMerchantId(), v.getShopId(),
                 v.getBatchId(), v.getCampaignSource(),
@@ -2168,6 +2269,7 @@ public class VoucherService {
                 v.getRedeemedAt(), v.getTransferredAt(), v.getExpiresAt(),
                 v.getTransferredFromUserId(), v.getTransferredFromPhone(),
                 v.getRemainingBalance(), v.getTenantId(),
-                v.getRedeemScope() == null ? null : v.getRedeemScope().name());
+                v.getRedeemScope() == null ? null : v.getRedeemScope().name(),
+                codeWithheld ? PartnerVoucherCodes.last4(v.getCode()) : null);
     }
 }

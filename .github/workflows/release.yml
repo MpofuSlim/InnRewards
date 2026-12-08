@@ -30,9 +30,67 @@ permissions:
   attestations: write
 
 jobs:
+  # The full test suite GATES the image build: the Dockerfile builds with
+  # -DskipTests, and ci.yml is a separate workflow with no ordering
+  # relationship to this one, so without this job a merge can publish, tag and
+  # SBOM an image from a commit whose tests never ran or failed (fleet rule —
+  # market-place and ticketing-system carry the same gate; see CLAUDE.md
+  # "CI/CD & supply-chain integrity"). Observed on the #259 merge: Release run
+  # 331 had exactly one job and pushed sha-30eed84 with no test anywhere in it.
+  #
+  # Deliberately NOT conditioned on the event. A `needs:` on a SKIPPED job
+  # skips the dependent too, so gating this to pushes would stop the build job
+  # running on the pull_request events this workflow is subscribed to for
+  # Dockerfile/pom changes — losing the pre-merge check that the image still
+  # builds. The cost is that a PR touching one of those paths runs the suite
+  # twice (here and in ci.yml); that is rare, and the alternative trades a real
+  # gate for saved minutes.
+  test:
+    name: Test gate
+    runs-on: ubuntu-latest
+
+    steps:
+      # Same pins as ci.yml — dependabot bumps the SHA + version comment
+      # together; keep the two workflows in lock-step on edits.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          # The SAME JDK the Dockerfile builds and runs on (eclipse-temurin:25),
+          # so the tests run on what the image runs. Bytecode still targets 21
+          # through the pom's <release>. Move this, the Dockerfile and ci.yml's
+          # java-version together.
+          java-version: "25"
+          cache: maven
+
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: ${{ runner.os }}-maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-wrapper-
+
+      - name: Bootstrap Maven wrapper (retry transient downloads)
+        run: |
+          for attempt in 1 2 3; do
+            ./mvnw -B -ntp -version && exit 0
+            echo "Maven wrapper bootstrap attempt ${attempt} failed; retrying in $((attempt * 10))s..."
+            sleep $((attempt * 10))
+          done
+          echo "::error::Maven wrapper bootstrap failed after 3 attempts (transient Maven Central download issue)."
+          exit 1
+
+      - name: Build + test + integration-test
+        run: ./mvnw -B -ntp verify
+
   build:
     name: Build, scan, push (loyalty-service)
     runs-on: ubuntu-latest
+    needs: test
 
     steps:
       # Third-party actions pinned to immutable commit SHAs (OWASP A08 —

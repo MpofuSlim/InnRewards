@@ -21,11 +21,22 @@ import java.util.UUID;
  * at, which lets shop-staff endpoints scope results to that outlet without
  * exposing other outlets of the same merchant chain.
  *
- * <p>{@code phoneNumber} is set for CUSTOMER tokens (and any other role that
- * carries the claim). It's the authoritative identifier for "the caller's
- * wallet" — used by P2P transfer to verify the request's {@code fromUserId}
- * actually belongs to the authenticated principal, so a logged-in user can't
- * drain someone else's balance.
+ * <p>{@code phoneClaim} is the token's {@code phoneNumber} claim, AS SENT, on
+ * whatever token carries one. <b>It is not proof the caller holds that
+ * phone</b> (FC-77): user-service puts a phone on staff and business accounts
+ * that nobody proved. A SHOP_ADMIN or MERCHANT_ADMIN types it when creating
+ * shop staff, {@code /auth/register} takes it as typed, and a gate scanner's
+ * session carries one too. So it is read through two accessors, never directly:
+ * <ul>
+ *   <li>{@link #currentProvenPhone()} — the phone the caller is PROVEN to hold,
+ *       or {@code null}. Every ownership decision ("is this wallet, voucher, QR
+ *       or {@code /me} list the caller's own?") uses this one.</li>
+ *   <li>{@link #currentUnprovenPhoneClaim()} — the raw claim, for the few places
+ *       where an unproven phone can only make a check REFUSE more (the
+ *       SELF_EARN, STAFF_RECIPIENT and SELF_CONFIRM guards) or is merely
+ *       recorded (the issuer columns). {@code UnprovenPhoneClaimInventoryTest}
+ *       lists them and fails on a new one.</li>
+ * </ul>
  *
  * <p>{@code userId} is the caller's stable cross-service UUID (JWT {@code
  * userId} claim). It's the primary key for tenant membership — {@code
@@ -47,12 +58,12 @@ import java.util.UUID;
  * {@link MerchantAuthz}, which honours the pin first, would spend that business's
  * merchant-admin grant on the cashier's employer.
  */
-public record CallerDetails(UUID merchantId, UUID shopId, String phoneNumber, UUID userId,
+public record CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUID userId,
                             UUID organizationId) {
 
     /** A caller with no loyalty organization — shop staff, customers, platform staff. */
-    public CallerDetails(UUID merchantId, UUID shopId, String phoneNumber, UUID userId) {
-        this(merchantId, shopId, phoneNumber, userId, null);
+    public CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUID userId) {
+        this(merchantId, shopId, phoneClaim, userId, null);
     }
 
     /**
@@ -85,12 +96,64 @@ public record CallerDetails(UUID merchantId, UUID shopId, String phoneNumber, UU
         return null;
     }
 
-    /** JWT phone claim, or {@code null} when the token doesn't carry one. */
-    public static String currentPhoneNumber() {
+    /**
+     * The phone the caller is PROVEN to hold, or {@code null}. <b>The accessor
+     * for every ownership check</b> — whose wallet, voucher, QR or {@code /me}
+     * list this is (FC-77).
+     *
+     * <p>Only a plain customer's token proves its phone: role set exactly
+     * {@code {CUSTOMER}} ({@link #isPlainCustomer()}, the same rule
+     * {@code TenantContext} uses). That covers every way a customer reaches
+     * loyalty:
+     * <ul>
+     *   <li>user-service's phone-proof sessions (the super app's
+     *       {@code /auth/exchange}, the OTP login), which it mints with the
+     *       roles narrowed to {@code [CUSTOMER]};</li>
+     *   <li>a customer account's own sign-in — user-service creates a CUSTOMER
+     *       only after an OTP, an exchange assertion or an SMS code proved the
+     *       number;</li>
+     *   <li>the {@code loyalty-otp} / {@code loyalty-session} scoped tokens,
+     *       which {@link JwtFilter} turns into {@code ROLE_CUSTOMER} and
+     *       nothing else.</li>
+     * </ul>
+     * Everyone else gets {@code null}: shop staff and merchant admins (a
+     * supervisor types a cashier's phone; {@code /auth/register} takes it as
+     * typed), a GATE_SCANNER session (scan only), and a token mixing CUSTOMER
+     * with any other role. A {@code null} matches nothing, so the caller is
+     * treated as owning no phone; staff keep whatever their ROLE allows.
+     *
+     * <p>Role-set equality, not a deny-list, so a role invented later fails
+     * closed. user-service puts no phone-proof marker on the access token (the
+     * proof is recorded on the refresh family, {@code refresh_tokens.phone_proof},
+     * which no access token carries), so the role set is the only signal there
+     * is.
+     */
+    public static String currentProvenPhone() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (!isPlainCustomer(auth)) return null;
+        String phone = phoneClaimOf(auth);
+        return phone == null || phone.isBlank() ? null : phone;
+    }
+
+    /**
+     * The token's {@code phoneNumber} claim as sent, PROVEN OR NOT, or
+     * {@code null}. <b>Never use it to decide that something is the caller's
+     * own</b> — that is {@link #currentProvenPhone()}.
+     *
+     * <p>Allowed only where an unproven phone can do no harm: a guard that
+     * REFUSES when the caller's phone matches (SELF_EARN, STAFF_RECIPIENT,
+     * SELF_CONFIRM: a staff member's typed phone is still the phone they would
+     * credit themselves on), and stamping who issued or confirmed something.
+     * {@code UnprovenPhoneClaimInventoryTest} lists every such site.
+     */
+    public static String currentUnprovenPhoneClaim() {
+        return phoneClaimOf(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    private static String phoneClaimOf(Authentication auth) {
         if (auth == null) return null;
         Object details = auth.getDetails();
-        if (details instanceof CallerDetails cd) return cd.phoneNumber();
+        if (details instanceof CallerDetails cd) return cd.phoneClaim();
         return null;
     }
 
@@ -161,6 +224,36 @@ public record CallerDetails(UUID merchantId, UUID shopId, String phoneNumber, UU
      */
     public static boolean isPlainCustomer() {
         return isPlainCustomer(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    /**
+     * What kind of token is writing a transaction row, for
+     * {@code loyalty_transactions.posted_by_staff} (V74, FC-78): {@code null}
+     * with no caller (the service-to-service paths and jobs carry no token),
+     * {@code false} for a plain customer ({@link #isPlainCustomer()}) and for a
+     * token that holds no role at all, {@code true} for any other token: a POS
+     * key, a cashier, a shop or merchant admin, InnBucks staff, and a token that
+     * mixes CUSTOMER with another role.
+     *
+     * <p>Read from the verified token only, never from a request, so a customer
+     * cannot set it. It is consulted only on a burn (REDEMPTION) row, and the
+     * burn refuses a caller that is not a plain customer unless it administers
+     * or works for that merchant ({@code MerchantAuthz.requireCallerAdministersMerchant}),
+     * so {@code true} on a merchant's burn means one of that merchant's own
+     * tills, staff or InnBucks wrote it.
+     */
+    public static Boolean currentPosterIsStaff() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()
+                || auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken) {
+            return null;
+        }
+        if (isPlainCustomer(auth)) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .map(org.springframework.security.core.GrantedAuthority::getAuthority)
+                .anyMatch(a -> a != null && a.startsWith("ROLE_"));
     }
 
     /** {@link #isPlainCustomer()} for an explicit authentication. */

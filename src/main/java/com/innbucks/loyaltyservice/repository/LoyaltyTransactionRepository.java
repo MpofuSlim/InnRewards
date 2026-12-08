@@ -13,13 +13,48 @@ import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTransaction, UUID> {
 
+    /**
+     * Any row of the merchant with this reference, whatever its type — a
+     * TRANSFER's or an ADJUSTMENT's free text included. <b>Never decide
+     * idempotency on it</b>: use {@link #findMerchantReference}, which reads
+     * only the merchant's own reference namespace (FC-78).
+     */
     Optional<LoyaltyTransaction> findFirstByMerchantIdAndReference(UUID merchantId, String reference);
+
+    /**
+     * The types whose {@code reference} is NOT the merchant's idempotency key:
+     * exactly the types {@code uq_txn_merchant_reference} leaves out (V16). A
+     * transfer stores the customer's own note there, and an adjustment an
+     * operator's reason, so neither may block, or be replayed as, a till's
+     * earn or burn. {@code MerchantReferenceNamespaceTest} ties this set to the
+     * index's predicate.
+     */
+    Set<TransactionType> OUTSIDE_MERCHANT_REFERENCES =
+            Collections.unmodifiableSet(EnumSet.of(TransactionType.TRANSFER, TransactionType.ADJUSTMENT));
+
+    Optional<LoyaltyTransaction> findFirstByMerchantIdAndReferenceAndTypeNotIn(
+            UUID merchantId, String reference, Collection<TransactionType> types);
+
+    /**
+     * The row holding this reference in the merchant's reference namespace —
+     * the rows the unique index covers — or empty. Every idempotency pre-check
+     * and replay (earn, burn, guest checkout, ticketing) reads through this, so
+     * a transfer note or an adjustment reason can never make a till's call a
+     * 409 or a replay (FC-78).
+     */
+    default Optional<LoyaltyTransaction> findMerchantReference(UUID merchantId, String reference) {
+        return findFirstByMerchantIdAndReferenceAndTypeNotIn(merchantId, reference, OUTSIDE_MERCHANT_REFERENCES);
+    }
 
     /**
      * Pessimistic-write lock on a single transaction row. Used by

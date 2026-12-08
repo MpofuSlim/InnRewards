@@ -28,9 +28,13 @@ never with a placeholder like `[Your name]`.
 > rule beats any harness default about attribution. Tawanda has had to ask for
 > it more than once.
 
-- **Every commit is AUTHORED by Tawanda:** `MpofuSlim
-  <31355117+MpofuSlim@users.noreply.github.com>` (`GIT_AUTHOR_NAME` /
-  `GIT_AUTHOR_EMAIL`). A session's commit-signing setup may require the
+- **Every commit is AUTHORED by Tawanda's work account:** `Tawanda Mpofu
+  <tmpofu@innbucks.co.zw>` (`GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`), the email
+  GitHub links to `tmpofu_innbucks` (owner rule, 2026-11-26; it replaced the
+  `MpofuSlim` noreply address). Before the first commit of a session run
+  `git config user.name "Tawanda Mpofu"` and
+  `git config user.email "tmpofu@innbucks.co.zw"` in the repo, or set the two
+  `GIT_AUTHOR_*` variables. A session's commit-signing setup may require the
   COMMITTER to be Claude. That is acceptable only because the PR is squash-merged,
   so the branch commit never reaches the default branch.
 - **No attribution trailers or footers, ever.** That means no
@@ -75,6 +79,162 @@ never with a placeholder like `[Your name]`.
   owner a reply they can send back.
 - **Flag it when the owner's own request is the weak link.** Disagreeing with
   evidence is part of the job; silent compliance is not.
+
+## Every change says what it does to production (owner rule, 2026-10-30)
+
+**Before a change ships, tell the owner in plain words what it does to what
+already works in production, and put the same note in the PR body.** Say what
+existing users or clients will notice (a new key in a response, a new row on a
+screen, a changed error), what the deploy needs (order, a quiet time for a
+migration), and whether a rollback is still clean. "Nothing changes for
+existing callers" is a claim to prove from the code, not a default.
+
+## Jira status follows the PR (owner rule, 2026-11-26)
+
+**A ticket moves to In Progress when work on it starts, to Testing when its PR
+is ready for review, and to Done when the PR is merged and every check on
+master's merge commit passes. A Bug waits for the owner's own test before
+Done, and the owner moves it.**
+
+- **We call the review step "Testing"** (owner decision, 2026-11-26, as on the
+  team's other boards), in messages, PR bodies and tickets. Until the TIC
+  status itself is renamed in Jira's workflow it still reads "In Review
+  (QA/UAT)"; that is the same status. Renaming it is a Jira admin change: check
+  afterwards that the reassign-to-Tawanda automation still fires.
+- **InnRewards tickets go on the Foundry Console board (FC), never on Ticketize
+  (TIC)** (owner rule, 2026-12-08). Ticketize is for ticketing work only
+  (events, bookings, seats, scanning, ticket payments). Marketplace, InnRewards
+  and the Foundry console with its users and customer support all go on FC.
+  FC uses the same transition ids (31 In Progress, 41 Testing, 51 Done) and a
+  Bug's key is FC-NNN ("Fix … (FC-NNN)"). Older tickets already on TIC stay
+  where they are.
+- **In Progress** (id 31): as soon as the work starts (the owner's go on the
+  build list), before any code. Don't wait to be asked.
+- **Testing:** as soon as the PR is open and ready (not a draft). In TIC the
+  transition is named "Testing" (id 41) and leads to the status Jira shows as
+  "In Review (QA/UAT)". A transition's name is not its target status: look it
+  up with `listJiraIssueTransitions` and pick it by the status it leads to.
+- **Done** (id 51), for a Task or Story: only once the PR is merged AND CI,
+  Release and Qodana are green on the merge commit (`gh api
+  "repos/MpofuSlim/InnRewards/actions/runs?head_sha=<sha>"`). A merge
+  whose master run is red stays in Testing until it is fixed. Done does not
+  wait for the EC2 deploy.
+- A Jira automation reassigns a ticket that enters Testing to the "Tawanda"
+  account. That is expected; leave it.
+- **A bug found and fixed in a session gets its own ticket** (owner rule,
+  2026-11-26), even when nobody asked for one: a TIC **Bug** with what breaks,
+  who sees it, where it was found, the cause and how it was proved, the fix's
+  PR, and the deploy. Raise it when the fix starts, then In Progress, then
+  Testing with the PR. **A Bug is never moved to Done by Claude on its own**
+  (owner rule, 2026-11-26): it stays in Testing after the merge and the green
+  master, and the owner moves it, or tells Claude to, once they have tested
+  the fix on staging and it works. Say in the merge message that it is
+  waiting on their test. Put
+  the key in the PR title, and word the title and the squash commit as a fix
+  ("Fix … (TIC-NNN)"), never as a feature. A fix with no ticket leaves no
+  trace on the board of what broke. TIC-117 (Paynow's TLS reset) is the
+  example.
+
+## From idea to done: the workflow (owner rule, 2026-12-01)
+
+**Every piece of work goes through the same stages, in this order.** This
+section is the map. Stages with their own section here point to it; the rest of
+the rules are below.
+
+1. **Intake.** Work comes from four places: Tawanda, a frontend requirement doc,
+   a bug found in a session, or a red pipeline on `master`.
+2. **Triage.** Sort the request into build / build differently / don't build /
+   not ours ("Be critical", above). Get Tawanda's go on the build list before any
+   code.
+3. **Ticket.**
+   - **A Task or Story** has:
+     - a summary: the plan code and a plain title, e.g. `BE-A8: Aisles in a row
+       and a stand name on a section`;
+     - **Done when**: the result anyone can check;
+     - **Why**: who needs it, what breaks without it, and which request asked
+       for it, with its date;
+     - the service(s), size (S = up to 3 days), epic and phase;
+     - the deploy order, when there are several services;
+     - labels, the parent epic, and **Blocks** links.
+   - **A Bug** records:
+     - what breaks and who sees it;
+     - where it was found;
+     - the cause, and how it was proved;
+     - the fix's PR;
+     - the deploy.
+4. **In Progress** as the work starts ("Jira status follows the PR").
+5. **Build** on `feature/<short-kebab-description>`, cut from the latest
+   `master`.
+   - **Commits are authored by `Tawanda Mpofu <tmpofu@innbucks.co.zw>`**, with
+     no attribution trailers.
+   - Set `GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`: a `git -c user.name=…` flag
+     loses to them when the environment already sets them. Check
+     `git log -1 --format='%an <%ae>'` before you push.
+   - Migrations are additive, and an applied one is never edited.
+   - The tests ship with the change. A fix comes with a test that fails without
+     it.
+   - **Add or update this file's section for the feature:**
+     - what was built and why, with Tawanda's decisions and their dates;
+     - the rules that must not be broken;
+     - the deploy order and the rollback;
+     - the tests that pin it.
+6. **PR.**
+   - Open it ready for review, through the REST API
+     (`gh api repos/MpofuSlim/InnRewards/pulls --method POST`), never as a draft.
+   - **Body sections:** What, Why, **What it does to production**, Deploy order,
+     Rollback.
+   - **Title:** the ticket key in it. Word a Bug's title as a fix:
+     `Fix … (TIC-NNN)`.
+   - **When several PRs are open,** trial-merge them to find an order without
+     conflicts.
+   - Move the ticket to **Testing**.
+7. **Watch the PR until it is merged.**
+   - **CI red:** find the root cause and fix it. One re-run at most. Never skip,
+     disable or quarantine a test.
+   - **Review comments:** do the small asks; take design asks to Tawanda as a
+     proposal.
+   - **Merge:** squash only, and automatically: as soon as every check on the
+     PR's head is green, merge it, with no need to wait for Tawanda's go (owner
+     rule, 2026-12-02, every repo).
+8. **After the merge.**
+   - **Check every run on the merge commit:**
+     `gh api "repos/MpofuSlim/InnRewards/actions/runs?head_sha=<merge sha>"`.
+   - **Green:** deploy to STAGING yourself at once, with no need for Tawanda
+     (owner rule, 2026-12-02: "run it on staging from now on...no need for my
+     intervention"), then tell Tawanda what was deployed, the rollback and the
+     checks. Give Tawanda the PRODUCTION commands to run. Move a Task or Story to Done. A Bug
+     waits for Tawanda's staging test.
+   - **Red:** fix forward in a new PR.
+     - A red image scan on a new OS CVE is fixed by raising that package's
+       minimum version in the Dockerfile, with the CVE named in the comment above
+       it.
+     - A library CVE is fixed by the pom override.
+9. **Frontend guides.** Any merged change that alters what a client calls gets
+   one Markdown guide per client app:
+   - name the app at the top;
+   - one file per app; several tickets for the same app may share one;
+   - mark every request field Required, Optional or Conditional (give the
+     condition), and give its default;
+   - use the real hosts, never a placeholder;
+   - **deliver the guides to the frontend lead, Sedrick Nyanyiwa, in his Slack
+     DM**: upload the files with a short note signed as Tawanda, then give
+     Tawanda the message link.
+
+   A change with no client surface needs no guide; say so. A Markdown file
+   Tawanda asks for directly (a process doc, a summary) is sent as asked.
+10. **Deploy:** the k3s cell runs pinned images; note the pin, `set image deployment/loyalty-service` to `sha-<full merge sha>`, `rollout status`, and check Flyway where there is a migration ("Deploying loyalty-service after a merge").
+    - **Staging: Claude runs it** (owner rule, 2026-12-02), with the functional
+      checks the PR lists, on
+      `innbucks-ticketing-staging`, through the Remote Control folder on Tawanda's
+      Mac: `ssh -o BatchMode=yes innbucks-ticketing-staging 'kubectl -n ticketing
+      set image deployment/loyalty-service "*=ghcr.io/mpofuslim/loyalty-service:sha-<full merge sha>"'`,
+      then `rollout status` and Flyway where there is a migration.
+      Nothing else on the box changes without Tawanda's yes, and no secret is
+      ever printed.
+    - **Production: Tawanda runs it**, from the commands Claude hands over, at a
+      quiet time, never during a live event or a big on-sale.
+    - New features stay switched off in production until staging has proved
+      them.
 
 ## Files for the owner: Markdown only for the frontend (owner rule, 2026-10-29)
 
@@ -236,8 +396,9 @@ market-place, innbucks-loans).** Ids are always generated and propagated;
 ## Deploying loyalty-service after a merge
 
 > [!IMPORTANT]
-> **Every time a PR merges to `master`, output the exact deploy commands** —
-> a standing expectation, as in `ticketing-system`.
+> **Every time a PR merges to `master` and its runs are green, deploy it to
+> STAGING yourself and output the exact PRODUCTION commands** — a standing
+> expectation (owner rule, 2026-12-02), as in `ticketing-system`.
 
 The cell runs every Deployment **pinned** to a `sha-<commit>` tag or an
 `@sha256:` digest, never `:latest`. So **`kubectl rollout restart` deploys
@@ -436,6 +597,96 @@ out: they describe the token, not a role.
 membership check is skipped. And `/loyalty/public/**` is untouched: it never
 consulted `TenantContext` at all.
 
+## Only a customer's token proves its phone — ownership reads the PROVEN phone (FC-77, owner decision 2026-12-08)
+
+> [!IMPORTANT]
+> **The `phoneNumber` claim on a fleet token is not proof the caller holds
+> that phone.** Every "is this the caller's own?" decision (wallet, voucher, QR,
+> `/me`) reads `CallerDetails.currentProvenPhone()`, which answers only for a
+> plain customer's token and is `null` for everyone else. The raw claim,
+> `CallerDetails.currentUnprovenPhoneClaim()`, is for guards that can only
+> REFUSE on a match and for stamps, nothing else.
+
+**What broke (found in review, 2026-12-08).** user-service puts a phone on staff
+and business accounts that nobody proved: a SHOP_ADMIN or MERCHANT_ADMIN types it
+when creating shop staff (`ShopStaffService.buildStaff`), and `/auth/register`
+takes it as typed. Every ownership check here compared that claim. So a shop
+supervisor who made a SHOP_USER on a customer's number (with their own email)
+read that customer's live voucher codes in every tenant through
+`GET /loyalty/users/me/vouchers` and `GET /loyalty/vouchers/users/by-phone/{phone}/active`;
+a merchant admin who made a SHOP_ADMIN on it passed the strict owner check on
+`POST /loyalty/transfer` and on voucher transfer (as the HOLDER: no merchant pin,
+no STAFF_RECIPIENT guard) and moved the customer's points and vouchers; and a
+ticketing gate-scanner session (role GATE_SCANNER, scan only) read its number's
+vouchers and wallet.
+
+**The rule (owner decision, 2026-12-08).** Only a token that proves a phone may
+use it for ownership: a plain customer token, role set exactly `{CUSTOMER}`
+(`CallerDetails.isPlainCustomer`, the same role-set equality as `TenantContext`,
+ignoring `SERVICE_*` / `TIER_*` / `VERIFIED` / permission codes). That covers:
+- user-service's phone-proof sessions (`/auth/exchange`, the OTP login), whose
+  roles it narrows to `[CUSTOMER]` at the mint;
+- a customer account's own sign-in: user-service creates a CUSTOMER only after
+  an OTP, an exchange assertion or an SMS code proved the number;
+- loyalty's `loyalty-otp` / `loyalty-session` scoped tokens, which `JwtFilter`
+  turns into `ROLE_CUSTOMER` and nothing else.
+
+**There is no phone-proof marker on the access token** (read in user-service,
+2026-12-08): `AuthService.buildResponse` records the proof on the REFRESH family
+(`refresh_tokens.phone_proof`) and narrows the roles, and `JwtUtil.generateToken`
+mints no claim for it. So the role set is the only signal; if user-service ever
+adds a marker claim, prefer it and keep the role rule beside it.
+
+- **Where the proven phone is read:** `UserService.requireCallerOwns` (points
+  transfer, transfer-QR issue, QR consume), `requireCallerOwnsOrIsAdmin`'s owner
+  branch (`GET /users/{id}/transactions`), `requireCallerMayRedeemForPhone`'s
+  owner branch (`POST /loyalty/redeem`), `VoucherService`'s view, transfer and
+  customer-redeem holder checks, `VoucherController.requireCallerMayListPhoneVouchers`,
+  `QrService.callerMaySee` (transfer-QR status), every `/loyalty/users/me/**`
+  read (`MeController.requirePhone`), `LoyaltySessionController.exchange`,
+  `FraudService`'s auto-block (only a plain customer is ever blocked) and
+  `VoucherGuessGuard`'s lockout key (a non-plain token is keyed by its account).
+- **Where the raw claim stays, on purpose:** SELF_EARN (`TransactionService`),
+  STAFF_RECIPIENT on a staff-acting voucher transfer, SELF_CONFIRM on a cash/card
+  voucher confirmation, and the stamps (`issuer_phone` on vouchers and purchase
+  orders, the cash confirmer, `created_by_phone` on a voucher list). A staff
+  member's typed phone is the one they would credit themselves on, and a match
+  there can only refuse.
+- **Never read the claim around the accessors**: not `CallerDetails.phoneClaim()`,
+  not `JwtUtil.extractPhoneNumber` outside `JwtFilter`. The old
+  `currentPhoneNumber()` is gone so a caller has to choose.
+- **What staff see now:** `/me/**` answers a staff, business or gate token `400
+  NO_PHONE_CLAIM` ("/me endpoints require a customer session with a phoneNumber
+  claim"), the same code a phone-less token always got; a SHOP_USER looking up
+  the number on their own account gets the list with `code: null` like any other
+  number; staff and mixed tokens are `NOT_WALLET_OWNER` / `NOT_VOUCHER_OWNER` on
+  transfer, QR consume and voucher transfer as a holder. Staff who are also
+  customers do those things from the super app, on their customer session.
+  Admin bypasses (`requireCallerOwnsOrIsAdmin`'s admin roles, the merchant-pinned
+  admin voucher transfer, the burn's staff roles) are unchanged.
+- **Tills are untouched.** A POS key's token carries no phone; a cashier or
+  supervisor burns, redeems, lists by phone and marks viewed through the STAFF
+  branches (roles + `MerchantAuthz`), which never read the phone. The POS guide
+  v2.4 tests pass unchanged.
+- **Stated residuals, user-service's to close:** a business account that gained
+  CUSTOMER (`mayAlsoBeCustomer`) and then has its business role withheld by a
+  service suspension mints `[CUSTOMER]` on its password sign-in; and an admin
+  can `setRoles` an account to `[CUSTOMER]` alone. Either is a plain customer
+  token on a phone typed at creation.
+- **Rule not to break:** a new ownership decision uses `currentProvenPhone()`.
+  A new raw read must be a refusing guard or a stamp, listed with its reason.
+- **Deploy:** loyalty-service alone, no migration. Rollback is a clean
+  `set image` (and reopens the hole).
+- Pinned by `ProvenPhoneTest`, `UnprovenPhoneClaimInventoryTest` (every raw read
+  by file; fails on a new one), `UnprovenPhoneOwnershipTest` (the real
+  `UserService` and `TransferService`), the FC-77 cases in
+  `JwtFilterOtpSessionScopeTest` (real tokens through the filter),
+  `MeStatementAndVouchersTest`, `PhoneVoucherViewTest`, `VoucherTransferStaffTest`,
+  `QrShopAttributionAndStatusTest`, `VoucherRedemptionGuardsTest`,
+  `LoyaltySessionControllerTest`, `FraudServiceAutoBlockTest`,
+  `VoucherGuessGuardTest`, and through the real chain `MeControllerSecurityTest`
+  and `VoucherControllerSecurityTest`.
+
 ## The fraud auto-block may only ever act on the CALLER
 
 `FraudService.record` writes an evidence row and, past the velocity threshold,
@@ -624,7 +875,185 @@ MERCHANT_ADMIN or SHOP_ADMIN read every sibling merchant's figures (and codes).
 - **Not narrowed (yet), deliberately out of this change:** the customer-level
   reads (`/reports/user/**`, `/reports/points/user/**`), which show a customer's
   activity across the tenant, and the merchant / rule / campaign / invoice
-  LISTS outside `/reports`.
+  LISTS outside `/reports`. Their voucher CODES are narrowed since FC-79
+  (next section); the rows still are not.
+
+## Another merchant's voucher code is never shown, logged or rebuilt (FC-79, owner's go 2026-12-08)
+
+**A voucher code is a bearer credential: whoever holds it can spend it.** So a
+staff caller sees a code only for a voucher of a merchant it may read
+(`MerchantAuthz.readableMerchants`); read-only platform access sees none and
+cannot rebuild one; and no log line, Sentry breadcrumb or trace span carries
+one. Who may call each read is unchanged. A hidden code is `code: null`, the
+value already documented; the one new key is a partner voucher's `codeLast4`
+(below), absent from the JSON wherever it is null.
+
+- **What leaked (each checked against the code, 2026-12-08):**
+  - `GET /vouchers/users/by-phone/{phone}/active`, `GET /reports/user/{id}` and
+    `/reports/user/phone/{phone}` list every live voucher the customer holds in
+    the TENANT, and a tenant holds merchants of several businesses. The by-phone
+    list hid codes from SHOP_USER only, the dashboards from nobody, so a merchant
+    or shop admin read every sibling business's codes.
+  - The fraud feed is narrowed by the row's `merchant_id`, which is the till that
+    REFUSED the code. A WRONG_MERCHANT, NOT_ASSIGNEE or partner-off-the-API row
+    carries the real code of another merchant's live voucher (or another tenant's
+    partner voucher).
+  - The access log printed `POST /vouchers/codes/{code}/viewed` (the app calls it
+    every time it shows a voucher), `/reports/vouchers/detail/{code}` and `?q=`
+    whole; `JwtFilter` and `TenantContext` WARNs print the path; the server
+    span's `http.url` tag is the raw path. INFO lines are Sentry breadcrumbs.
+  - `loyalty-reports:read` got `code: null`, but the voucher report's `q`
+    matched the code column (substring, 4+ characters) and `sort=code` was
+    allowed: about a thousand requests rebuilt a code.
+- **The rule lives in `security/VoucherCodeVisibility`.** `null` readable
+  (SUPER_ADMIN, TENANT_ADMIN, PLATFORM_ADMIN) keeps every code; on the phone
+  list the caller's own PROVEN phone (`CallerDetails.currentProvenPhone()`,
+  compared exactly as `requireCallerMayListPhoneVouchers` compares it) keeps
+  every code, which is how a customer sees its own. **A staff token's phone
+  claim unlocks nothing**: it is no proof the caller holds that phone (FC-77),
+  so a supervisor looking up "their own" number still sees only its merchants'
+  codes. Never key a code decision on `currentUnprovenPhoneClaim()`. Everything
+  else of a hidden voucher (value, balance, expiry, merchant) stays.
+- **On the by-phone list it runs AFTER `requireCallerMayListPhoneVouchers`,
+  and only when that check let the codes through** (`WITH_CODES`). The
+  ownership check is untouched, a cashier's lookup is unchanged and costs no
+  merchant query, and the phone-ownership rule can change without touching this.
+- **Fraud:** `ReportingService.recentFraud(tenant, scope)` resolves the codes on
+  the page in ONE query (`VoucherRepository.findOwnersByCodeIn`: code, merchant,
+  partner, any tenant, codes are unique) and shows a code only when its
+  voucher's merchant is in scope. A code that is no voucher (a guess, an unpaid
+  pay-at-redeem code) is withheld too: nothing says whose it is. A partner
+  voucher's code is withheld from everyone but SUPER_ADMIN, with
+  `voucherCodeLast4` only when the scope holds the voucher's merchant (below).
+  SUPER_ADMIN asks nothing; a null scope that is not
+  SUPER_ADMIN (TENANT_ADMIN, PLATFORM_ADMIN, read-only access) now costs that one
+  query, for the partner rule.
+- **Logs: `util/RequestPaths`.** `forLog(path[, query])` masks
+  `/vouchers/codes/<x>` always, `/reports/vouchers/detail/<x>` unless it is a
+  UUID (an id is no credential), and the query parameters `q`, `code` and
+  `voucherCode` (whole name only, so `tenantCode` stays readable), plus the
+  personal-data parameters as before. Used by `HttpAccessLogFilter`, `JwtFilter`,
+  `TenantContext` and `TracingConfig.voucherCodeFreeHttpUrl` (an
+  `ObservationFilter` that rewrites every observation's `http.url`). **A new
+  place that writes a request path anywhere but the response goes through it.**
+  Lines already in the log store keep their codes until retention drops them.
+- **Withheld codes stay withheld** (`ReportsPermissions.codesWithheld()`):
+  `reportFilters` reads it once on the request thread and leaves the code column
+  out of `q`; `ReportsPermissions.refuseCodeSortWhenWithheld` answers `sort=code`
+  (any case, any position) with `400 "Validation failed"`, `data.sort`, on the
+  four voucher reports (before anything is read) and `GET /vouchers?status=`.
+  SUPER_ADMIN, whose `*` carries the permission, searches and sorts as before.
+- **A PARTNER voucher's code reaches SUPER_ADMIN and its holder only (owner
+  decision, 2026-12-08: "hide them, show the last 4").** A partner voucher is
+  `vouchers.partner_id` set (V62), the same test the redeem gate uses: it is paid
+  into holding through the partner, goes to the customer from us, and is spent
+  only through the partner, so nobody on our side needs the whole code but the
+  platform owner and the holder (who reads it in their app).
+  - **One rule, `security/PartnerVoucherCodes.withheld(partnerId, holderPhone)`**,
+    read off the STORED voucher and the caller's token: false for an ordinary
+    voucher, for SUPER_ADMIN, and for a plain customer whose PROVEN phone
+    (`currentProvenPhone()`, matched through `PhoneSpellings`) is the holder's.
+    True for everyone else: the escrow merchant's own MERCHANT_ADMIN and
+    SHOP_ADMIN, other merchants, TENANT_ADMIN, read-only access, a staff token
+    carrying the holder's phone (FC-77), and a job with no caller.
+  - **Applied in the two mappers every read goes through**, so no read can show
+    it by forgetting: `VoucherService.toResponse` (the by-phone list, both
+    dashboards, `GET /vouchers?status=`, `/me/vouchers`, every issue, purchase
+    and transfer answer) and `ReportingService.toDetail` (report rows, the
+    detail, the CSV); plus the fraud feed (above). The partner's own surfaces
+    (generate, inquire, redeem) read the code from the entity and are unchanged:
+    the till still prints a POS sale's code. The staging-only, unauthenticated
+    `GET /loyalty/public/customers/{phone}/vouchers` is no proof of anything, so
+    it shows a partner voucher with neither the code nor the last 4; the
+    holder's code is on `/me/vouchers`.
+  - **The last 4 go to the escrow merchant's own staff ONLY (FC-79 follow-up,
+    owner decision 2026-12-08).** `codeLast4` on `VoucherResponse` and
+    `VoucherDetail`, `voucherCodeLast4` on the fraud row, each the LAST
+    component and `@JsonInclude(NON_NULL)`, so a response without them carries
+    no new key. The CSV appends a `codeLast4` column at its end, written
+    `****8368` so a spreadsheet keeps the zeros, blank on every other row.
+    - **Who:** a caller whose readable merchants (`MerchantAuthz.readableMerchants`)
+      hold the voucher's merchant, i.e. that merchant's own MERCHANT_ADMIN and
+      SHOP_ADMIN: `PartnerVoucherCodes.last4Shown(readable, merchantId)`. A
+      `null` readable (every merchant) is nobody's own staff, so it is false.
+    - **Everyone else gets neither the code nor the last 4:** another merchant's
+      admin, read-only access, TENANT_ADMIN / PLATFORM_ADMIN, a staff token
+      carrying the holder's phone, a job with no caller, and the public staging
+      surface. SUPER_ADMIN and the holder still get the whole code; the till's
+      by-phone view (SHOP_USER, POS keys) still gets neither
+      (`withoutCodeOrLast4`), exactly POS guide v2.4. The first ruling (#273)
+      gave the last 4 to everyone the code was withheld from; a read-only
+      account or another business had no use for it.
+    - **Where it is decided:** the two mappers cannot know the caller's
+      merchants (a MERCHANT_ADMIN's are a database read), so they set the last 4
+      wherever they withhold a partner code and every READ EDGE strips it unless
+      `last4Shown`: `VoucherCodeVisibility` (`limit` on the by-phone list and
+      both dashboards, `onReadableList` on `GET /vouchers?status=`),
+      `ReportingController.forCaller` (the four voucher reports and the detail;
+      the operator report passes `null`), the CSV's `last4Merchants` argument
+      (the tenant, merchant and shop exports pass the readable set; the operator
+      export and the old 10-argument overload pass none, so they fail closed),
+      the fraud feed's scope, and an unconditional `withoutLast4` on
+      `/me/vouchers` and the public staging list. Issue, purchase and transfer
+      answers never carry a partner voucher. **A new read of a `VoucherResponse`
+      or `VoucherDetail` decides the last 4 at its edge the same way.**
+    - `withoutCode()` keeps the last 4; `withoutLast4()` drops only it;
+      `withoutCodeOrLast4()` drops both.
+  - **The search never matches a partner code except for SUPER_ADMIN**: with
+    the last 4 in hand, a substring search would rebuild the rest a digit at a
+    time. `reportFilters` adds `partner_id IS NULL` beside the code predicate.
+  - **Never log the last 4 beside anything that rebuilds the code**, and never
+    compute it from a request: `PartnerVoucherCodes.last4` of the stored code.
+  - **Residual, stated: `sort=code`** is still allowed for a TENANT_ADMIN /
+    PLATFORM_ADMIN tenant-wide list that mixes partner and ordinary vouchers, so
+    a partner voucher's position among visible codes bounds its code. **Left as
+    it is by owner decision (2026-12-08)**: refusing it would change those
+    callers' sort. If that is ever revisited, the fix is extending
+    `refuseCodeSortWhenWithheld` to any caller but SUPER_ADMIN.
+- **A purchase order's response withholds the code from shop staff when it was
+  SENT to the holder's phone (owner decision, 2026-12-08: "hide the code when it
+  went to the phone").** `VoucherPurchaseService.forCaller`, on create, the poll,
+  confirm-cash and confirm-card (there is no staff list of orders; support's
+  order lines never carried a code). Shop staff = `isShopStaffOnly()` (SHOP_USER
+  or SHOP_ADMIN not also MERCHANT_ADMIN or SUPER_ADMIN), which a POS key is.
+  "Sent" is read off the STORED voucher: a holder phone and a channel other than
+  NONE (an absent channel delivers), the conditions under which issue sends the
+  message. With `deliveryChannel: NONE` (POS printing), or no holder phone,
+  nothing is sent and the response is the only way the code reaches the buyer,
+  so it stays. **Once the voucher has been TRANSFERRED (`transferredAt` set,
+  FC-79 follow-up, owner decision 2026-12-08) shop staff lose the code whatever
+  the channel**: a transfer gives the new holder a new code, and the order still
+  points at the voucher, so a cashier re-polling a printed (NONE) voucher's
+  order would otherwise read the new holder's code. Merchant admins and
+  SUPER_ADMIN are unchanged. No `codeLast4` here: it is the partner rule's.
+- **Tills:** nothing a till reads changes. A POS key token is SHOP_USER, which
+  already got `code: null` on the by-phone list; redeem, earn, burn and checkout
+  are untouched. A supervisor's own sign-in (SHOP_ADMIN) now gets `null` for
+  ANOTHER merchant's voucher, which guide v2.4 §6.2 already says the till
+  refuses with WRONG_MERCHANT; its `code` row reads "null for a SHOP_USER
+  caller", so the next guide version should add "or another merchant's
+  voucher" (a supervisor gets a partner voucher's `codeLast4` only for its own
+  merchant). A cashier's purchase response no longer carries the code of a
+  voucher sent to the recipient's phone, nor of one since transferred; a
+  printed (NONE) voucher's still does until it is transferred.
+- **Deploy:** loyalty-service alone, no migration. Rollback is a clean
+  `set image`.
+- Pinned by `VoucherCodeOtherMerchantTest` (both reads through the real
+  handlers), `VoucherControllerSecurityTest` (the by-phone list through the real
+  chain), `VoucherCodeReportExposureTest` (fraud, search, sort),
+  `VoucherCodeSortRefusalTest` (the 400 and its Swagger examples),
+  `RequestPathsTest`, `RequestPathLoggingGuardTest` (no log call in main
+  code prints a raw `getRequestURI()` / `getQueryString()`),
+  `HttpAccessLogVoucherCodeTest`, `TracingHttpUrlVoucherCodeTest`; for partner
+  codes `PartnerVoucherCodesTest` (the rule), `PartnerVoucherCodeReadsTest`
+  (by-phone, dashboards, by status, the till's view, through the real handlers
+  and mapper), `PartnerVoucherCodeReportsTest` (rows, detail, CSV, fraud,
+  search), `PartnerVoucherCodeReportControllerTest` (the last 4 on the reports
+  and the detail, per caller), the partner case in `PublicTestControllerTest`
+  and `PartnerVoucherFlowIT.aPartnerVouchersCode_*` (end to end on Postgres:
+  the escrow admin gets the last 4, a reader and another business's admin get
+  neither); for purchases `PurchaseCodeForShopStaffTest` (sent, printed and
+  transferred).
 
 ## Reports and the invoice run cost a fixed number of queries, not one set per merchant (V59)
 
@@ -803,7 +1232,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V71**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V74**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -1065,7 +1494,8 @@ that, returning one row per tenant the caller has transacted with:
   readable via `/loyalty/users/me/wallet`, which is keyed by phone, not by
   projection — the two endpoints answer different questions and an empty
   `accounts` does not imply an empty wallet.
-- A token with no `phoneNumber` claim (any staff token) is a `400
+- A token that is not a customer session — no `phoneNumber` claim, or any
+  staff, business or gate token whatever phone it carries (FC-77) — is a `400
   NO_PHONE_CLAIM` rather than an empty list, so a mis-aimed caller is told the
   endpoint isn't for them instead of being shown a plausible "you have nothing".
 - No gateway change was needed: the existing `loyalty-service-route`
@@ -1877,9 +2307,13 @@ the batch. It is checked in the service because a `@Max` cannot read config.
 
 **Owner decision (2026-09-18): one `VoucherResponse` shape on every surface, the
 issuing staff member's identity included, because this cell is staging.** There
-is deliberately NO per-audience redaction, so `GET /loyalty/vouchers`, the
-customer wallet views and the unauthenticated `/loyalty/public/**` endpoints all
-serve the same record.
+is deliberately NO per-audience redaction of the PEOPLE on it, so `GET
+/loyalty/vouchers`, the customer wallet views and the unauthenticated
+`/loyalty/public/**` endpoints all serve the same record. The CODE is the
+exception, decided per caller since FC-79 (another merchant's, a partner
+voucher's with `codeLast4` for its own merchant's staff only, a purchase sent
+to the phone or transferred, to shop staff): see "Another merchant's voucher
+code is never shown".
 
 - **Three distinct people can appear on one voucher and the console must not
   conflate them.** The **assignee** holds it (`assignedUserId` / `assigneePhone`
@@ -1951,6 +2385,144 @@ existed: its fallback case passes `SMS` and asserts WhatsApp was tried.
   lie V48 retired the DELIVERED *status* for, surviving one field over. It now
   stamps only when a send is genuinely attempted: not `NONE`, and a holder phone
   present.
+
+## Vouchers issued to a list of named people (V73, FC-64, owner's go 2026-12-08)
+
+**`POST /loyalty/vouchers/lists` (multipart: a CSV `file` with columns `phone`,
+`amount`, optional `name`, plus `reference`, `merchantId`, `currency`,
+`senderName`, `senderPhone`) issues one voucher per line, assigned to that
+line's phone and name, and queues each voucher's message.** `GET
+/loyalty/vouchers/lists/template` is the layout, `GET .../lists/{listId}` the
+list with every line's voucher id and message state (`QUEUED` / `SENT` with
+the channel / `FAILED` with a code and reason), `POST .../{listId}/resend`
+queues the failed messages again. Same roles as `/issue` (MERCHANT_ADMIN,
+SHOP_ADMIN, SUPER_ADMIN; never a cashier or a customer). `VoucherListService`,
+`VoucherListCsv`, `VoucherListDeliveryJob`, `VoucherListController`. No gateway
+change: `/loyalty/**` already routes here.
+
+- **Same issue rules as `/issue`, resolved once per list.**
+  `VoucherService.prepareListTerms` runs the merchant's object-level authz, the
+  escrow refusal, the currency allowlist (`UNSUPPORTED_CURRENCY`) and the FX
+  rate in force (`NO_FX_RATE`, through ONE `ExchangeRateService.toBaseConverter`
+  read), the expiry from rules and the redeem scope (V72), BEFORE the file is
+  read. `VoucherService.issueForList` then builds every voucher through the same
+  `buildVoucher` as `/issue` (signed per code, USD worth frozen at that one
+  rate, issuer stamped from the JWT, sender from the list), codes allocated in
+  one query. Fees need nothing: they are priced at invoicing from the vouchers,
+  as for every voucher.
+- **All or nothing.** Every line is validated first (`VoucherListCsv`): phone
+  valid for the cell and stored canonical E.164, amount above 0 with at most 2
+  decimals (no sign, no thousands separator) and fitting `NUMERIC(19,4)`, name
+  at most 200 characters with no line break or invisible character, each phone
+  once (the duplicate names EVERY line it is on). Any bad line is one `400
+  LIST_INVALID` with `data.errors` = `[{line, field, message}]` and
+  `data.lineCount`, and nothing is created: no voucher, no holder, no list.
+  File-level refusals have their own codes (`LIST_FILE_REQUIRED`,
+  `LIST_FILE_UNREADABLE` for non-UTF-8 or an unclosed quote,
+  `LIST_HEADER_INVALID`, `LIST_EMPTY`, `LIST_TOO_MANY_ROWS`). Line numbers are
+  PHYSICAL lines (header = 1, blank lines and quoted breaks counted), unlike the
+  shop-upload parser. An unknown column is refused, not ignored, so a misspelt
+  `nmae` never drops every name silently; a blank header cell (a spreadsheet's
+  trailing column) is ignored only while every value under it is blank, else
+  the line is refused. A quote opens a quoted value only at the START of a
+  field: `5" pizza` is a value, and cannot swallow the lines after it.
+- **The row cap** is `loyalty.voucher.list-max-rows`
+  (`LOYALTY_VOUCHER_LIST_MAX_ROWS`), **default 200 until the WhatsApp gateway
+  team confirms our 24-hour message limit** (owner, 2026-12-08), hard maximum
+  1000 whatever it says (`VoucherListService.HARD_MAX_ROWS`, boot WARN above
+  it), non-positive = 200.
+- **The reference is the idempotency key**: `(tenant, merchant, reference)` is
+  UNIQUE (`uq_voucher_lists_reference`). After the authz and BEFORE the sender,
+  the terms or the file, `lockReference` (a transaction-scoped advisory lock) serialises two
+  uploads of one reference, and a reference already used RETURNS that first list
+  (`200`, `replayed: true`), issuing nothing whatever the second file holds. A
+  refused list stores nothing, so its reference stays free for the corrected
+  file. **The file is read only after all of that**: the controller hands the
+  multipart part to the service unread (`VoucherListService.Upload`), so an
+  unauthorised caller, a replay or a refused currency never has its bytes read.
+- **The sender phone is checked before anything is read or written**: at most
+  32 characters (`sender_phone VARCHAR(32)` on every voucher), on one line, else
+  `400 LIST_SENDER_PHONE_INVALID`. Unchecked, a longer one failed at the flush
+  as the 409 "the original may already have succeeded" for a list that issued
+  nothing. Like `/issue`, a sender phone that is not a valid number is stored
+  as typed, never refused. Never "fix" a race by catching the unique violation: it aborts the
+  Postgres transaction.
+- **Holders are found or created in a batch**
+  (`UserService.findOrCreatePendingAll`): existing projections, registered
+  phones and MAIN wallets are each one `IN` query; a new phone takes
+  `lockPhoneForCreate` in phone order (the concurrent-create rule), then one
+  re-read, then inserts. So the statements that grow with the list are the
+  inserts and one create lock per NEW phone. `VoucherListPostgresIT` pins that a
+  list of 40 known people runs the same number of queries as a list of 5.
+- **List vouchers are not bulk stock.** They carry no `batch_id` and no new
+  column, so the voucher report's `bulk` filter keeps meaning `/issue-bulk`
+  only; the list's lines point at the vouchers (`voucher_list_rows.voucher_id`,
+  unique). `/issue` and `/issue-bulk` are unchanged.
+- **No sender copy** (one sender on every line would be messaged once per
+  line, the bulk-issue reason); the sender still names the gift in each
+  holder's message. A line whose phone equals the sender's reads "your voucher
+  is ready", as `/issue` does for a self-issued voucher.
+- **Delivery is a database queue, never the drop-and-count pool.**
+  `VoucherListDeliveryJob` (`@SchedulerLock voucherListDelivery`, every
+  `fixed-delay` 15s, at most `batch-size` 20 lines a tick, stops starting sends
+  after `run-budget` 2m) claims each due line with ONE conditional UPDATE that
+  counts the attempt and LEASES it (`lease` 5m), reads the voucher, sends with
+  NO transaction open through `NotificationGateway.sendNow` (WhatsApp, then
+  SMS; synchronous, the outcome returned instead of logged and dropped), and
+  records the outcome in another short transaction: SENT with the channel, or
+  QUEUED again after `first-retry` 1m doubling to `max-retry` 30m with the
+  last error on the line, until `max-attempts` 5, then FAILED
+  `DELIVERY_FAILED`. Every state change is a conditional UPDATE on the line's
+  current status, so a resend and the sender never overwrite each other.
+  - **Only the send is a send failure.** A message that went out but whose
+    SENT could not be recorded never reaches the failure path (which would send
+    the code again on every attempt left): it is logged at ERROR, counted on
+    `loyalty.voucher_list.delivery.errors{kind=record_sent}`, and the lease
+    decides (sent once more after it, the at-least-once case below).
+  - **One bad line never blocks the queue.** A line whose handling throws is
+    caught per line, counted on `loyalty.voucher_list.delivery.errors{kind=line}`
+    (both registered at 0; alert on any increase), and moved on in its own
+    transaction: one attempt counted, its next try pushed out by the backoff, or
+    FAILED `DELIVERY_FAILED` past max-attempts. Without it the line stayed the
+    oldest due and every list behind it waited for ever.
+  **At least once, stated:** a pod that dies between the send and the record
+  sends that line again after the lease.
+- **The code is read from the voucher at send time and stored nowhere else.**
+  A voucher transferred since issue (its holder phone no longer the line's) is
+  FAILED `VOUCHER_MOVED` and NOT sent (the code went to someone else); one
+  revoked, used up or expired is FAILED `VOUCHER_NOT_LIVE`, and so is one past
+  its `expiresAt` that still reads ISSUED because the expiry sweep has not
+  reached it. Resend queues only
+  `DELIVERY_FAILED` lines. No response, log or row carries a code; a recorded
+  reason has long digit runs masked.
+- **`deliveredAt`** is stamped at the FIRST attempt (`stampDeliveredIfUnset`,
+  a bulk update so it never takes the voucher's version from a redemption),
+  keeping V48's meaning "dispatch was attempted at T". Rare residual: a
+  redemption saving the voucher at that same instant can write it back to null.
+- **The tick is off in the test profiles** (`list-delivery.enabled: false`);
+  a test drives `sendDue()` itself.
+- **Its Spring tests add no application context, and must not.** Every
+  distinct set of `@MockitoBean`s / `@TestPropertySource`s is a cached context
+  with its own connection pool; the first version of this PR added two, and
+  CI's Testcontainers Postgres refused the eleventh pool (`FATAL: sorry, too
+  many clients already`) in unrelated classes. `VoucherListControllerSecurityTest`
+  therefore mocks nothing beyond `ControllerSecurityTestBase` (sharing the plain
+  security tests' context) and `VoucherListPostgresIT` mocks only
+  `UserServiceClient` (sharing the Postgres ITs'), building its own
+  `NotificationGateway` and `VoucherListDeliveryJob` over plain client mocks. A
+  new Spring test should reuse an existing annotation set the same way.
+- **Multipart failures are 4xx now** (`GlobalExceptionHandler`): a file over
+  the servlet's multipart limit is `413`, a body that is not multipart a `400`.
+  Both used to hit the catch-all's 500 (the shop CSV upload too).
+- **Deploy:** loyalty-service alone. V73 adds two tables and an index, nothing
+  else. Rollback is a clean `set image`: the old build ignores the tables, and
+  lines still QUEUED then wait (no message) until the new build is back.
+- Pinned by `VoucherListCsvTest` (every refusal), `VoucherListServiceTest`
+  (order, idempotent reference, all or nothing, cap), `VoucherListDeliveryJobTest`
+  (claim, guards, retry, backoff), `NotificationGatewaySendNowTest`,
+  `VoucherListControllerSecurityTest` (roles, multipart binding, the 400 body)
+  and `VoucherListPostgresIT` (issue, queue, status, retries, resend, replay,
+  nothing issued on a bad line, the query count, the CHECKs).
 
 ## Vouchers are PAID FOR before they exist (V47)
 
@@ -2419,6 +2991,8 @@ invent its own.
   `isWellFormedNumeric` returns false for them and that must never be read as
   "typo".
 - **Never log a voucher code.** It is a bearer credential. Log the voucher id.
+  A request path or query that can carry one is logged through
+  `RequestPaths.forLog` (FC-79).
 - **JavaScript clients must keep `code` a string** — 16 digits exceed 2^53.
   The Swagger descriptions and the FE guide both say so.
 
@@ -2582,9 +3156,10 @@ character-identical.
     voucher report row, the detail, both CSV exports and the fraud feed (whose
     rows carry the REAL code of live vouchers: wrong merchant, not the
     assignee, a blocked holder) return `code: null` to a holder
-    (`ReportsPermissions.codesWithheld()`). SUPER_ADMIN keeps codes: its `*`
-    wildcard puts the permission in its token too, so "holds the permission"
-    alone must never be the redaction test.
+    (`ReportsPermissions.codesWithheld()`). Nor can a holder rebuild one: the
+    report's `q` skips the code column and `sort=code` is a 400 (FC-79).
+    SUPER_ADMIN keeps codes: its `*` wildcard puts the permission in its token
+    too, so "holds the permission" alone must never be the redaction test.
   - **No customer-level read.** `/reports/user/**`, `/reports/points/user/**`,
     `/users/{id}/transactions` and the by-phone voucher list stay closed: one
     person's activity is support work, which has its own logged surface. So
@@ -2627,9 +3202,12 @@ Each is now closed:
   now comes back with `code: null` for them (`requireCallerMayListPhoneVouchers`
   → `PhoneVoucherView.WITHOUT_CODES`). The customer supplies the code at the
   till from their own WhatsApp, SMS or app, and that is what proves they are
-  there. The owner of the phone is checked FIRST, so a cashier looking up their
-  own number sees their own codes. Admin roles still see codes: they can list
-  every code in the tenant through `GET /loyalty/vouchers?status=` anyway.
+  there. The owner of the phone is checked FIRST, by the PROVEN phone (FC-77):
+  a cashier's account phone was typed by their supervisor, so a cashier looking
+  up that number gets it without codes like any other; they see their own codes
+  in the super app. Merchant and shop admins see the codes of their own
+  merchants' vouchers only (FC-79, "Another merchant's voucher code is never
+  shown").
 - **Transfer is closed to SHOP_USER.** It re-points a voucher's rotated code at
   a phone the caller names, so a cashier could send any customer's voucher in
   the tenant to an accomplice. The holder transfers their own. An admin acting
@@ -2767,7 +3345,10 @@ together.
   the 7-arg one only keeps the pre-phone canonical shape compiling. Pinned by
   `PhoneKeyedRedemptionTest`, `RedemptionServiceTest`, `PhoneKeyedBurnIT` and
   `EligibilityDeferralIT`.
-- **A replayed redemption belongs to the customer it debited.** A repeat with the
+- **A replayed redemption belongs to the customer it debited** — and, since
+  FC-78, to the till that wrote it: the same caller, the same shop, or, for a
+  token with no shop, a burn a business or staff token wrote (`posted_by_staff`,
+  V74; section "A till's reference is the till's own" below). A repeat with the
   same `(merchant, reference)` replays the original — but it used to answer with
   the REQUEST's account's balance without ever comparing it with the stored
   REDEMPTION's `userId`, so a staff caller could resend a known reference with
@@ -2872,9 +3453,12 @@ phone came from a real payment; on this path no payment exists.
   `STAFF_RECIPIENT`) rolls the burn back. `TillSplitCheckoutIT` pins it against
   real Postgres.
 - **`reference` is the idempotency key for both legs** (the burn stores
-  `reference + ":redeem"`). A resend for the same customer returns the original
-  checkout with `replayed: true`, moves nothing and sends no second message;
-  another customer gets `409 DUPLICATE_REFERENCE`. With no reference the server
+  `reference + ":redeem"`). A resend for the same customer from the same till
+  (the same caller, or another key, login or merchant admin at the same shop:
+  the token's shop, else the one in the URL) returns the
+  original checkout with `replayed: true`, moves nothing and sends no second
+  message; another customer, another shop, or a row that is not a checkout's own
+  leg gets `409 DUPLICATE_REFERENCE` (FC-78, below). With no reference the server
   generates one (`SHOP-<uuid>`), so a resend is a second sale.
 - **Both rows carry the path's shop**, including a merchant or super admin's
   burn, which has no shop on its token.
@@ -2884,7 +3468,8 @@ phone came from a real payment; on this path no payment exists.
 **`POST /loyalty/shops/{shopId}/balance-lookup` (`{ "phoneNumber" }`) tells a
 till what a customer can pay with points there, before the checkout.**
 `TillBalanceService`. Same roles and shop pin as guest checkout: both go
-through `ShopController.requireTillShop`, so they cannot drift.
+through `ShopController.requireTillShop`, so they cannot drift (including the
+merchant admin's ownership check, FC-93, below).
 
 - **Read-only, deliberately.** It never creates a projection or a wallet and
   never calls `spendabilityOf`, which heals and can register a phone through
@@ -2931,6 +3516,232 @@ backend could not refund through the API. `TillReversalGuard`, before
   its row lock: none of them changes after the row is written, so no race.
   `loyalty.till.pos_key_reversal{outcome}` counts allowed / not_own / too_old.
 - Pinned by `TillBalanceAndPosReversalIT` (real JWTs and Postgres).
+
+## A merchant admin uses the till only at its own business's shops (FC-93, 2026-12-08)
+
+**A caller whose token names neither a merchant nor a shop must administer the
+shop's merchant (`MerchantAuthz.requireCallerAdministersMerchant`) before
+`POST /loyalty/shops/{shopId}/guest-checkout` or `/balance-lookup` reads or
+writes anything about a customer.** `ShopController.requireTillShop` used to
+load the shop in the caller's tenant and pin only a token with a `merchantId` or
+`shopId` claim. A MERCHANT_ADMIN carries neither (it acts for its organization),
+and a tenant can hold merchants of several businesses (see "Tenant-wide reports
+are narrowed"). So business A's admin, at business B's shop, read any phone's
+points and account status, and ran a cash-only checkout that credited points B
+is invoiced for: only a checkout with a points part reached the burn's own
+merchant check. Owner's go, 2026-12-08.
+
+- **Who is checked, and how:**
+  - a token with NEITHER claim: a MERCHANT_ADMIN passes for a merchant its
+    organization owns, else `403 NOT_MERCHANT_OWNER` "You can only act on
+    merchants you administer."; SUPER_ADMIN is exempt inside `MerchantAuthz`;
+    an unowned merchant (`organization_id IS NULL`) is SUPER_ADMIN's only, as
+    everywhere else; a merchant admin acting for no organization is refused;
+  - a shop-staff token with no claims (a SHOP_ADMIN or SHOP_USER whose
+    user-service row carries no loyalty merchant) is refused the same way. It
+    used to reach every shop of the tenant;
+  - a token WITH a claim (a merchant-wide POS key, a store key, a cashier, a
+    supervisor, a promoted shop admin) keeps today's pins and codes exactly
+    (`SHOP_NOT_OWNED`, `NOT_SHOP_MEMBER`) and costs no extra query.
+- **The check comes before anything else in the handler**: no customer read, no
+  staff-registry pre-load, no checkout, no balance. The 404 for an unknown shop
+  still comes first (the shop is loaded to learn its merchant).
+- **A brand tenant run by one business sees no difference**: its admin's
+  organization owns every merchant under the brand. A till acting on its own
+  merchant's shops sees no difference either, so POS guide v2.4 is unchanged; its
+  §1.2 already says a MERCHANT_ADMIN may only name merchants its business owns
+  (`NOT_MERCHANT_OWNER`).
+- **The other till endpoints were already scoped, and stay as they are:**
+  `POST /loyalty/transactions` (the controller), `POST /loyalty/transactions/{id}/reverse`
+  (`TransactionService.doReverse`), `POST /loyalty/redeem` (`RedemptionService`),
+  `POST /loyalty/vouchers/redeem` (`requireMayRedeemAt` on the staff path),
+  `POST /loyalty/vouchers/{id}/revoke`, `POST /loyalty/qr/issue` and
+  `/qr/status` (`QrService`), `GET /loyalty/transactions/my-shop?shopId=`
+  (`requireCallerMayReadShop`), voucher issue, purchase and lists. The rest
+  take no shop or merchant (`by-phone/{phone}/active`, `codes/{code}/viewed`,
+  `redemption-rate`). **A new till endpoint that takes a shop or merchant from
+  the URL or body goes through `requireTillShop` or `MerchantAuthz` too.**
+- **Not changed, stated:** the shop metadata reads (`GET /loyalty/shops`,
+  `/loyalty/shops/{id}`, `/loyalty/shops/merchant/{merchantId}`) still show a
+  merchant admin every shop of the tenant (names and addresses, no customer
+  data). Narrowing them is its own change.
+- **Deploy:** loyalty-service alone, no migration. Before it, check
+  `SELECT count(*) FROM merchants WHERE organization_id IS NULL;`: a merchant
+  admin using the till at such a merchant's shop is refused from now on, as it
+  already is on every other merchant-admin write there. Rollback is a clean
+  `set image` (and reopens the hole).
+- Pinned by `TillShopMerchantScopeTest` (the real `MerchantAuthz`, every token
+  shape), `ShopControllerSecurityTest` (`merchant_admin_*`, the real chain) and
+  `TillMerchantShopScopeIT` (real JWTs and Postgres; fails on the old code with
+  a 201 at the other business's shop).
+
+## A till's reference is the till's own: no customer can plant one (FC-78, 2026-12-08)
+
+**`(merchant_id, reference)` is the till's idempotency key. Only the till that
+wrote a row (the same caller, a caller of the same shop, or, for a till whose
+token names no shop, any business or staff token's row) may have it replayed,
+and a customer's own strings never enter that namespace.** Before this, a customer could write into it, and the till's replay
+trusted whatever it found there:
+
+- A plain customer calls `POST /loyalty/redeem` at any merchant of their tenant
+  (a customer is not pinned to a merchant) for a cent, or an amount that rounds
+  to 0.0000 points, with `reference` = the till's NEXT receipt number (they are
+  sequential). The till's real burn for that receipt then "replayed": 200
+  "Points redeemed", the customer's `transactionId`, nothing debited. Every visit.
+- The same burn under `<receipt>:redeem` made the till's guest checkout answer
+  `replayed: true` with neither leg run, so the points part was free. A QR earn or
+  a transfer note of the customer's under `<receipt>` did the same (the replay
+  accepted any non-REDEMPTION type for the earn leg).
+- A transfer `reason` (stored as both legs' `reference`), a QR scanner's
+  `reference`, or a customer's redeem reference made ANOTHER customer's till earn
+  a 409, which the POS guide tells a till to treat as "already landed": that
+  customer silently earned nothing. Or a burn a 409.
+
+**The fix (owner's go on the outline, 2026-12-08).** One additive migration
+(V74, below); the `reference` column, its index and every response field a till
+reads are unchanged, and nothing in POS guide v2.4 changes.
+
+1. **A replay answers only the till that wrote the row**
+   (`MerchantReferences.replayableByCaller`), for the same customer as before:
+   - **the same poster** (`postedByCaller`: the row's `posted_by` equals the
+     caller's `userUuid`; NULL equals NULL, which is the service-to-service
+     paths). A POS key's tokens all carry the key's id, a cashier's their account;
+   - **or the same shop** (`atCallersShop`: the row's non-null `shop_id` equals
+     the `shopId` on the caller's token). **This half is load-bearing (owner
+     review, 2026-12-08):** POS guide v2.4 §2.4 says that during a key rotation
+     "both work in between", so a retry can go out under the new key, or under
+     another cashier's login at the same till. A 409 there would be read, per
+     §6.4, as "nothing was debited, use a new reference" for a burn that DID
+     debit: the till would burn twice. A customer's row never carries a shop
+     (their token has none), so a planted row still never replays for a till;
+   - **or, for a caller whose token names NO shop, a row a business or staff
+     token wrote** (`staffWrittenForShoplessCaller`: the row's
+     `posted_by_staff` is TRUE). That caller is a merchant-wide POS key that
+     named no shop (§2.2), a MERCHANT_ADMIN or SUPER_ADMIN (§6.4), and its burn
+     rows have `shop_id` NULL, so neither half above matched a retry under a
+     rotated key or by another admin: a 409, and a double burn when the till
+     followed §6.4. **Owner decision (2026-12-08): close it without changing the
+     guide** (so not "a merchant key must name a shop"), and never accept a
+     possible double debit. The burn has already refused a caller that does not
+     administer or work for the merchant (`requireCallerAdministersMerchant`), so
+     a TRUE row there is one of that merchant's own tills, staff, or InnBucks.
+     A caller with a shop on its token keeps the shop rule, marker or not.
+
+   Applied to the burn replay (`RedemptionService`, all three halves), the
+   checkout replay (`ShopCheckoutService.replay`: the earn leg PURCHASE or
+   CARD_PAYMENT, the burn leg REDEMPTION, the only types a checkout writes; same
+   poster, or same SHOP, where the shop is the token's, else the one in the URL,
+   because both legs of every checkout carry the URL's and a token with a shop
+   may only check out there (`requireTillShop`). No marker half: a checkout
+   always has its shop, and another shop's checkout under the receipt is a 409.
+   By shop the earn leg must also be `TYPED_PHONE`, because a QR earn carries the
+   shop that ISSUED the QR and, before this fix, a reference its scanning
+   customer chose) and the
+   ticketing earn replay (`TicketingLoyaltyService.earn`: an earn, for the same
+   phone's account, same poster; its rows carry no shop, so there is no shop
+   half there). A mismatch is the existing `409 DUPLICATE_REFERENCE` "transaction
+   with this merchant reference already exists", never a new code.
+
+   Which till rows carry a shop: a burn stamps the token's `shopId`
+   (`RedemptionService`, JWT path), so a shop key, a merchant key's token that
+   names a shop, SHOP_USER and SHOP_ADMIN (user-service always gives shop staff a
+   shop) all do. Both checkout legs always carry the path's shop.
+2. **A customer's own string is stored as `C:<loyalty user id>:<value>`**
+   (`MerchantReferences.customerScoped`: readable up to 61 characters, else
+   `C:<id>:#` + the value's SHA-256 in base64url, 83 characters, so it always
+   fits the VARCHAR(100)). It covers a plain customer's redeem `reference`
+   (`CallerDetails.isPlainCustomer()` on the JWT path, the public-test surface
+   included), the `reason` stored in place of a missing reference, and every QR
+   scanner's `reference` (always the scanner's, whatever their role: it is never
+   the issuing merchant's). The customer's own retry finds its own row and
+   replays; a till never sends that shape. The prefixed value is what history,
+   reports and the shop feed show, which tells a merchant reconciling receipts
+   that the row was the customer's, not a till's. Don't strip it for display.
+3. **`loyalty_transactions.posted_by_staff` (V74), on every new row**: TRUE
+   when written under a business or staff token (any ROLE besides exactly
+   CUSTOMER: a POS key, a cashier, a shop or merchant admin, InnBucks staff, a
+   token mixing CUSTOMER with another role), FALSE under a plain customer's token
+   or one holding no role, NULL with no token (the S2S paths, jobs) and on every
+   row written before V74. `CallerDetails.currentPosterIsStaff()` is the one
+   source, read from the verified token; every writer (earn, burn, reversal,
+   adjustment, both transfer legs) stamps it. A NULL row keeps the poster and
+   shop rules only, so a burn a customer planted before the deploy still never
+   replays. Only the burn replay reads it.
+4. **The namespace is the index's, by type.** Every idempotency pre-check and
+   replay reads `LoyaltyTransactionRepository.findMerchantReference`, which leaves
+   out `OUTSIDE_MERCHANT_REFERENCES` (TRANSFER, ADJUSTMENT): exactly the types
+   V16's `uq_txn_merchant_reference` leaves out (`MerchantReferenceNamespaceTest`
+   ties the two). So a transfer note, an operator's adjustment reason or a
+   reversal's `REV-…` no longer refuses or replays a till's earn or burn.
+   Transfers still store their note as `reference` (it shows in history).
+
+**Rules not to break:**
+- A replay compares the customer AND who wrote the row (poster, shop, or the
+  marker for a shopless till), never `(merchant, reference, customer)` alone.
+- `posted_by_staff` comes from the verified token only
+  (`CallerDetails.currentPosterIsStaff()`), never from a request field, and
+  every `new LoyaltyTransaction()` stamps it (`PostedByStaffWriterSitesTest`
+  counts them). A writer that forgot it would leave NULL (the till's rotated-key
+  retry 409s again); one that took it from the body would let a customer set it.
+- The marker means anything only on a burn the caller was authorised to make at
+  that merchant. Don't read it on a path that skips
+  `requireCallerAdministersMerchant`, and don't let it override a token's shop.
+- Never write a customer-chosen string raw into `reference` on a type the index
+  covers. A new customer-reachable writer goes through `customerScoped`.
+- A new pre-check or replay reads `findMerchantReference`. The any-type
+  `findFirstByMerchantIdAndReference` is for tests and display, never an
+  idempotency decision.
+
+**Accepted, stated:**
+- **A shopless till's burn written BEFORE V74 has no marker**, so its retry
+  under another key or admin after the deploy is still the 409. That needs a
+  retry spanning the deploy with a different `userUuid`; the same key's retry
+  replays (same poster).
+- **A shopless staff caller replays any staff-written burn of that customer
+  at that merchant under the reference**, another shop's included: it has no
+  shop to tell them apart, and the burn is the merchant's own either way.
+- **Pre-existing, not changed here:** a MERCHANT_ADMIN reaches
+  `guest-checkout` and `balance-lookup` on any shop of its TENANT
+  (`requireTillShop` checks the tenant, and a cash-only checkout reaches no
+  `requireCallerAdministersMerchant`). The checkout replay now answers such a
+  caller on the URL's shop, which tells it no more than `balance-lookup` already
+  does. A follow-up for the owner.
+- **Rows a customer planted before this deploy stay in the namespace.** A till
+  meeting one now gets a 409 for that receipt (a nuisance, never a free replay).
+  The S2S paths post with no token, and a phone-session customer's token has no
+  `userUuid`, so both are NULL: a legacy plant under a ticketing `<booking>:redeem`
+  or a payment-service `SHOP-<uuid>:redeem` would still replay there. Finding
+  plants: `SELECT … FROM loyalty_transactions WHERE type = 'REDEMPTION' AND
+  points_delta > -1 AND shop_id IS NULL` (a 0-point or sub-point burn from no till).
+- Every user-service token carries `userUuid`. A staff token without one would
+  share the NULL poster with the S2S paths.
+- **Not changed here:** voucher redemption references (`voucher_redemptions`,
+  their own `(merchant, reference)`). A customer may redeem their own voucher under
+  a till's next receipt; the till's later redeem of that voucher under it replays
+  the customer's use, whose `value` is what that use took, so a till that applies
+  the returned value gives nothing extra; another voucher under it is a 409. A 0-point burn is
+  still accepted (an amount that rounds to 0 points). Both are follow-ups for the
+  owner.
+
+**Deploy:** loyalty-service alone. V74 adds one nullable BOOLEAN with no default
+and no backfill (catalogue only, no table rewrite, `lock_timeout` 10s so it
+fails fast instead of queueing every earn and burn behind a long transaction).
+**Rollback** is a clean `set image`: the old build ignores the column and reads
+a `C:` row as an ordinary reference nobody sends. Only a customer's retry
+spanning the rollback would not find its own row; rows the old build writes
+have the marker NULL, which the new build treats like pre-V74 rows.
+
+Pinned by `ReferencePlantingTest` (burn, checkout, earn and QR; every planting
+case fails on the old code, the till's own retry and the S2S replay still
+replay, a retry under another key of the same shop replays, another shop's is a
+409, a QR earn at the till's shop is not a checkout's earn; a shopless key's
+retry under the rotated key and another merchant admin's retry replay once, a
+customer's burn marked FALSE or from before V74 is still a 409 for them, and a
+shopless token's checkout replays on the URL's shop and is a 409 at another),
+`ReferencePlantingIT` (the same end to end against Postgres, the stamped marker,
+plus the ticketing bridge), `MerchantReferencesTest` (the rules and
+`currentPosterIsStaff`), `PostedByStaffWriterSitesTest` and
+`MerchantReferenceNamespaceTest`.
 
 ## A voucher is worth its face value, ONCE — MULTI_USE is retired
 
@@ -3202,6 +4013,14 @@ that, so each refuses:
 
 Never add a path that issues, moves or spends an escrow merchant's voucher
 without going through the partner flow.
+
+**Its code is shown to SUPER_ADMIN and the holder only** (FC-79, owner decision
+2026-12-08): the escrow merchant's own staff get `code: null` and its last 4
+(`codeLast4`, FC-79 follow-up the same day), everyone else on our side gets
+neither (read-only reports, other merchants, whole-tenant admins, the fraud
+feed and the CSV outside that merchant), and the report search never matches
+it for them. See "Another merchant's voucher code is never shown"
+above. The partner's own responses are unchanged.
 
 **The till surface and the partner surface share three things, so a change to
 one is a change to both.** `VoucherService.usableAt`, `requireMayRedeemAt` and
@@ -3990,6 +4809,18 @@ Invariants — weakening any needs a deliberate, called-out reason:
 - **Every workflow declares least-privilege `permissions:`.** Default
   `contents: read`; escalate per-job only where needed (`pull-requests: write`
   for dependency-review; `packages/id-token/attestations: write` on Release).
+- **The full test suite gates the image build.** `release.yml`'s `test` job is
+  a `needs:` of the build job, because the Dockerfile builds with `-DskipTests`
+  and `ci.yml` is a SEPARATE workflow with no ordering relationship to this one
+  — so without it a merge can publish, tag and SBOM an image from a commit
+  whose tests never ran. That was live until 2026-11-27: Release run 331 (the
+  #259 merge) had exactly one job and pushed `sha-30eed84` with no test
+  anywhere in the workflow that produced it. Same gate `market-place` and
+  `ticketing-system` carry. It is deliberately NOT conditioned on the event: a
+  `needs:` on a SKIPPED job skips the dependent too, so gating it to pushes
+  would stop the build job running on the `pull_request` events this workflow
+  subscribes to for Dockerfile/pom changes. The cost is that a PR touching one
+  of those paths runs the suite twice; that is the cheaper side of the trade.
 - **Release scans before it pushes, then signs.** Trivy scans the locally-loaded
   image (CRITICAL/HIGH, os+library, `--ignorefile .trivyignore`) and gates the
   push; only then is the image pushed with SLSA provenance + SBOM
@@ -4131,13 +4962,13 @@ gh api repos/MpofuSlim/InnRewards/check-runs/<id>/annotations \
   --jq '.[] | "\(.path):\(.start_line) \(.title) :: \(.message)"'
 ```
 
-Reach for that FIRST. It is already in every run, so it needs neither
+Line numbers drift as the files change; the paths and titles identify a finding. Reach for that FIRST. It is already in every run, so it needs neither
 `upload-result: true` nor a throwaway branch to carry one.
 
-- `VoucherService:1745` — `BigDecimal.ZERO.setScale(4)`. `setScale(int)` throws
+- `VoucherService:1832` (1745 at the triage) — `BigDecimal.ZERO.setScale(4)`. `setScale(int)` throws
   only when rounding is NECESSARY, and scaling the constant zero UP never
   rounds. It keeps the scale uniform with `baseAt`'s other branches. Left alone.
-- `VoucherService:1598` — `balanceAfter == null` "always false when reached".
+- `VoucherService:1685` (1598 at the triage) — `balanceAfter == null` "always false when reached".
   Short-circuit: the disjunct is reached only when `balanceBefore != null`, and
   that branch assigned `balanceBefore.subtract(applied).setScale(...)`.
   Redundant, and kept deliberately — it states the rule ("either side absent
@@ -4165,6 +4996,29 @@ so re-run that sweep on its own rather than trusting an inspection count.
 `Unused import` (`MerchantService:19`, `java.util.Set`) was real and is gone. It
 is a SUGGESTED inspection, NOT in `qodana.starter` — it is reported under
 `Qodana - Problems examples` and is not one of the four.
+
+## The POS integration guide v2.4 is pinned by tests (FC-62, 2026-12-08)
+
+**`PosGuideV24ShapeTest` (no database) and `PosGuideV24ContractIT` (Postgres,
+CI) pin what the POS Integration Guide v2.4, the PDF already sent to till
+partners, promises for every till call** (`/auth/pos/token` excepted, it lives
+in user-service): who may call each endpoint, the request and response field
+names, the request limits it quotes, the success messages, the error codes, a
+same-reference retry that spends nothing, a voucher code read the same with
+spaces or hyphens, voucher uses kept out of the shop feed, and no till endpoint
+documenting a 422.
+
+- **Never edit them to make a change pass.** A failure means the change breaks
+  an integration built from that guide. Keep the promise, or issue a new guide
+  version first and move the tests to it in the same PR, telling Tawanda.
+- A change to a till endpoint (a role, a field, a code, a limit) is a guide
+  change: run both before opening the PR.
+- **The till's text fields stop at the guide's lengths (FC-66, 2026-12-08).** A
+  points reversal `reason` is at most 192 (the ledger stores `"reverse:" +
+  reason` in a 200-character column) and an earn or burn `reference` at most 96
+  (the column holds 100). Longer is a 400 "Validation failed" naming the field.
+  Before the fix a long reason reached the till as a 500 and a long reference as
+  a misleading "already being processed". `TillFieldLengthsTest` pins all three.
 
 ## Local build (no Docker in some sandboxes)
 

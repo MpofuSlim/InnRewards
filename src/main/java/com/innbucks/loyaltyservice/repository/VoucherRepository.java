@@ -37,9 +37,29 @@ public interface VoucherRepository extends VoucherReportQueries, JpaRepository<V
     @Query("select v.code from Voucher v where v.code in :codes")
     List<String> findExistingCodes(@Param("codes") Collection<String> codes);
 
+    /**
+     * {@code [code, merchantId, partnerId]} for every voucher among {@code codes},
+     * in any tenant (codes are unique across the platform). The fraud report uses
+     * it to show a refused code only to the merchant whose voucher it is, and a
+     * partner voucher's code to SUPER_ADMIN only (FC-79). Never call it with an
+     * empty collection.
+     */
+    @Query("select v.code, v.merchantId, v.partnerId from Voucher v where v.code in :codes")
+    List<Object[]> findOwnersByCodeIn(@Param("codes") Collection<String> codes);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT v FROM Voucher v WHERE v.code = :code")
     Optional<Voucher> lockByCode(@Param("code") String code);
+
+    /**
+     * Stamps "dispatch was attempted at {@code at}" on a voucher-list voucher at
+     * its FIRST send attempt (V73), and never moves an earlier stamp. A bulk
+     * update on purpose: it must not take the voucher row's version, or a
+     * redemption running at that moment would fail its optimistic check.
+     */
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Voucher v SET v.deliveredAt = :at WHERE v.id = :id AND v.deliveredAt IS NULL")
+    int stampDeliveredIfUnset(@Param("id") UUID id, @Param("at") Instant at);
 
     /**
      * Moves one voucher to EXPIRED, but only if it is genuinely past its

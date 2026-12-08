@@ -145,17 +145,38 @@ public final class VoucherReportDtos {
                     description = "MERCHANT = spendable only at the merchant that issued it. BRAND = at "
                             + "every merchant of its brand, less that merchant's own exclusions. Frozen "
                             + "when the voucher was issued.")
-            String redeemScope
+            String redeemScope,
+            // FC-79 (owner decision 2026-12-08). APPENDED, like the four above, and
+            // absent from the JSON unless set; the CSV appends the same column at its end.
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(example = "4053", nullable = true,
+                    description = "Present only on a PARTNER voucher whose code this caller may not see "
+                            + "(`code` is then null), and only for that voucher's own merchant's MERCHANT_ADMIN "
+                            + "and SHOP_ADMIN: the code's last 4 characters. Only SUPER_ADMIN sees a partner "
+                            + "voucher's whole code in a report; everyone else gets neither.")
+            String codeLast4
     ) {
         /**
          * The same row with {@code code} null, for a reader who must not hold a
          * bearer credential (read-only platform access). Rebuilt positionally, so
          * it lives beside the component list it mirrors; only {@code code}
          * differs, which {@code VoucherReportDtosWithoutCodeTest} pins component
-         * by component.
+         * by component. {@code codeLast4} is kept: it is set only where a
+         * partner voucher's code was already withheld (FC-79).
          */
         public VoucherDetail withoutCode() {
-            return new VoucherDetail(id, null, status,
+            return withCode(null, codeLast4);
+        }
+
+        /** The same row without {@code codeLast4}: a caller who is not the
+         *  partner merchant's own staff gets no part of a withheld code (FC-79). */
+        public VoucherDetail withoutLast4() {
+            return codeLast4 == null ? this : withCode(code, null);
+        }
+
+        private VoucherDetail withCode(String newCode, String newCodeLast4) {
+            return new VoucherDetail(id, newCode, status,
                     tenantId, merchantId, merchantName, shopId, shopName, templateId, templateName, batchId,
                     issuerUserId, issuerPhone, issuerEmail,
                     receiverUserId, receiverPhone, receiverName,
@@ -164,7 +185,7 @@ public final class VoucherReportDtos {
                     senderName, senderPhone,
                     transferredAt, transferredFromUserId, transferredFromPhone,
                     redemptionCount, redemptions,
-                    paymentMethod, orderRef, remainingBalance, redeemScope);
+                    paymentMethod, orderRef, remainingBalance, redeemScope, newCodeLast4);
         }
     }
 
@@ -199,11 +220,16 @@ public final class VoucherReportDtos {
     ) {
         /** The same report with every row's {@code code} null — see {@link VoucherDetail#withoutCode()}. */
         public VoucherReport withoutCodes() {
+            return mapRows(VoucherDetail::withoutCode);
+        }
+
+        /** The same report with {@code each} applied to every row. */
+        public VoucherReport mapRows(java.util.function.UnaryOperator<VoucherDetail> each) {
             if (vouchers == null || vouchers.getContent() == null) {
                 return this;
             }
             PageResponse<VoucherDetail> rows = PageResponse.<VoucherDetail>builder()
-                    .content(vouchers.getContent().stream().map(VoucherDetail::withoutCode).toList())
+                    .content(vouchers.getContent().stream().map(each).toList())
                     .page(vouchers.getPage())
                     .size(vouchers.getSize())
                     .totalElements(vouchers.getTotalElements())

@@ -149,6 +149,24 @@ class FraudServiceAutoBlockTest {
     }
 
     @Test
+    @DisplayName("FC-77: a token that does not prove its phone blocks nobody, not even the row it names")
+    void aTokenThatDoesNotProveItsPhone_blocksNobody() {
+        // A customer token that also wears another role (a sales agent's portal
+        // sign-in, a gate session) carries a phone nobody proved for loyalty, so
+        // it does not say who the caller is. Only a plain customer is blocked.
+        for (String other : new String[] {"ROLE_SALES_AGENT", "ROLE_GATE_SCANNER", "ROLE_EVENT_ORGANIZER"}) {
+            var auth = new UsernamePasswordAuthenticationToken("caller", null,
+                    List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"), new SimpleGrantedAuthority(other)));
+            auth.setDetails(new CallerDetails(null, null, victim.getPhoneNumber(), victim.getId()));
+            SecurityContextHolder.getContext().setAuthentication(auth);
+
+            recordAttempt(victim.getId());
+
+            assertThat(victim.getStatus()).as(other).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        }
+    }
+
+    @Test
     @DisplayName("a staff-operated till never blocks anyone")
     void staffCaller_blocksNobody() {
         // The velocity signal is keyed by DEVICE. At a till the device is the

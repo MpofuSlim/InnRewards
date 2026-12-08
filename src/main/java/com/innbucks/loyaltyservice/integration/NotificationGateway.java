@@ -430,6 +430,42 @@ public class NotificationGateway {
         return sb.append(".").toString();
     }
 
+    /** The channel that accepted a message sent through {@link #sendNow}. */
+    public enum SentVia { WHATSAPP, SMS }
+
+    /**
+     * WhatsApp first, SMS fallback, SYNCHRONOUSLY, and the outcome is RETURNED
+     * rather than logged and swallowed: the channel that accepted the message,
+     * or a {@link NotificationDeliveryException} naming why both refused. For a
+     * caller that records each outcome itself and retries — the voucher-list
+     * delivery queue (V73) — never for a request thread, and never for a
+     * caller holding a transaction.
+     *
+     * <p>The exception's message carries the two clients' reasons (an HTTP
+     * status, "unreachable"), never the message text or the phone.
+     */
+    public SentVia sendNow(String phone, String message, String ref) {
+        if (phone == null || phone.isBlank() || message == null || message.isBlank()) {
+            throw new NotificationDeliveryException("No phone or no message to send");
+        }
+        String whatsAppReason;
+        try {
+            whatsApp.sendCustomNotification(phone, message);
+            return SentVia.WHATSAPP;
+        } catch (RuntimeException e) {
+            whatsAppReason = e.getMessage();
+            log.warn("{} WhatsApp failed for {}, falling back to SMS: {}", ref, MsisdnMasking.mask(phone),
+                    e.getMessage());
+        }
+        try {
+            sms.sendSms(phone, message, ref);
+            return SentVia.SMS;
+        } catch (RuntimeException e) {
+            log.warn("{} failed on both channels for {}: {}", ref, MsisdnMasking.mask(phone), e.getMessage());
+            throw new NotificationDeliveryException("WhatsApp: " + whatsAppReason + "; SMS: " + e.getMessage(), e);
+        }
+    }
+
     /** WhatsApp first, SMS fallback; logs name {@code what} and a masked phone only, never the text. */
     private void send(String phone, String message, String ref, String what) {
         try {

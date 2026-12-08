@@ -620,8 +620,11 @@ public class Dtos {
                                   + "CARD_PAYMENT earns (400 REFERENCE_REQUIRED without it) so every sale "
                                   + "earn reconciles against a receipt; optional for other types and for "
                                   + "the QR flow. Unique per merchant — a duplicate replays as 409 "
-                                  + "DUPLICATE_REFERENCE rather than double-earning.")
-            String reference
+                                  + "DUPLICATE_REFERENCE rather than double-earning. At most 96 characters "
+                                  + "(POS guide v2.4).")
+            // At most 96 (FC-66): the column holds 100, and a longer value used to fail at the
+            // insert and read back as a misleading "already being processed".
+            @Size(max = 96) String reference
     ) {}
 
     public record TransactionResponse(UUID id, TransactionType type, BigDecimal amount,
@@ -687,9 +690,11 @@ public class Dtos {
                                   "redemption (e.g. the booking id). A repeat redeem with the same " +
                                   "(merchant, reference) for the SAME customer replays the original instead of " +
                                   "debiting the wallet again, so a retry can't double-spend; the same reference " +
-                                  "for a DIFFERENT customer is 409 DUPLICATE_REFERENCE. Omit for one-off " +
-                                  "redemptions.")
-            String reference,
+                                  "for a DIFFERENT customer, or one a customer or another shop's till posted, is 409 " +
+                                  "DUPLICATE_REFERENCE. A CUSTOMER's reference is kept as their own " +
+                                  "(`C:<loyalty user id>:<reference>`), never the merchant's. Omit for one-off " +
+                                  "redemptions. At most 96 characters (POS guide v2.4).")
+            @Size(max = 96) String reference,
             @Schema(example = "5.0000", nullable = true,
                     description = "Currency value to redeem (e.g. $5.00 off), expressed in `currency`. When " +
                                   "present the server converts it to USD, then to a whole-points debit at the " +
@@ -1113,7 +1118,41 @@ public class Dtos {
                                                   + "the holder. Show it beside the merchant name: a till "
                                                   + "listing a customer's vouchers cannot otherwise tell "
                                                   + "which of them it may accept.")
-                                  String redeemScope) {
+                                  String redeemScope,
+                                  // FC-79 (owner decision 2026-12-08). Appended last; absent
+                                  // from the JSON unless set, so no response gains a key.
+                                  @com.fasterxml.jackson.annotation.JsonInclude(
+                                          com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                  @Schema(example = "8368", nullable = true,
+                                          description = "Present only on a PARTNER voucher whose code this caller "
+                                                  + "may not see (`code` is then null), and only for that "
+                                                  + "voucher's own merchant's MERCHANT_ADMIN and SHOP_ADMIN: the "
+                                                  + "code's last 4 characters, to tell the customer's vouchers "
+                                                  + "apart on a support call. Only SUPER_ADMIN and the holder, on "
+                                                  + "their own customer session, see a partner voucher's whole "
+                                                  + "code; everyone else gets neither. Absent from every other "
+                                                  + "response.")
+                                  String codeLast4) {
+
+        /** The component list before {@code codeLast4} — kept so callers built
+         *  against it compile; no last 4 (null). */
+        public VoucherResponse(UUID id, String code, String status, String voucherType,
+                               UUID merchantId, UUID shopId, UUID batchId, String campaignSource,
+                               UUID assignedUserId, String assigneePhone, String assigneeName,
+                               String senderName, String senderPhone,
+                               UUID issuerUserId, String issuerPhone, String issuerEmail,
+                               int usesRemaining, BigDecimal value, String currency, BigDecimal baseValue,
+                               Instant issuedAt, Instant deliveredAt, Instant viewedAt,
+                               Instant redeemedAt, Instant transferredAt, Instant expiresAt,
+                               UUID transferredFromUserId, String transferredFromPhone,
+                               BigDecimal remainingBalance, UUID tenantId, String redeemScope) {
+            this(id, code, status, voucherType, merchantId, shopId, batchId, campaignSource,
+                    assignedUserId, assigneePhone, assigneeName, senderName, senderPhone,
+                    issuerUserId, issuerPhone, issuerEmail, usesRemaining, value, currency, baseValue,
+                    issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
+                    transferredFromUserId, transferredFromPhone, remainingBalance, tenantId, redeemScope,
+                    null);
+        }
 
         /** The component list before {@code tenantId} — kept so callers built
          *  against it compile; the tenant reads as unknown (null). */
@@ -1155,9 +1194,29 @@ public class Dtos {
         /** Copy with the {@code code} nulled out — for views where the caller must
          *  not see the redeemable code (e.g. the sender's view of a transfer they
          *  just made, after the code has been rotated to the recipient). Lives on
-         *  the record so the positional component list is spelled in ONE file. */
+         *  the record so the positional component list is spelled in ONE file.
+         *  {@code codeLast4} is kept: it is set only where a partner voucher's
+         *  code was already withheld (FC-79). */
         public VoucherResponse withoutCode() {
-            return new VoucherResponse(id, null, status, voucherType,
+            return withCode(null, codeLast4);
+        }
+
+        /** {@link #withoutCode()} with {@code codeLast4} dropped too, for the
+         *  till's view (SHOP_USER and POS keys): what a till reads stays exactly
+         *  as POS guide v2.4 documents it, and a till cannot take a partner
+         *  voucher anyway. */
+        public VoucherResponse withoutCodeOrLast4() {
+            return withCode(null, null);
+        }
+
+        /** The same voucher without {@code codeLast4}: a caller who is not the
+         *  partner merchant's own staff gets no part of a withheld code (FC-79). */
+        public VoucherResponse withoutLast4() {
+            return codeLast4 == null ? this : withCode(code, null);
+        }
+
+        private VoucherResponse withCode(String newCode, String newCodeLast4) {
+            return new VoucherResponse(id, newCode, status, voucherType,
                     merchantId, shopId, batchId, campaignSource,
                     assignedUserId, assigneePhone, assigneeName,
                     senderName, senderPhone,
@@ -1165,7 +1224,7 @@ public class Dtos {
                     usesRemaining, value, currency, baseValue,
                     issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
                     transferredFromUserId, transferredFromPhone, remainingBalance, tenantId,
-                    redeemScope);
+                    redeemScope, newCodeLast4);
         }
     }
 
@@ -1344,7 +1403,10 @@ public class Dtos {
             @NotBlank String signature,
             @Schema(example = "11111111-2222-3333-4444-555555555555", description = "Loyalty user ID of the customer scanning the QR.")
             @NotNull UUID userId,
-            @Schema(example = "POS-20260504-0042", nullable = true, description = "Merchant's external reference for this transaction.")
+            @Schema(example = "POS-20260504-0042", nullable = true,
+                    description = "Your own note for this scan. It is stored as `C:<your loyalty user id>:<value>` "
+                            + "(over 61 characters, `C:<id>:#` and its SHA-256), never as the merchant's "
+                            + "receipt reference, and a second scan with the same value is 409 DUPLICATE_REFERENCE.")
             String reference
     ) {}
 
@@ -1552,14 +1614,44 @@ public class Dtos {
 
     public record FraudAttemptResponse(UUID id, String voucherCode, UUID merchantId,
                                        String reason, String detail,
-                                       String deviceFingerprint, Instant createdAt) {
+                                       String deviceFingerprint, Instant createdAt,
+                                       // FC-79 (owner decision 2026-12-08): appended last, and
+                                       // absent from the JSON unless set.
+                                       @com.fasterxml.jackson.annotation.JsonInclude(
+                                               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                       @Schema(example = "8368", nullable = true,
+                                               description = "Present only when the row's code is a PARTNER "
+                                                       + "voucher's, `voucherCode` is withheld from this "
+                                                       + "caller, and the caller is that voucher's own "
+                                                       + "merchant's staff: the code's last 4 characters. Only "
+                                                       + "SUPER_ADMIN sees a partner voucher's whole code here; "
+                                                       + "everyone else gets neither.")
+                                       String voucherCodeLast4) {
+
+        /** The component list before {@code voucherCodeLast4}: no last 4. */
+        public FraudAttemptResponse(UUID id, String voucherCode, UUID merchantId,
+                                    String reason, String detail,
+                                    String deviceFingerprint, Instant createdAt) {
+            this(id, voucherCode, merchantId, reason, detail, deviceFingerprint, createdAt, null);
+        }
+
         /**
          * The same row with {@code voucherCode} null. Most refusals record the
          * REAL code of a live voucher (wrong merchant, not the assignee, a
          * blocked holder), so a fraud row can carry a spendable credential.
+         * {@code voucherCodeLast4} is kept: it is set only where a partner
+         * voucher's code was already withheld.
          */
         public FraudAttemptResponse withoutCode() {
-            return new FraudAttemptResponse(id, null, merchantId, reason, detail, deviceFingerprint, createdAt);
+            return new FraudAttemptResponse(id, null, merchantId, reason, detail, deviceFingerprint, createdAt,
+                    voucherCodeLast4);
+        }
+
+        /** The row with {@code voucherCode} replaced by its last 4 (a partner
+         *  voucher's code withheld from this caller, FC-79). */
+        public FraudAttemptResponse withCodeReplacedBy(String last4) {
+            return new FraudAttemptResponse(id, null, merchantId, reason, detail, deviceFingerprint, createdAt,
+                    last4);
         }
     }
 
@@ -1732,7 +1824,9 @@ public class Dtos {
      */
     public record PointsReverseRequestDTO(
             @Schema(example = "Customer refund", nullable = true, description = "Why the transaction is being reversed.")
-            @Size(max = 1000) String reason
+            // 192, not more: the ledger stores "reverse:" + reason in a 200-character column, and
+            // POS guide v2.4 promises 192 (FC-66). A longer reason used to reach the till as a 500.
+            @Size(max = 192) String reason
     ) {}
 
     /**

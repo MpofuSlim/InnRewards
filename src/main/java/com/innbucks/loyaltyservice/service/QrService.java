@@ -253,11 +253,17 @@ public class QrService {
             // to the ISSUING till's shop (stored at issue). Never the scanner's
             // shop claim: the scanner is the customer, who has none, and that is
             // how every QR earn used to land with a null shop.
+            // The scanner's reference is the SCANNER's, never the issuing
+            // merchant's (FC-78): stored raw, it claimed a reference in that
+            // merchant's namespace, so a customer could pick the till's next
+            // receipt number and have that till's earn or burn refused (or a
+            // checkout answered as a replay). Kept in the scanner's own
+            // namespace instead; the QR's single use is its idempotency.
             Dtos.TransactionResponse earned = transactionService.postForShop(tenantId, q.getSourceId(),
                     new Dtos.TransactionRequest(
                             null, req.userId(), null, q.getTransactionType(),
                             q.getAmount() == null ? BigDecimal.ZERO : q.getAmount(),
-                            q.getCurrency(), req.reference()),
+                            q.getCurrency(), MerchantReferences.customerScoped(recipient.getId(), req.reference())),
                     q.getShopId(),
                     com.innbucks.loyaltyservice.entity.EarnChannel.QR_PRESENCE);
             // What the scan produced, for the issuer's POST /qr/status. Written
@@ -332,7 +338,8 @@ public class QrService {
                 return true;
             }
             LoyaltyUser sender = userService.require(tenantId, q.getSourceId());
-            String callerPhone = CallerDetails.currentPhoneNumber();
+            // The PROVEN phone, like requireCallerOwns (FC-77).
+            String callerPhone = CallerDetails.currentProvenPhone();
             return callerPhone != null && callerPhone.equals(sender.getPhoneNumber());
         } catch (LoyaltyException refused) {
             // Not theirs (or the source is gone): indistinguishable from unknown.

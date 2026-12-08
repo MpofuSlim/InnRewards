@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.config;
 
+import com.innbucks.loyaltyservice.util.RequestPaths;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -56,11 +57,10 @@ public class HttpAccessLogFilter {
                 }
                 long start = System.currentTimeMillis();
                 String method = request.getMethod();
-                String query = request.getQueryString();
-                String fullPath = query == null ? path
-                        : path + "?" + query.replaceAll(
-                                "(?i)(msisdn|phoneNumber|phone|identifier|nationalId|national_id|pin|password|otp|token)=[^&]*",
-                                "$1=***");
+                // Personal data and every voucher code are masked: a code is a
+                // bearer credential, and /vouchers/codes/{code}/viewed, the
+                // voucher detail by code and the report's ?q= all carry one.
+                String fullPath = RequestPaths.forLog(path, request.getQueryString());
                 log.info(">> {} {}", method, fullPath);
 
                 if (!bodies) {

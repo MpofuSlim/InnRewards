@@ -94,7 +94,9 @@ public class TenantContext {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         String caller = (auth != null && auth.getName() != null) ? auth.getName() : "anonymous";
         log.warn("MISSING_TENANT method={} uri={} caller={} origin={}",
-                request.getMethod(), request.getRequestURI(), caller, request.getHeader("Origin"));
+                request.getMethod(),
+                com.innbucks.loyaltyservice.util.RequestPaths.forLog(request.getRequestURI()),
+                caller, request.getHeader("Origin"));
         throw LoyaltyException.badRequest("MISSING_TENANT", "X-Tenant-Id or X-Tenant-Code header is required");
     }
 

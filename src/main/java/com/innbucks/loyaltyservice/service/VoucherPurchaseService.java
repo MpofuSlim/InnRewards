@@ -4,6 +4,7 @@ import com.innbucks.loyaltyservice.config.LoyaltyProperties;
 import com.innbucks.loyaltyservice.config.SupportedCurrencies;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.Merchant;
+import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.entity.VoucherPurchaseOrder;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.VoucherPurchaseOrderRepository;
@@ -181,7 +182,7 @@ public class VoucherPurchaseService {
         // confirmation arrives S2S with no caller context.
         order.setShopId(CallerDetails.currentShopId());
         order.setIssuerUserId(CallerDetails.currentUserId());
-        order.setIssuerPhone(CallerDetails.currentPhoneNumber());
+        order.setIssuerPhone(CallerDetails.currentUnprovenPhoneClaim());
         order.setIssuerEmail(CallerDetails.currentEmail());
         order.setExpiresAt(Instant.now().plus(orderTtl));
         orders.save(order);
@@ -340,7 +341,8 @@ public class VoucherPurchaseService {
         if (!isShopStaffOnly()) {
             return;
         }
-        String callerPhone = CallerDetails.currentPhoneNumber();
+        // The raw claim on purpose: a match can only REFUSE (FC-77).
+        String callerPhone = CallerDetails.currentUnprovenPhoneClaim();
         if (voucherService.samePhone(callerPhone, order.getAssigneePhone())
                 || voucherService.samePhone(callerPhone, order.getSenderPhone())
                 || voucherService.samePhone(callerPhone, order.getPayerPhone())) {
@@ -399,7 +401,7 @@ public class VoucherPurchaseService {
     private static String confirmerIdentity() {
         String email = CallerDetails.currentEmail();
         if (email != null && !email.isBlank()) return email;
-        String phone = CallerDetails.currentPhoneNumber();
+        String phone = CallerDetails.currentUnprovenPhoneClaim();
         if (phone != null && !phone.isBlank()) return phone;
         UUID userId = CallerDetails.currentUserId();
         return userId == null ? null : userId.toString();
@@ -614,7 +616,7 @@ public class VoucherPurchaseService {
 
     private Dtos.VoucherPurchaseOrderResponse toResponse(VoucherPurchaseOrder order) {
         Dtos.VoucherResponse voucher = order.getVoucherId() == null ? null
-                : vouchers.findById(order.getVoucherId()).map(VoucherService::toResponse).orElse(null);
+                : vouchers.findById(order.getVoucherId()).map(VoucherPurchaseService::forCaller).orElse(null);
         return new Dtos.VoucherPurchaseOrderResponse(
                 order.getOrderRef(), effectiveStatus(order).name(),
                 order.getAmount(), order.getCurrency(), order.getPayerPhone(),
@@ -622,6 +624,38 @@ public class VoucherPurchaseService {
                 order.getPaidVia() == null ? null : order.getPaidVia().name(),
                 order.getPaidAt(), voucher, order.getElectronicPaymentUntil(),
                 order.getCardApprovalCode());
+    }
+
+    /**
+     * The issued voucher as this caller may see it. Shop staff (a cashier, a
+     * shop admin, a POS key: {@link #isShopStaffOnly()}) do not get the code of
+     * a voucher that was SENT to its holder's phone (owner decision
+     * 2026-12-08, FC-79: "hide the code when it went to the phone"): the buyer
+     * has it on WhatsApp or SMS, and a code a cashier can read is a voucher the
+     * cashier can spend. Decided from the STORED voucher, never the request:
+     * sent = a holder phone and a channel other than NONE, the same two
+     * conditions under which issue sends the message.
+     *
+     * <p>The code stays when the channel is NONE (POS printing) or there is no
+     * holder phone: then nothing was sent, and this response is the only way
+     * the code reaches the buyer. Merchant admins and SUPER_ADMIN are
+     * unchanged.
+     *
+     * <p>Nor once the voucher has been TRANSFERRED (FC-79 follow-up, owner
+     * decision 2026-12-08): a transfer rotates the code to the new holder, so
+     * a cashier re-polling a printed voucher's order would otherwise read the
+     * new holder's code. The stored {@code transferred_at} decides.
+     */
+    static Dtos.VoucherResponse forCaller(Voucher v) {
+        Dtos.VoucherResponse response = VoucherService.toResponse(v);
+        return isShopStaffOnly() && (sentToHolder(v) || v.getTransferredAt() != null)
+                ? response.withoutCode() : response;
+    }
+
+    /** Whether issuing this voucher sent its code to the holder's phone. */
+    static boolean sentToHolder(Voucher v) {
+        return v.getDeliveryChannel() != Voucher.DeliveryChannel.NONE
+                && v.getAssigneePhone() != null && !v.getAssigneePhone().isBlank();
     }
 
     private static String firstNonBlank(String... values) {

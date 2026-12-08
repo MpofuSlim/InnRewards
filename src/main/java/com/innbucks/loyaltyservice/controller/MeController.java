@@ -64,7 +64,7 @@ public class MeController {
     private static final String NO_PHONE_EXAMPLE = """
             {
               "code": "NO_PHONE_CLAIM",
-              "message": "/me endpoints require a JWT with a phoneNumber claim",
+              "message": "/me endpoints require a customer session with a phoneNumber claim",
               "data": null
             }""";
 
@@ -91,7 +91,8 @@ public class MeController {
                           "wallet view — totalPoints is the sum of all points balances (including PENDING / " +
                           "INACTIVE accruals); totalVouchers is the count of voucher rows currently in any of " +
                           "ISSUED / VIEWED / PARTIALLY_USED states. " +
-                          "Requires a JWT carrying a phoneNumber claim (CUSTOMER tokens always do)."
+                          "Requires a customer session: a CUSTOMER token carrying a phoneNumber claim. A staff, business or " +
+                          "gate-scanner token is 400 NO_PHONE_CLAIM, whatever phone it carries."
     )
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -109,12 +110,12 @@ public class MeController {
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "400", description = "NO_PHONE_CLAIM — the JWT carries no phoneNumber",
+                    responseCode = "400", description = "NO_PHONE_CLAIM — not a customer session: the JWT carries no phoneNumber, or is a staff, business or gate-scanner token",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = """
                                     {
                                       "code": "NO_PHONE_CLAIM",
-                                      "message": "/me endpoints require a JWT with a phoneNumber claim",
+                                      "message": "/me endpoints require a customer session with a phoneNumber claim",
                                       "data": null
                                     }
                                     """)))
@@ -218,12 +219,12 @@ public class MeController {
                                               }
                                             }""")})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "400", description = "NO_PHONE_CLAIM — the JWT carries no phoneNumber",
+                    responseCode = "400", description = "NO_PHONE_CLAIM — not a customer session: the JWT carries no phoneNumber, or is a staff, business or gate-scanner token",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = """
                                     {
                                       "code": "NO_PHONE_CLAIM",
-                                      "message": "/me endpoints require a JWT with a phoneNumber claim",
+                                      "message": "/me endpoints require a customer session with a phoneNumber claim",
                                       "data": null
                                     }""")))
     })
@@ -317,7 +318,7 @@ public class MeController {
                                       }
                                     }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "400", description = "NO_PHONE_CLAIM — the JWT carries no phoneNumber",
+                    responseCode = "400", description = "NO_PHONE_CLAIM — not a customer session: the JWT carries no phoneNumber, or is a staff, business or gate-scanner token",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = NO_PHONE_EXAMPLE))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -401,7 +402,7 @@ public class MeController {
                                       }
                                     }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "400", description = "NO_PHONE_CLAIM — the JWT carries no phoneNumber",
+                    responseCode = "400", description = "NO_PHONE_CLAIM — not a customer session: the JWT carries no phoneNumber, or is a staff, business or gate-scanner token",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = NO_PHONE_EXAMPLE))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -415,17 +416,28 @@ public class MeController {
         Page<Dtos.VoucherResponse> live = accountIds.isEmpty()
                 ? Page.empty(page)
                 : vouchers.findByAssignedUserIdInAndStatusIn(accountIds, Voucher.LIVE_STATUSES, page)
-                        .map(VoucherService::toResponse);
+                        .map(VoucherService::toResponse)
+                        // The holder gets a partner code whole; a customer is never a
+                        // partner merchant's staff, so never its last 4 (FC-79).
+                        .map(Dtos.VoucherResponse::withoutLast4);
         return ResponseEntity.ok(ApiResult.ok("Active vouchers retrieved successfully",
                 PageResponse.from(live)));
     }
 
-    /** The caller's phone, from the token; every /me read is keyed by it alone. */
+    /**
+     * The caller's phone, from the token; every /me read is keyed by it alone.
+     *
+     * <p>Only a phone the token PROVES (FC-77, {@link CallerDetails#currentProvenPhone()}):
+     * a plain customer's session. A staff, business or gate-scanner token can
+     * carry a number someone typed in, and keyed by it this endpoint handed
+     * that number's live voucher codes to whoever held the token. Such a token
+     * gets the same 400 as one with no phone at all.
+     */
     private static String requirePhone() {
-        String phone = CallerDetails.currentPhoneNumber();
+        String phone = CallerDetails.currentProvenPhone();
         if (phone == null || phone.isBlank()) {
             throw LoyaltyException.badRequest("NO_PHONE_CLAIM",
-                    "/me endpoints require a JWT with a phoneNumber claim");
+                    "/me endpoints require a customer session with a phoneNumber claim");
         }
         return phone;
     }

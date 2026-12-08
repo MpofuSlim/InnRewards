@@ -36,6 +36,12 @@ import java.util.UUID;
  *               not the holder and is not validated — see
  *               {@code FraudService.record}'s note on the same field. The
  *               account actually gated on is resolved from the voucher.
+ * @param redeemedBy the refused caller's {@code userUuid} (V75, FC-91). This and
+ *               the next two are read from the verified token when the refusal
+ *               is published, the same three a successful use records, and are
+ *               NULL on the partner API, which carries no token.
+ * @param shopId the shop on the refused caller's token
+ * @param postedByStaff TRUE a business or staff token, FALSE a customer's
  * @param markExpired true only for the expiry refusal, where the listener also
  *                    flips the voucher to {@code EXPIRED}. That flip used to be
  *                    set on the managed entity inside the refusing transaction,
@@ -52,5 +58,8 @@ public record VoucherRedemptionRejectedEvent(
         String ipAddress,
         String deviceFingerprint,
         String reason,
-        boolean markExpired) {
+        boolean markExpired,
+        UUID redeemedBy,
+        UUID shopId,
+        Boolean postedByStaff) {
 }

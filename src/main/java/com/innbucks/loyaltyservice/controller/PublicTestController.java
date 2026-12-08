@@ -524,7 +524,8 @@ public class PublicTestController {
                     `remainingBalance` 0, and `value` says how much was actually applied. The holder \
                     gets a WhatsApp (SMS fallback) after every use saying what was used and what is \
                     left. `reference` makes a retry safe: the same value for the same voucher replays \
-                    the original use with `replayed: true`.
+                    the original use with `replayed: true`. It is the customer's own (stored as \
+                    `C:<their loyalty account id>:<reference>`), never a till's receipt number.
 
                     **Authenticated equivalent:** `POST /loyalty/vouchers/redeem`.""")
     @ApiResponses({

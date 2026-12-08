@@ -1442,9 +1442,21 @@ public class VoucherService {
         // that spent a voucher to zero gets that use back (replayed) instead of
         // ALREADY_REDEEMED. Under the voucher's row lock, so a concurrent
         // duplicate of the same use has already committed by the time this runs.
-        if (reference != null) {
+        //
+        // A customer's own reference is kept in their own namespace (FC-91, the
+        // voucher half of FC-78): stored as C:<their loyalty account id>:<value>.
+        // A customer could otherwise redeem their own voucher under a till's NEXT
+        // receipt number, and the till's redeem of that voucher under it was then
+        // answered with the customer's use. The customer's retry finds its own
+        // row; the response still echoes the reference they sent. Staff and the
+        // partner API store theirs as sent.
+        boolean customersOwn = partner == null && CallerDetails.isPlainCustomer();
+        String stored = customersOwn && reference != null
+                ? MerchantReferences.customerScoped(customerNamespace(v), reference)
+                : reference;
+        if (stored != null) {
             java.util.Optional<VoucherRedemption> prior = redemptions.findFirstByMerchantIdAndReferenceAndResult(
-                    merchantId, reference, VoucherRedemption.Result.SUCCESS);
+                    merchantId, stored, VoucherRedemption.Result.SUCCESS);
             if (prior.isPresent()) {
                 // The redeeming merchant is authorized exactly as a fresh use
                 // would be, so a staff caller naming a merchant it does not
@@ -1456,8 +1468,18 @@ public class VoucherService {
                 }
                 if (partner != null) {
                     requireSamePartnerUse(prior.get(), req, partner);
+                } else if (!customersOwn && !MerchantReferences.replayableByCaller(prior.get())) {
+                    // A till's replay answers only a use that till made (FC-91):
+                    // the same poster, the same shop (another key or cashier of
+                    // it), or a staff-written use for a till with no shop. A use
+                    // a customer made, or one from before V75, is the 409 the
+                    // guide answers with "use a new reference"; nothing is spent.
+                    // Same code and message as another voucher's use, so the
+                    // reference says nothing about who used it.
+                    throw LoyaltyException.conflict(DUPLICATE_REFERENCE,
+                            "This reference was already used for another voucher redemption.");
                 }
-                return replayOf(v, prior.get());
+                return replayOf(v, prior.get(), reference);
             }
         }
 
@@ -1689,7 +1711,7 @@ public class VoucherService {
         // carries the percentage on its own amount (EffectiveFees).
         boolean firstUse = !redemptions.existsByVoucherIdAndResult(v.getId(), VoucherRedemption.Result.SUCCESS);
 
-        VoucherRedemption r = recordSuccessfulUse(v, merchantId, req, reference, applied, baseAmount,
+        VoucherRedemption r = recordSuccessfulUse(v, merchantId, req, stored, applied, baseAmount,
                 balanceAfter, firstUse, partner);
         metrics.incVouchersRedeemed();
 
@@ -1872,13 +1894,29 @@ public class VoucherService {
      * sent: the balance, status and amount come from the ORIGINAL row, so a
      * retry after later uses still describes the use it is retrying.
      */
-    private Dtos.RedemptionResponse replayOf(Voucher v, VoucherRedemption original) {
+    private Dtos.RedemptionResponse replayOf(Voucher v, VoucherRedemption original, String sentReference) {
         BigDecimal after = original.getBalanceAfter();
         boolean spent = after == null || after.signum() <= 0;
+        // The reference the caller SENT: a customer's is stored in their own
+        // namespace (FC-91), and their answer must not change shape because of
+        // it. For a till and a partner the two are the same string.
         return new Dtos.RedemptionResponse(original.getId(), v.getId(),
                 (spent ? Voucher.Status.REDEEMED : Voucher.Status.PARTIALLY_USED).name(),
                 spent ? 0 : 1, original.getAmount(), original.getRedeemedAt(), after, v.getCurrency(),
-                original.getReference(), true);
+                sentReference, true);
+    }
+
+    /**
+     * The namespace a customer's voucher reference is kept in (FC-91): the
+     * voucher holder's loyalty account, which is the caller (a customer redeems
+     * only a voucher held by the phone their token proves). Every voucher issued
+     * to a phone gets that account at issue (a PENDING one if need be), so it is
+     * there for every holder voucher but a legacy one whose phone never had an
+     * account in this program; that one falls back to the voucher's own id,
+     * which is just as stable for the customer's retry.
+     */
+    private UUID customerNamespace(Voucher v) {
+        return holderAccount(v).map(LoyaltyUser::getId).orElseGet(v::getId);
     }
 
     /**
@@ -1907,6 +1945,14 @@ public class VoucherService {
         r.setBalanceAfter(balanceAfter);
         r.setReference(reference);
         r.setFirstUse(firstUse);
+        if (partner == null) {
+            // Who made the use (V75, FC-91), from the verified token only: what
+            // a till's retry under the same reference is checked against. A
+            // partner's use is named by partner_id below and carries none.
+            r.setRedeemedBy(CallerDetails.currentUserId());
+            r.setShopId(CallerDetails.currentShopId());
+            r.setPostedByStaff(CallerDetails.currentPosterIsStaff());
+        }
         if (partner != null) {
             // The used amount is owed to the merchant from holding; the
             // settlement runs after this commits (PartnerVoucherService).
@@ -1965,7 +2011,9 @@ public class VoucherService {
                                   String reason, boolean markExpired) {
         events.publishEvent(new com.innbucks.loyaltyservice.integration.VoucherRedemptionRejectedEvent(
                 v.getTenantId(), v.getId(), req.userId(), merchantId, req.outletCode(),
-                req.ipAddress(), req.deviceFingerprint(), reason, markExpired));
+                req.ipAddress(), req.deviceFingerprint(), reason, markExpired,
+                CallerDetails.currentUserId(), CallerDetails.currentShopId(),
+                CallerDetails.currentPosterIsStaff()));
     }
 
     public void revoke(UUID tenantId, UUID voucherId) {

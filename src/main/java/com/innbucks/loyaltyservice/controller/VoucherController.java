@@ -354,10 +354,18 @@ public class VoucherController {
                           "gets a WhatsApp (SMS fallback) saying what was used and what is left; it never " +
                           "contains the code.\n\n" +
                           "**Retries:** send a `reference` (e.g. the receipt number, unique per merchant). The " +
-                          "same reference for the same voucher returns the ORIGINAL result with `replayed: " +
-                          "true` and spends nothing — even after that use emptied the voucher. The same " +
-                          "reference for a different voucher is 409 `DUPLICATE_REFERENCE`. Without a reference " +
-                          "every call is a new use.\n\n" +
+                          "same reference for the same voucher, from the till that made the use, returns the " +
+                          "ORIGINAL result with `replayed: true` and spends nothing — even after that use " +
+                          "emptied the voucher. The till that made it is the same API key or login, any key or " +
+                          "login of the same shop, or, for a token that names no shop (a merchant-wide key that " +
+                          "named none, a merchant admin), any till or staff member of the merchant. The same " +
+                          "reference for a different voucher, or for a use a customer or another shop made, is " +
+                          "409 `DUPLICATE_REFERENCE`: nothing is spent; use a new reference. Without a " +
+                          "reference every call is a new use.\n\n" +
+                          "**A CUSTOMER's `reference` is their own.** It is stored as `C:<their loyalty account " +
+                          "id>:<reference>` (a value over 61 characters as `C:<id>:#` and its SHA-256), so it " +
+                          "never claims a till's receipt number. Their own retry still replays, and the response " +
+                          "echoes the reference they sent.\n\n" +
                           "Failed attempts are recorded in `fraud_attempts`. When the velocity threshold is " +
                           "exceeded FraudService may auto-block the ACCOUNT OF THE AUTHENTICATED CALLER — " +
                           "never the `userId` sent in the body, which is recorded as a claim only. A " +
@@ -551,8 +559,10 @@ public class VoucherController {
                             + "after its last use reports REVOKED rather than ALREADY_REDEEMED); "
                             + "ALREADY_REDEEMED (its balance is spent — a voucher is worth its face value once "
                             + "in total, across all its uses); or DUPLICATE_REFERENCE (the `reference` already "
-                            + "names a successful use of a DIFFERENT voucher at this merchant — a retry of the "
-                            + "same voucher's use is a 200 replay, never this).",
+                            + "names a successful use of a DIFFERENT voucher at this merchant, or a use of this "
+                            + "voucher that a customer or another shop's till made: nothing is spent, use a new "
+                            + "reference — a till's retry of its OWN use, under another key or login of the same "
+                            + "shop included, is a 200 replay, never this).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),

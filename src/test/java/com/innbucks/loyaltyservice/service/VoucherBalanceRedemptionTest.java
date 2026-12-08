@@ -371,6 +371,8 @@ class VoucherBalanceRedemptionTest {
         winner.setAmount(new BigDecimal("20.0000"));
         winner.setBalanceAfter(new BigDecimal("30.0000"));
         winner.setRedeemedAt(Instant.now());
+        // Made by this same till (V75 attribution: a staff token, no userUuid, no shop).
+        winner.setPostedByStaff(Boolean.TRUE);
         doThrow(new DataIntegrityViolationException(
                 "duplicate key value violates unique constraint \"uq_voucher_redemption_merchant_reference\""))
                 .when(redemptions).saveAndFlush(any());

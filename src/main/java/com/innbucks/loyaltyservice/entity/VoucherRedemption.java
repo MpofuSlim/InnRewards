@@ -91,6 +91,26 @@ public class VoucherRedemption {
     @Column(name = "first_use", nullable = false)
     private boolean firstUse;
 
+    // ----- who made the use (V75, FC-91) -----
+    // All three come from the verified token on the redeeming request
+    // (CallerDetails), never from a request field, and are NULL on a partner's
+    // use (named by partner_id below) and on every row before V75. A till's
+    // retry under a reference replays a use only when it made it: same
+    // redeemed_by, same shop_id, or a staff-written use for a till with no shop
+    // (MerchantReferences.replayableByCaller). FC-82 traces uses by them.
+
+    /** The caller's {@code userUuid}: a POS key's id, a cashier's, admin's or customer's account. */
+    @Column(name = "redeemed_by")
+    private UUID redeemedBy;
+
+    /** The shop on the caller's token; null for a token that names none. */
+    @Column(name = "shop_id")
+    private UUID shopId;
+
+    /** TRUE a business or staff token, FALSE a customer's, NULL a partner's use / no token / before V75. */
+    @Column(name = "posted_by_staff")
+    private Boolean postedByStaff;
+
     // ----- partner redemptions (V62) -----
 
     /** The partner whose platform redeemed it; null for every other surface. */

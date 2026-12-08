@@ -333,7 +333,9 @@ public class PublicTestController {
                     PageResponse.from(org.springframework.data.domain.Page.empty(capped(pageable)))));
         }
         var page = vouchers.findByAssignedUserIdInAndStatusIn(
-                userIds, ACTIVE_VOUCHER_STATUSES, capped(pageable)).map(VoucherService::toResponse);
+                userIds, ACTIVE_VOUCHER_STATUSES, capped(pageable)).map(VoucherService::toResponse)
+                // No caller here is a partner merchant's staff: a partner code's last 4 stay out (FC-79).
+                .map(Dtos.VoucherResponse::withoutLast4);
         return ResponseEntity.ok(ApiResult.ok("Active vouchers retrieved successfully",
                 PageResponse.from(page)));
     }

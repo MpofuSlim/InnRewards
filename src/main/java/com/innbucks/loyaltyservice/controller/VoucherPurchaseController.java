@@ -58,7 +58,8 @@ public class VoucherPurchaseController {
             + "voucher's `code` is null when it was SENT to the recipient's phone (an assignee phone and a "
             + "`deliveryChannel` other than NONE): the buyer has it on WhatsApp or SMS. With `deliveryChannel` "
             + "NONE (POS printing), or no assignee phone, nothing is sent, so the code is in this response for "
-            + "the till to print or hand over. Merchant admins and SUPER_ADMIN always get the code.";
+            + "the till to print or hand over, until the voucher is transferred: a transfer gives the new "
+            + "holder a new code, which shop staff never get. Merchant admins and SUPER_ADMIN always get the code.";
 
     private final VoucherPurchaseService purchases;
     private final TenantContext tenantContext;

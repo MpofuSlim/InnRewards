@@ -1125,11 +1125,13 @@ public class Dtos {
                                           com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                                   @Schema(example = "8368", nullable = true,
                                           description = "Present only on a PARTNER voucher whose code this caller "
-                                                  + "may not see (`code` is then null): the code's last 4 "
-                                                  + "characters, to tell the customer's vouchers apart on a "
-                                                  + "support call. Only SUPER_ADMIN and the holder, on their own "
-                                                  + "customer session, see a partner voucher's whole code. "
-                                                  + "Absent from every other response.")
+                                                  + "may not see (`code` is then null), and only for that "
+                                                  + "voucher's own merchant's MERCHANT_ADMIN and SHOP_ADMIN: the "
+                                                  + "code's last 4 characters, to tell the customer's vouchers "
+                                                  + "apart on a support call. Only SUPER_ADMIN and the holder, on "
+                                                  + "their own customer session, see a partner voucher's whole "
+                                                  + "code; everyone else gets neither. Absent from every other "
+                                                  + "response.")
                                   String codeLast4) {
 
         /** The component list before {@code codeLast4} — kept so callers built
@@ -1205,6 +1207,12 @@ public class Dtos {
          *  voucher anyway. */
         public VoucherResponse withoutCodeOrLast4() {
             return withCode(null, null);
+        }
+
+        /** The same voucher without {@code codeLast4}: a caller who is not the
+         *  partner merchant's own staff gets no part of a withheld code (FC-79). */
+        public VoucherResponse withoutLast4() {
+            return codeLast4 == null ? this : withCode(code, null);
         }
 
         private VoucherResponse withCode(String newCode, String newCodeLast4) {
@@ -1613,9 +1621,11 @@ public class Dtos {
                                                com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                                        @Schema(example = "8368", nullable = true,
                                                description = "Present only when the row's code is a PARTNER "
-                                                       + "voucher's and `voucherCode` is withheld from this "
-                                                       + "caller: the code's last 4 characters. Only "
-                                                       + "SUPER_ADMIN sees a partner voucher's whole code here.")
+                                                       + "voucher's, `voucherCode` is withheld from this "
+                                                       + "caller, and the caller is that voucher's own "
+                                                       + "merchant's staff: the code's last 4 characters. Only "
+                                                       + "SUPER_ADMIN sees a partner voucher's whole code here; "
+                                                       + "everyone else gets neither.")
                                        String voucherCodeLast4) {
 
         /** The component list before {@code voucherCodeLast4}: no last 4. */

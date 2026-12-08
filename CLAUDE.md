@@ -1082,9 +1082,12 @@ tenant` sub-select) and assembles per merchant in memory. Pinned by
   `loyalty.invoice.run.failed` (registered at 0 — alert on any `increase()`),
   and the next run retries it. Each commit fires its own `InvoiceGeneratedEvent`.
   ShedLock is unchanged.
-- **What is pre-loaded, and what is not.** The run reads, once per billing
-  period: who is already invoiced, the voucher face values, and every rule of
-  the merchants' tenants; a merchant owing nothing costs no further query. The
+- **What is pre-loaded, and what is not.** The run reads, once: every invoice
+  that could cover a period it looks at, and every rule of the merchants'
+  tenants; then, once per distinct unbilled window, the voucher face values and
+  uses (FC-80 walks back over missed periods, so a night has up to ~40 windows:
+  the count grows with the look-back, never with merchants); a merchant owing
+  nothing costs no further query. The
   **points sums are NOT pre-loaded**: they run inside the merchant's write
   transaction right before `stampInvoice`, as they always did, because a POSTED
   row can still be reversed after a pre-load and the stamped set must be the
@@ -1232,7 +1235,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V78** (V77 is FC-80's); never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V78**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -2176,6 +2179,102 @@ its own fees to zero.
   in `MerchantServiceTest` and `FeeSchedulesPostgresIT` (constraints, trigger,
   the latest-row query, the endpoints through real JWTs, the refusals, and an
   invoice priced from a schedule).
+
+## Invoices are generated and settled by InnBucks, and bill no day twice (V77, FC-80, 2026-12-08)
+
+**An invoice is what a merchant owes InnBucks for its vouchers, so only InnBucks
+generates one or marks one paid: SUPER_ADMIN or `loyalty-fees:manage`, the
+same authority that sets the fees (V67, `FeesPermissions.HAS_MANAGE`).** Found
+in a security review, 2026-12-08; all four findings checked against the code.
+
+- **What was wrong:**
+  - `POST /loyalty/invoices/{id}/pay` admitted the merchant's own
+    MERCHANT_ADMIN / SHOP_ADMIN (`MerchantAuthz` only checked it was their
+    merchant), so a merchant could mark its own invoice PAID without paying.
+  - `POST /loyalty/invoices/generate` admitted them too and took any period,
+    the current one included. The nightly run counted a period with an invoice
+    as billed, so an invoice for the month so far meant the rest of the month
+    was never billed.
+  - Nothing in the database stopped two invoices for one merchant and period,
+    so two writers that both passed the "already invoiced" check both billed.
+  - The run only ever looked at the period that had just closed: a DAILY day or
+    WEEKLY week whose night failed was never billed. WEEKLY was worse: its
+    arithmetic gave an end before the start on six days of seven (an empty
+    window), so weekly merchants were billed only by the Sunday run, for the
+    week that had ended seven days earlier. And "already invoiced" was the
+    EXACT period, so a merchant switched from DAILY to MONTHLY was billed its
+    whole month again on top of the days already billed.
+- **Who:** `generate` and `pay` are `@PreAuthorize(FeesPermissions.HAS_MANAGE)`,
+  plus a service backstop (`InvoicingService.requireBillingAuthority`, `403
+  INVOICE_PLATFORM_ONLY`, reachable only past the annotation). A merchant
+  refused at the endpoint gets the generic `403 "403 FORBIDDEN"` "You don't have
+  permission to do that.". The merchant keeps `GET /merchant/{merchantId}`
+  exactly as before. Both writes still need `X-Tenant-Id`;
+  `TenantContext.requireTenantIdForBilling` lets fee authority stand in for
+  membership (finance staff are members of no tenant, as on `/loyalty/fees/**`)
+  and runs the ordinary check for anyone else; the merchant (`MerchantService.
+  requireMerchant`) and the invoice are still checked against the tenant
+  (`403 CROSS_TENANT`). Never call it from a path that admits anyone else.
+- **A manual generate bills only a period that is over and no day twice**
+  (`InvoicingService.generateClosedPeriod`, the controller's only path):
+  `periodEnd` must be before today in UTC (billing windows are UTC days), else
+  `400 INVOICE_PERIOD_NOT_ENDED` "This billing period ends on <end> and has not
+  ended yet. Invoice it from <end+1>."; `periodStart` after `periodEnd` is `400
+  INVOICE_PERIOD_INVALID`; the exact period again is `409 INVOICE_EXISTS`; a
+  period sharing any day with another of the merchant's invoices is `409
+  INVOICE_PERIOD_OVERLAPS` naming that invoice. `generate()` itself stays the
+  unchecked primitive the ITs call.
+- **One invoice per merchant and period, in the database** (V77,
+  `uq_invoices_merchant_period`). `persist` writes with `saveAndFlush` and turns
+  that index's violation (recognised by NAME, `isDuplicatePeriod`) into `409
+  INVOICE_EXISTS`; the nightly run treats it as already billed, not a failure
+  (`loyalty.invoice.run.failed` stays flat). Any other constraint is rethrown.
+  **V77 refuses to run over existing duplicates and deletes nothing**; its
+  comment carries the query that lists them. Which of two invoices is real (and
+  whether one was paid) is an operator's decision.
+- **The run walks back over closed periods it missed**
+  (`periodsToConsider`): the period that closed most recently, always, as
+  before; then each earlier period of the merchant's cycle whose last day is on
+  or after the floor = the latest of `today - loyalty.invoice.catch-up-days`
+  (`LOYALTY_INVOICE_CATCH_UP_DAYS`, default 35: a missed month is still retried
+  for the whole next month, as before), `loyalty.invoice.catch-up-from`
+  (`LOYALTY_INVOICE_CATCH_UP_FROM`, default `2026-12-08`, the day this shipped,
+  so it reaches no history the old run had already decided; blank = no floor)
+  and the merchant's creation day. A bad value fails the boot.
+  - **Why the date floor:** fees are resolved at invoicing time and a
+    zero-total period writes no invoice, so a day priced at zero then and
+    walked back to after InnBucks set a fee would be billed at today's fee. The
+    old run already did that for MONTHLY within a month; the floor stops the
+    walk-back doing it to history on deploy.
+  - **Never a day twice:** a candidate overlapping any invoice of the merchant
+    is billed only from the day after the latest overlapping invoice
+    (`unbilledPart`), or not at all when one reaches its last day. Days before
+    an overlapping invoice that no invoice covers stay unbilled (an operator
+    can generate them).
+  - WEEKLY is now the last full Monday-to-Sunday week on every day
+    (`previousPeriodEnd`); on a Sunday it is the week the old code billed, so
+    no week is billed twice.
+  - Shape unchanged: one read-only pre-load (one query for the invoices that
+    could cover the windows, then two per distinct window), each invoice its own
+    `REQUIRES_NEW` write that re-checks overlap (`findOverlapping`), ShedLock
+    `invoiceGeneration` unchanged. `ReportingAndInvoicingQueryCountIT` stays
+    flat in merchants.
+- **Foundry portal:** it calls neither endpoint as a merchant (its "mark paid"
+  button shows for SUPER_ADMIN only, and it never calls generate). A finance
+  role holding `loyalty-fees:manage` can now settle invoices but the portal
+  does not show it the button yet.
+- **Deploy:** loyalty-service alone. Before rolling out, run V77's duplicate
+  query on the cell: any row fails the migration and the rollout (the old pod
+  keeps serving). Rollback is a clean `set image`: the old image ignores the
+  index (a second invoice for one period is then refused by it as a generic 409)
+  and reopens the merchant-side writes.
+- Pinned by `InvoiceControllerSecurityTest` (real chain: merchant and shop admin
+  refused on both writes and still reading, SUPER_ADMIN and a finance role
+  without membership settle, CROSS_TENANT, the not-ended 400, the 409s),
+  `InvoiceGenerateAndPayAuthorityTest`, `InvoicingWalkBackTest`,
+  `InvoicingServicePeriodTest` (weekly), `InvoicingRunIsolationTest` and
+  `InvoiceUniquePeriodIT` (the index, a forced race, manual then nightly, V77's
+  duplicate refusal).
 
 ## Rules are the tenant STANDARD — earning floor + voucher fees (V29)
 

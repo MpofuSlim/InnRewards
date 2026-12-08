@@ -66,7 +66,7 @@ class InvoicingRunIsolationTest {
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
     private final InvoicingService service = new InvoicingService(invoices, merchants, transactions, vouchers,
-            redemptions, rules, new LoyaltyProperties(null, null, null, null, null, null, null), null, events, tx, meters);
+            redemptions, rules, new LoyaltyProperties(null, null, null, null, null, null, null), events, tx, meters);
 
     private final Merchant alpha = merchant("Alpha");
     private final Merchant beta = merchant("Beta");
@@ -115,10 +115,10 @@ class InvoicingRunIsolationTest {
         when(merchants.findAll()).thenReturn(List.of(alpha, beta, gamma));
         when(vouchers.issuedFaceValuesBetween(any(), any(), any()))
                 .thenReturn(List.<Object[]>of(issued(alpha), issued(beta), issued(gamma)));
-        when(invoices.findByMerchantIdAndPeriodStartAndPeriodEnd(any(), any(), any())).thenReturn(Optional.empty());
+        when(invoices.findOverlapping(any(), any(), any())).thenReturn(Optional.empty());
         when(transactions.sumPointsIssued(any(), any(), any())).thenReturn(BigDecimal.ZERO);
         when(transactions.sumPointsRedeemed(any(), any(), any())).thenReturn(BigDecimal.ZERO);
-        when(invoices.save(any(Invoice.class))).thenAnswer(inv -> {
+        when(invoices.saveAndFlush(any(Invoice.class))).thenAnswer(inv -> {
             Invoice i = inv.getArgument(0);
             if (beta.getId().equals(i.getMerchantId())) {
                 throw new DataIntegrityViolationException("value too long for type character varying(8)");
@@ -171,7 +171,7 @@ class InvoicingRunIsolationTest {
         service.runPeriodicForAllMerchants(TODAY);
 
         ArgumentCaptor<Invoice> saved = ArgumentCaptor.forClass(Invoice.class);
-        verify(invoices, times(3)).save(saved.capture());
+        verify(invoices, times(3)).saveAndFlush(saved.capture());
         Invoice alphaInvoice = saved.getAllValues().get(0);
         assertThat(alphaInvoice.getMerchantId()).isEqualTo(alpha.getId());
         assertThat(alphaInvoice.getPeriodStart()).isEqualTo(YESTERDAY);
@@ -183,22 +183,23 @@ class InvoicingRunIsolationTest {
 
     @Test
     void aMerchantAlreadyInvoicedForThePeriod_isSkippedWithoutATransaction() {
-        when(invoices.findMerchantIdsInvoicedFor(any(), eq(YESTERDAY), eq(YESTERDAY)))
-                .thenReturn(List.of(alpha.getId(), beta.getId()));
+        when(invoices.findPeriodsEndingOnOrAfter(any(), any())).thenReturn(List.<Object[]>of(
+                new Object[]{alpha.getId(), YESTERDAY, YESTERDAY},
+                new Object[]{beta.getId(), YESTERDAY, YESTERDAY}));
 
         int created = service.runPeriodicForAllMerchants(TODAY);
 
         assertThat(created).isEqualTo(1);
         assertThat(failures()).isZero();
         assertThat(tx.log).containsExactly("begin(ro)", "commit", "begin", "commit");
-        verify(invoices, times(1)).save(any(Invoice.class));
+        verify(invoices, times(1)).saveAndFlush(any(Invoice.class));
     }
 
     @Test
     void anInvoiceThatLandedAfterThePreload_isNotWrittenTwice() {
         // e.g. a manual POST /loyalty/invoices/generate between the pre-load and
         // this merchant's turn: the in-transaction re-check finds it.
-        when(invoices.findByMerchantIdAndPeriodStartAndPeriodEnd(eq(gamma.getId()), eq(YESTERDAY), eq(YESTERDAY)))
+        when(invoices.findOverlapping(eq(gamma.getId()), eq(YESTERDAY), eq(YESTERDAY)))
                 .thenReturn(Optional.of(new Invoice()));
 
         int created = service.runPeriodicForAllMerchants(TODAY);
@@ -211,13 +212,13 @@ class InvoicingRunIsolationTest {
     @Test
     void aMerchantWithNothingToBill_costsNoTransactionAtAll() {
         when(vouchers.issuedFaceValuesBetween(any(), any(), any())).thenReturn(List.<Object[]>of(issued(alpha)));
-        when(invoices.save(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(invoices.saveAndFlush(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
 
         int created = service.runPeriodicForAllMerchants(TODAY);
 
         assertThat(created).isEqualTo(1);
         assertThat(tx.log).containsExactly("begin(ro)", "commit", "begin", "commit");
-        verify(invoices, never()).findByMerchantIdAndPeriodStartAndPeriodEnd(eq(beta.getId()), any(), any());
+        verify(invoices, never()).findOverlapping(eq(beta.getId()), any(), any());
     }
 
     @Test
@@ -226,6 +227,6 @@ class InvoicingRunIsolationTest {
         gamma.setStatus(Merchant.Status.INACTIVE);
 
         assertThat(service.runPeriodicForAllMerchants(TODAY)).isEqualTo(1);
-        verify(invoices, times(1)).save(any(Invoice.class));
+        verify(invoices, times(1)).saveAndFlush(any(Invoice.class));
     }
 }

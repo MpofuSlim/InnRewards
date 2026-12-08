@@ -331,6 +331,13 @@ public class PartnerVoucherController {
         try {
             value = mapper.treeToValue(body, type);
         } catch (Exception unreadable) {
+            // FC-81: a number outside RequestNumberBounds names its field, as an
+            // MVC body does; it is refused before the service rounds it.
+            Map<String, String> outOfRange =
+                    com.innbucks.loyaltyservice.exception.OutOfRangeNumbers.fieldErrors(unreadable);
+            if (outOfRange != null) {
+                throw validationFailed(outOfRange);
+            }
             throw validationFailed(Map.of("body", "has a field of the wrong type"));
         }
         Set<ConstraintViolation<T>> violations = validator.validate(value);

@@ -1,13 +1,19 @@
 package com.innbucks.loyaltyservice.config;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -62,10 +68,66 @@ public class ProductionSecretsGuard {
     // produces comfortably.
     private static final int MIN_PARTNER_KEY_LENGTH = 32;
 
-    private final Environment env;
+    /**
+     * FC-81: the length below which a secret is WEAK, per key. Weak is logged
+     * (an ERROR naming the key, never its value or length) and counted on the
+     * gauge {@value #WEAK_SECRET_METER}{key}, never refused: a live cell may run
+     * with a shorter value than these today, and refusing it would take the
+     * service down at its next restart. What was refused before FC-81 is still
+     * refused (a placeholder, a blank Redis password, a JWT secret under 32, a
+     * partner key of 1 to 31 characters).
+     *
+     * <ul>
+     *   <li>32 for every key WE generate: the HS256 JWT secret, the internal
+     *       token, the voucher and QR HMAC keys, the partner registration key
+     *       (32 characters of {@code openssl rand -base64 48} is far above the
+     *       256 bits an HMAC-SHA256 key needs);</li>
+     *   <li>16 for the two we do not choose the format of: the WhatsApp gateway's
+     *       API key (issued by the gateway) and the Redis password.</li>
+     * </ul>
+     *
+     * A value of at least that length is still weak when it uses fewer than
+     * {@value #MIN_DISTINCT_CHARACTERS} distinct characters ({@code aaaa…},
+     * {@code 0123012301230123…}). A blank value is weak only for keys that must
+     * be set: blank turns the WhatsApp fallback and the partner key mode OFF.
+     */
+    static final Map<String, Integer> MIN_SECRET_LENGTHS = minLengths();
 
-    public ProductionSecretsGuard(Environment env) {
+    static final int MIN_DISTINCT_CHARACTERS = 10;
+
+    static final String WEAK_SECRET_METER = "loyalty.secrets.weak";
+
+    /** Keys whose blank value means "feature off", not a weak secret. */
+    private static final Set<String> BLANK_MEANS_OFF = Set.of("whatsapp.api-key", "loyalty.registration.partner.key");
+
+    private static Map<String, Integer> minLengths() {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        m.put("jwt.secret", 32);
+        m.put("innbucks.internal-api-token", 32);
+        m.put("loyalty.voucher.secret", 32);
+        m.put("loyalty.qr.secret", 32);
+        m.put("loyalty.registration.partner.key", 32);
+        m.put("whatsapp.api-key", 16);
+        m.put("spring.data.redis.password", 16);
+        return java.util.Collections.unmodifiableMap(m);
+    }
+
+    private final Environment env;
+    private final MeterRegistry meters;
+
+    @Autowired
+    public ProductionSecretsGuard(Environment env, ObjectProvider<MeterRegistry> meters) {
         this.env = env;
+        this.meters = meters.getIfAvailable();
+    }
+
+    ProductionSecretsGuard(Environment env) {
+        this(env, (MeterRegistry) null);
+    }
+
+    ProductionSecretsGuard(Environment env, MeterRegistry meters) {
+        this.env = env;
+        this.meters = meters;
     }
 
     @PostConstruct
@@ -116,6 +178,7 @@ public class ProductionSecretsGuard {
                     + MIN_PARTNER_KEY_LENGTH + " chars)");
         }
         if (!offenders.isEmpty()) {
+            reportWeakSecrets();
             throw new IllegalStateException(
                     "Refusing to start under deployment profile " + Arrays.toString(active) +
                     ": these secrets still hold placeholder/weak values: " + offenders +
@@ -123,7 +186,54 @@ public class ProductionSecretsGuard {
                     "LOYALTY_VOUCHER_SECRET, LOYALTY_QR_SECRET) before deploying."
             );
         }
+        reportWeakSecrets();
         log.info("Secrets guard passed for profile {} ({} keys verified)",
                 Arrays.toString(active), SECRETS_TO_CHECK.size());
+    }
+
+    /**
+     * FC-81: logs every weak secret by NAME and sets its gauge to 1 (0 for a
+     * strong one), so an alert on {@code max(loyalty_secrets_weak) > 0} finds
+     * the cell. Never throws, never prints a value or a length.
+     *
+     * @return the keys found weak, in {@link #MIN_SECRET_LENGTHS} order
+     */
+    List<String> reportWeakSecrets() {
+        List<String> weak = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : MIN_SECRET_LENGTHS.entrySet()) {
+            String key = e.getKey();
+            String reason = weakness(key, env.getProperty(key), e.getValue());
+            if (reason != null) {
+                weak.add(key);
+                log.error("SECRET WEAK: {} {}. Replace it with a value from `openssl rand -base64 48` "
+                        + "(the service still starts).", key, reason);
+            }
+            if (meters != null) {
+                int value = reason == null ? 0 : 1;
+                Gauge.builder(WEAK_SECRET_METER, () -> value)
+                        .description("1 when the named secret is shorter than its floor or has too few distinct "
+                                + "characters (FC-81); 0 otherwise")
+                        .tag("key", key)
+                        .register(meters);
+            }
+        }
+        return weak;
+    }
+
+    /** Why {@code value} is weak for {@code key}, or null when it is not. Never mentions the value. */
+    static String weakness(String key, String value, int minLength) {
+        if (value == null || value.isBlank()) {
+            return BLANK_MEANS_OFF.contains(key) ? null : "is blank";
+        }
+        if (value.contains(PLACEHOLDER_MARKER)) {
+            return "still holds its placeholder";
+        }
+        if (value.length() < minLength) {
+            return "is shorter than " + minLength + " characters";
+        }
+        if (value.chars().distinct().count() < MIN_DISTINCT_CHARACTERS) {
+            return "uses fewer than " + MIN_DISTINCT_CHARACTERS + " different characters";
+        }
+        return null;
     }
 }

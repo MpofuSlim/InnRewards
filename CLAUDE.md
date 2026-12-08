@@ -932,6 +932,114 @@ voucher redeem, partner redeem, SELF_EARN, STAFF_RECIPIENT, adjustment; each
 fails on the old code) and `FraudEvidenceWiringTest`. `PosGuideV24ShapeTest`
 and `PosGuideV24ContractIT` pass unchanged.
 
+## Requests are bounded: numbers, bodies, sorts, secrets, paths (FC-81, security review 2026-12-08)
+
+Five findings, each checked against master (bbcfe01) before fixing. All held;
+item 5's bypass needs a cell with a public-test key set (staging runs it blank).
+
+1. **Every decimal a request carries is bounded at deserialisation**
+   (`config/RequestNumberBounds`, `RequestNumberJacksonConfig`): **at most 12
+   digits before the point (below 1,000,000,000,000) and at most 18 decimal
+   places as written.** A JSON number like `1e100000000` parses cheaply and
+   then costs minutes and the heap at the first `setScale` (measured locally:
+   `1e10000000` 3.8 s; an earn with `1e100000000` did not answer within 10 s);
+   any till or customer token could send one.
+   - The bound runs inside the library's own `BigDecimal` reader, in BOTH
+     Jackson generations: Jackson 3 (every MVC request body) and the Jackson 2
+     `ObjectMapper` bean (the partner voucher API's `treeToValue`). Whatever the
+     reader accepts today is unchanged inside the bound.
+   - Outside it: **`400 "Validation failed"`, `data.<field>` = "must be smaller
+     than 1000000000000, with at most 18 decimal places"**, the field path the
+     way bean validation writes it (`amount`, `lines[1].amount`;
+     `exception/OutOfRangeNumbers`), before any arithmetic. The partner API
+     answers the same shape with the same field.
+   - Twelve integer digits sit below every money and points column
+     (`NUMERIC(19,4)` = 15, `NUMERIC(19,6)` = 13) with room for a rate.
+     Jackson's own `maxNumberLength` (1000 characters) is left as it is: it
+     bounds a literal's length, never its exponent.
+   - **A value that still overflows a column** (an in-bound amount times a
+     rate and a multiplier, a wallet balance) is **`400 "400 BAD_REQUEST"`
+     "A number in this request is too large to record. Check the amount and try
+     again."**, never `409 DUPLICATE_REFERENCE`: `exception/DataIntegrity`
+     recognises SQLSTATE class 22, the earn and burn catch sites rethrow it, and
+     the global `DataIntegrityViolationException` handler answers it. Before, a
+     till retrying with a fresh reference got the same "already exists".
+2. **The service bounds a request body itself** (`config/RequestBodyLimitFilter`,
+   `loyalty.http.max-request-body-bytes` / `LOYALTY_MAX_REQUEST_BODY_BYTES`,
+   default 1048576): `413 "413 CONTENT_TOO_LARGE"` "The request body is too
+   large. Send at most 1048576 bytes." in the envelope, `Connection: close`.
+   - A declared `Content-Length` over the limit is refused before a byte is
+     read; a chunked body is counted while it is read
+     (`RequestBodyTooLargeException`, answered by `GlobalExceptionHandler` or by
+     the filter itself).
+   - `multipart/*` is exempt (the voucher-list and shop CSV uploads keep the
+     servlet multipart limits). The partner API keeps its own 16 KB.
+   - The value may not exceed 2097152, the api-gateway's JSON cap since FC-86;
+     a larger one refuses to boot. Nothing a client sends comes near 1 MiB.
+3. **An unknown `sort` property is `400 "Validation failed"`, `data.sort` =
+   "This list can't be sorted by that field."**, never a 500
+   (`config/RepositorySortGuard`). The check is an advice on EVERY repository
+   proxy: a sorted `Pageable` or `Sort` argument must walk the entity's JPA
+   metamodel attribute by attribute (`merchant.name`), so a list added later is
+   covered the day it exists. Native `@Query` methods are skipped (their sorts
+   name columns). `GlobalExceptionHandler` maps a `PropertyReferenceException`
+   to the same answer as a backstop. A real property sorts as before; lists
+   that never pass the sort to a query (mini-apps, merchants/full, fraud) still
+   ignore it; FC-79's `sort=code` refusal runs first, unchanged.
+4. **Weak secrets are reported, never refused** (`ProductionSecretsGuard`,
+   under a deployment profile only). Floors: 32 characters for `jwt.secret`,
+   `innbucks.internal-api-token`, `loyalty.voucher.secret`, `loyalty.qr.secret`,
+   `loyalty.registration.partner.key`; 16 for `whatsapp.api-key` and
+   `spring.data.redis.password`; and at least 10 distinct characters. Below
+   either: an ERROR `SECRET WEAK: <key> <why>` (never the value or its length)
+   and the gauge `loyalty.secrets.weak{key}` = 1 (0 when strong; alert on
+   `max(loyalty_secrets_weak) > 0`). **Boot is refused only for what was refused
+   before** (a placeholder, a blank Redis password, a JWT secret under 32, a
+   partner key of 1 to 31): we cannot see production's lengths, and refusing a
+   live cell's secret would take it down at its next restart. A blank WhatsApp
+   key or partner key is the feature off, not weak.
+5. **Filters that decide on a path read the decoded path Spring matches**
+   (`RequestPaths.applicationPath`: within the application, percent-decoded,
+   matrix parameters dropped, `//` collapsed): `PublicTestApiKeyFilter`,
+   `VoucherPartnerAuthFilter`, `MetricsScrapeAuthFilter`, `JwtFilter`'s skips,
+   `HttpAccessLogFilter`'s skips. Before, `/loyalty/%70ublic/...` passed the
+   public-surface key gate (Spring Security and MVC decoded it and served it),
+   and `/loyalty/partner/vouchers/%67enerate` skipped the partner filter (the
+   controller still refused it 401, but not with the switched-off 404 or the
+   16 KB bound). `RequestPaths.forLog` / `queryForLog` now recognise a code
+   segment or parameter by its DECODED name (`/vouchers/%63odes/<code>`,
+   `%71=<code>`) and print the raw request otherwise unchanged.
+
+**What tills see (POS guide v2.5):** nothing, for a request the guide shows.
+`PosGuideV24ShapeTest` and `PosGuideV24ContractIT` pass unchanged. A till that
+sent an absurd number now gets the 400 field error instead of a hang or a
+`DUPLICATE_REFERENCE`; a till that sent an unknown sort on the shop feed or the
+by-phone list gets the 400 instead of a 500. The partner voucher API behaves
+identically for valid requests.
+
+**Rules not to break:** never round, compare or multiply a request decimal
+that did not come through the bound; a new catch of
+`DataIntegrityViolationException` that maps to a domain conflict rethrows a
+value-out-of-range first; a new filter that decides on a path uses
+`RequestPaths.applicationPath`, never `getRequestURI()`; the body limit stays at
+or below the gateway's; a new secret goes in `MIN_SECRET_LENGTHS` with a floor,
+and a NEW refusal there needs proof every cell already meets it.
+
+**Deploy:** loyalty-service alone, no migration, no new config required (the
+body limit has a default). Rollback is a clean `set image` (and reopens the
+holes). After the deploy, read the boot log for `SECRET WEAK` lines and the
+`loyalty.secrets.weak` gauge on each cell.
+
+Pinned by `UnboundedRequestInputIT` (Postgres, real chain: the huge exponent
+answered in time, the in-bound overflow a 400, an ordinary earn unchanged, the
+413, the spec examples), `UnknownSortPropertyIT` (every paged endpoint, a real
+sort still sorting, FC-79's refusal kept), `RequestNumberBoundsTest`,
+`RequestBodyLimitFilterTest`, `ProductionSecretsGuardWeakSecretsTest`,
+`DecodedPathFiltersTest`, `RequestPathsDecodedTest` and
+`GlobalExceptionHandlerFc81Test`. (CLAUDE.md's crypto section cites a
+`ProductionSecretsGuardTest` this repo never had; the FC-81 test is the first
+guard test here.)
+
 ## A merchant belongs to an ORGANIZATION, not an email (V51)
 
 **`merchants.organization_id` is who a merchant belongs to.** It replaced

@@ -394,6 +394,12 @@ loyalty:
     # How long a POS API key may refund (reverse) a sale it posted itself.
     # Older sales, and anything another key or person posted, need a supervisor.
     reversal-window-days: ${LOYALTY_POS_REVERSAL_WINDOW_DAYS:30}
+  http:
+    # FC-81: the largest request body this service reads, in bytes, for anything
+    # that is not multipart/* (the CSV uploads keep the multipart limits). Over
+    # it: 413 "413 CONTENT_TOO_LARGE". At most 2097152, the api-gateway's own
+    # JSON cap (FC-86); a larger value refuses to boot.
+    max-request-body-bytes: ${LOYALTY_MAX_REQUEST_BODY_BYTES:1048576}
   transfer:
     # FC-84: limits on a customer's points transfer (POST /loyalty/transfer and
     # the transfer QR). Whole points only, at least min-points; at most

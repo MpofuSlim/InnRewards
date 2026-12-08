@@ -417,7 +417,7 @@ class TransactionServiceTest {
         activeMerchant();
         var u = userWithPhone(CASHIER_PHONE);
         when(users.findOrCreatePending(TENANT, CASHIER_PHONE, MERCHANT_A)).thenReturn(u);
-        when(transactions.findFirstByMerchantIdAndReference(any(), any())).thenReturn(Optional.empty());
+        when(transactions.findMerchantReference(any(), any())).thenReturn(Optional.empty());
         when(rulesEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(new RulesEngine.Evaluation(BigDecimal.ZERO, null, null, null));
 
@@ -434,7 +434,7 @@ class TransactionServiceTest {
         activeMerchant();
         var recipient = userWithPhone("+263772000000");
         when(users.findOrCreatePending(TENANT, "+263772000000", MERCHANT_A)).thenReturn(recipient);
-        when(transactions.findFirstByMerchantIdAndReference(any(), any())).thenReturn(Optional.empty());
+        when(transactions.findMerchantReference(any(), any())).thenReturn(Optional.empty());
         when(rulesEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(new RulesEngine.Evaluation(BigDecimal.ZERO, null, null, null));
 
@@ -456,7 +456,7 @@ class TransactionServiceTest {
         activeMerchant();
         var recipient = userWithPhone("+263772000000");
         when(users.findOrCreatePending(TENANT, "+263772000000", MERCHANT_A)).thenReturn(recipient);
-        when(transactions.findFirstByMerchantIdAndReference(any(), any())).thenReturn(Optional.empty());
+        when(transactions.findMerchantReference(any(), any())).thenReturn(Optional.empty());
         when(rulesEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(new RulesEngine.Evaluation(BigDecimal.ZERO, null, null, null));
 
@@ -504,7 +504,7 @@ class TransactionServiceTest {
         activeMerchant();
         var recipient = userWithPhone("+263772000000");
         when(users.findOrCreatePending(TENANT, "+263772000000", MERCHANT_A)).thenReturn(recipient);
-        when(transactions.findFirstByMerchantIdAndReference(any(), any())).thenReturn(Optional.empty());
+        when(transactions.findMerchantReference(any(), any())).thenReturn(Optional.empty());
         when(rulesEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(new RulesEngine.Evaluation(BigDecimal.ZERO, null, null, null));
         when(staffRegistry.isStaffPhone(MERCHANT_A, "+263772000000")).thenReturn(false);

@@ -662,11 +662,18 @@ public class TransactionController {
                           "above then applies to the resolved account exactly as to a `userId`. A CUSTOMER " +
                           "naming any phone but their own is 403 NOT_WALLET_OWNER, whether or not that number " +
                           "has an account.\n\n" +
-                          "**`reference` is an idempotency key, bound to its customer.** A repeat with the " +
-                          "same (merchant, reference) for the SAME customer — by `userId` or by phone — " +
-                          "replays the original `transactionId` with the current balance and debits nothing. " +
-                          "The same reference for a DIFFERENT customer is 409 DUPLICATE_REFERENCE: nothing " +
-                          "moves and no balance is returned.")
+                          "**`reference` is an idempotency key, bound to its customer and to the till that " +
+                          "wrote it.** A repeat with the same (merchant, reference) for the SAME customer — by " +
+                          "`userId` or by phone — replays the original `transactionId` with the current balance " +
+                          "and debits nothing when it comes from the caller that posted it, from another API key " +
+                          "or login of the same shop, or, for a token that names no shop (a merchant-wide key " +
+                          "that named none, a merchant admin), when a till or staff member posted it. The same " +
+                          "reference for a DIFFERENT customer, or one a customer or another shop's till posted, " +
+                          "is 409 DUPLICATE_REFERENCE: nothing moves and no balance is returned.\n\n" +
+                          "**A CUSTOMER's own `reference` is theirs, never the merchant's.** It is stored as " +
+                          "`C:<their loyalty user id>:<reference>` (a value over 61 characters as `C:<id>:#` and " +
+                          "its SHA-256), and so is `reason` when it is stored in place of a missing reference. " +
+                          "The customer's own retry still replays; a till's receipt number is never claimed.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -788,8 +795,9 @@ public class TransactionController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "409",
                     description = "DUPLICATE_REFERENCE — the reference can't be used for THIS redemption: it "
-                            + "is already tied to a NON-redemption transaction (e.g. an earn), or to ANOTHER "
-                            + "customer's redemption at this merchant. Nothing is debited and no balance is "
+                            + "is already tied to a NON-redemption transaction (e.g. an earn), to ANOTHER "
+                            + "customer's redemption at this merchant, or to a redemption a customer or another "
+                            + "shop's till posted. Nothing is debited and no balance is "
                             + "returned. A genuine duplicate redeem for the same customer does NOT reach here: "
                             + "a sequential retry AND a concurrent double-tap both return 200 with the original "
                             + "result and no second debit (the double-tap is retried server-side into that "

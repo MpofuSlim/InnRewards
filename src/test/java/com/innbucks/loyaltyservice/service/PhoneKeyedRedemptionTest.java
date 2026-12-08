@@ -60,6 +60,8 @@ class PhoneKeyedRedemptionTest {
     private static final UUID OTHER_MERCHANT = UUID.randomUUID();
     private static final UUID SHOP = UUID.randomUUID();
     private static final UUID CUSTOMER_ID = UUID.randomUUID();
+    /** The till's own account: a replay answers only the poster of the original (FC-78). */
+    private static final UUID CASHIER_ID = UUID.randomUUID();
     private static final String CUSTOMER_PHONE = "+263771230001";
     private static final String CASHIER_PHONE = "+263771230002";
     private static final String REF = "POS-20261014-0042";
@@ -284,8 +286,9 @@ class PhoneKeyedRedemptionTest {
         prior.setType(TransactionType.REDEMPTION);
         prior.setMerchantId(MERCHANT);
         prior.setUserId(owner);
+        prior.setPostedBy(CASHIER_ID); // this till burned it
         prior.setReference(REF);
-        when(transactions.findFirstByMerchantIdAndReference(MERCHANT, REF)).thenReturn(Optional.of(prior));
+        when(transactions.findMerchantReference(MERCHANT, REF)).thenReturn(Optional.of(prior));
         return prior;
     }
 
@@ -303,7 +306,7 @@ class PhoneKeyedRedemptionTest {
     private static void authenticate(String role, UUID merchantId, UUID shopId, String phone) {
         var auth = new UsernamePasswordAuthenticationToken("caller@test.local", null,
                 List.of(new SimpleGrantedAuthority(role)));
-        auth.setDetails(new CallerDetails(merchantId, shopId, phone, UUID.randomUUID(), null));
+        auth.setDetails(new CallerDetails(merchantId, shopId, phone, CASHIER_ID, null));
         SecurityContextHolder.getContext().setAuthentication(auth);
     }
 }

@@ -102,9 +102,19 @@ public class TicketingLoyaltyService {
         // makes the replay return a success, so booking's earn-retry job drains to
         // succeeded instead of looping to giving_up.
         if (ref != null) {
-            var prior = transactions.findFirstByMerchantIdAndReference(m.getId(), ref);
+            var prior = transactions.findMerchantReference(m.getId(), ref);
             if (prior.isPresent()) {
                 LoyaltyTransaction t = prior.get();
+                // Replay only this booking's own earn (FC-78): an earn row, for
+                // this phone's account, posted by this same (S2S) caller.
+                // Anything else under the reference is a collision, never a
+                // replay that tells the booking points were earned.
+                LoyaltyUser holder = users.findByPhone(TICKETING_TENANT_ID, phoneNumber).orElse(null);
+                if (t.getType() == TransactionType.REDEMPTION || holder == null
+                        || !holder.getId().equals(t.getUserId()) || !MerchantReferences.postedByCaller(t)) {
+                    throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
+                            "transaction with this merchant reference already exists");
+                }
                 return new EarnResult(t.getId(), m.getId(),
                         t.getPointsDelta() == null ? BigDecimal.ZERO : t.getPointsDelta(),
                         walletService.mainWallet(phoneNumber).getBalance(), true);

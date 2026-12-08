@@ -93,7 +93,7 @@ class RedemptionServiceIdempotentRetryTest {
         winner.setType(TransactionType.REDEMPTION);
         winner.setUserId(USER); // the double-tap: the SAME customer's redemption
         // Attempt 1 pre-check misses; attempt 2 (the retry) finds the winner.
-        when(transactions.findFirstByMerchantIdAndReference(MERCHANT, REF))
+        when(transactions.findMerchantReference(MERCHANT, REF))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(winner));
         // Attempt 1 loses the unique-index race at flush.
@@ -112,7 +112,7 @@ class RedemptionServiceIdempotentRetryTest {
         assertThat(result.transactionId()).isEqualTo(winner.getId());
         assertThat(result.balance()).isEqualByComparingTo("900");
         // Retried exactly once (pre-check twice), flushed only on the first attempt.
-        verify(transactions, times(2)).findFirstByMerchantIdAndReference(MERCHANT, REF);
+        verify(transactions, times(2)).findMerchantReference(MERCHANT, REF);
         verify(transactions, times(1)).saveAndFlush(any());
         // No debit on either attempt: attempt 1 died at flush; attempt 2 replayed.
         verify(walletService, never()).apply(any(), any(), any(), anyString(), any());
@@ -126,7 +126,7 @@ class RedemptionServiceIdempotentRetryTest {
         winner.setId(UUID.randomUUID());
         winner.setType(TransactionType.REDEMPTION);
         winner.setUserId(UUID.randomUUID()); // someone else won the reference
-        when(transactions.findFirstByMerchantIdAndReference(MERCHANT, REF))
+        when(transactions.findMerchantReference(MERCHANT, REF))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(winner));
         when(transactions.saveAndFlush(any()))
@@ -139,7 +139,7 @@ class RedemptionServiceIdempotentRetryTest {
                     assertThat(ex).isNotInstanceOf(RedemptionRaceException.class);
                 });
         // Retried once into the pre-check, which refused before reading any wallet.
-        verify(transactions, times(2)).findFirstByMerchantIdAndReference(MERCHANT, REF);
+        verify(transactions, times(2)).findMerchantReference(MERCHANT, REF);
         verify(walletService, never()).mainWallet(any());
         verify(walletService, never()).apply(any(), any(), any(), anyString(), any());
     }
@@ -151,7 +151,7 @@ class RedemptionServiceIdempotentRetryTest {
         LoyaltyTransaction purchase = new LoyaltyTransaction();
         purchase.setId(UUID.randomUUID());
         purchase.setType(TransactionType.PURCHASE); // reference owned by an earn
-        when(transactions.findFirstByMerchantIdAndReference(MERCHANT, REF))
+        when(transactions.findMerchantReference(MERCHANT, REF))
                 .thenReturn(Optional.of(purchase));
 
         assertThatThrownBy(() -> service.redeemPointsIdempotent(TENANT, MERCHANT, req(), false))
@@ -162,7 +162,7 @@ class RedemptionServiceIdempotentRetryTest {
                     assertThat(ex).isNotInstanceOf(RedemptionRaceException.class);
                 });
         // Not retried: pre-check ran once, nothing flushed or debited.
-        verify(transactions, times(1)).findFirstByMerchantIdAndReference(MERCHANT, REF);
+        verify(transactions, times(1)).findMerchantReference(MERCHANT, REF);
         verify(transactions, never()).saveAndFlush(any());
         verify(walletService, never()).apply(any(), any(), any(), anyString(), any());
     }
@@ -171,7 +171,7 @@ class RedemptionServiceIdempotentRetryTest {
     void freshRedeem_throughWrapper_debitsOnce() {
         stubUserAndMerchant();
 
-        when(transactions.findFirstByMerchantIdAndReference(MERCHANT, REF))
+        when(transactions.findMerchantReference(MERCHANT, REF))
                 .thenReturn(Optional.empty());
         // saveAndFlush succeeds (no race).
         Wallet w = new Wallet();
@@ -185,7 +185,7 @@ class RedemptionServiceIdempotentRetryTest {
 
         assertThat(result.balance()).isEqualByComparingTo("895");
         // No retry on the happy path: one pre-check, one flush, one debit.
-        verify(transactions, times(1)).findFirstByMerchantIdAndReference(MERCHANT, REF);
+        verify(transactions, times(1)).findMerchantReference(MERCHANT, REF);
         verify(transactions, times(1)).saveAndFlush(any());
         verify(walletService, times(1)).apply(eq(WALLET), any(), any(), anyString(), eq(TENANT));
     }

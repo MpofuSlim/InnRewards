@@ -927,7 +927,9 @@ public class ShopController {
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
-                    description = "The reference was already used for another customer or transaction",
+                    description = "The reference was already used for another customer or transaction, or "
+                            + "at another shop: a checkout replays only an earlier checkout at this shop (by the "
+                            + "same API key or login, another of this shop's, or a merchant admin)",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(name = "Reference already used", value = """
                                     {

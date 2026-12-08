@@ -41,6 +41,11 @@ import static org.mockito.Mockito.when;
  * channel NONE (POS printing) or no holder phone nothing is sent, so the code
  * stays: the till prints it or hands it over. Merchant admins and SUPER_ADMIN
  * are unchanged. Decided from the STORED voucher.
+ *
+ * <p>Once the voucher has been TRANSFERRED (FC-79 follow-up, 2026-12-08) shop
+ * staff lose the code whatever the channel: a transfer gives the new holder a
+ * new code, and a cashier re-polling a printed voucher's order must never read
+ * it.
  */
 class PurchaseCodeForShopStaffTest {
 
@@ -157,6 +162,45 @@ class PurchaseCodeForShopStaffTest {
                 .isEqualTo(CODE);
     }
 
+    @Test
+    void aCashier_andAPosKey_doNotGetTheCode_ofAPrintedVoucherOnceItWasTransferred() {
+        // Printed at the till (NONE), then transferred: the stored code is the NEW
+        // holder's, and the order still points at the voucher.
+        Voucher transferred = voucher(Voucher.DeliveryChannel.NONE, "+263779876543");
+        transferred.setTransferredAt(Instant.now());
+        transferred.setTransferredFromPhone(RECIPIENT);
+        paidOrder(transferred);
+
+        asCashier("ROLE_SHOP_USER");
+        Dtos.VoucherResponse seen = poll();
+        assertThat(seen.code()).isNull();
+        assertThat(seen.codeLast4()).isNull();
+        assertThat(seen.id()).isEqualTo(transferred.getId());
+
+        asCashier("ROLE_SHOP_ADMIN");
+        assertThat(poll().code()).isNull();
+
+        UUID keyId = UUID.randomUUID();
+        as("pos-key:" + keyId, keyId, "ROLE_SHOP_USER");
+        assertThat(poll().code()).isNull();
+
+        // Not transferred, the same printed voucher still hands the till its code.
+        paidOrder(Voucher.DeliveryChannel.NONE, RECIPIENT);
+        asCashier("ROLE_SHOP_USER");
+        assertThat(poll().code()).isEqualTo(CODE);
+    }
+
+    @Test
+    void merchantAdminsAndSuperAdmin_keepTheCode_ofATransferredVoucher() {
+        Voucher transferred = voucher(Voucher.DeliveryChannel.NONE, "+263779876543");
+        transferred.setTransferredAt(Instant.now());
+        paidOrder(transferred);
+        for (String role : new String[] {"ROLE_MERCHANT_ADMIN", "ROLE_SUPER_ADMIN"}) {
+            as("admin@test.local", UUID.randomUUID(), role);
+            assertThat(poll().code()).as(role).isEqualTo(CODE);
+        }
+    }
+
     // ------------------------------------------------------------ helpers
 
     private Dtos.VoucherResponse poll() {
@@ -165,8 +209,12 @@ class PurchaseCodeForShopStaffTest {
 
     /** A PAID order whose voucher was issued with this channel and recipient phone. */
     private void paidOrder(Voucher.DeliveryChannel channel, String assigneePhone) {
-        Voucher v = voucher(channel, assigneePhone);
-        VoucherPurchaseOrder o = pendingOrder(channel, assigneePhone);
+        paidOrder(voucher(channel, assigneePhone));
+    }
+
+    /** A PAID order for this stored voucher. */
+    private void paidOrder(Voucher v) {
+        VoucherPurchaseOrder o = pendingOrder(v.getDeliveryChannel(), v.getAssigneePhone());
         o.setStatus(VoucherPurchaseOrder.Status.PAID);
         o.setPaidVia(VoucherPurchaseOrder.PaidVia.CASH);
         o.setPaidAt(Instant.now());

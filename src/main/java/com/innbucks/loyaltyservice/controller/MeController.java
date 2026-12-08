@@ -416,7 +416,10 @@ public class MeController {
         Page<Dtos.VoucherResponse> live = accountIds.isEmpty()
                 ? Page.empty(page)
                 : vouchers.findByAssignedUserIdInAndStatusIn(accountIds, Voucher.LIVE_STATUSES, page)
-                        .map(VoucherService::toResponse);
+                        .map(VoucherService::toResponse)
+                        // The holder gets a partner code whole; a customer is never a
+                        // partner merchant's staff, so never its last 4 (FC-79).
+                        .map(Dtos.VoucherResponse::withoutLast4);
         return ResponseEntity.ok(ApiResult.ok("Active vouchers retrieved successfully",
                 PageResponse.from(live)));
     }

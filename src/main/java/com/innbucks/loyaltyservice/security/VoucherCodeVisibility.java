@@ -30,6 +30,12 @@ import java.util.UUID;
  * <p>Only the caller's own PROVEN phone ({@link CallerDetails#currentProvenPhone()})
  * keeps every code on the by-phone list. A staff token's phone claim unlocks
  * nothing here: it is not a proof that the caller holds that phone (FC-77).
+ *
+ * <p>A PARTNER voucher's code is already withheld by the mapper from everyone
+ * but SUPER_ADMIN and its holder, with its last 4 in {@code codeLast4}. Here the
+ * last 4 stay only for the partner merchant's own staff
+ * ({@link PartnerVoucherCodes#last4Shown}, FC-79 follow-up 2026-12-08); every
+ * other caller gets neither, whole-tenant readers included.
  */
 @Component
 public class VoucherCodeVisibility {
@@ -52,7 +58,16 @@ public class VoucherCodeVisibility {
             return page;
         }
         Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
-        return readable == null ? page : page.map(v -> limit(v, readable));
+        return page.map(v -> limit(v, readable));
+    }
+
+    /**
+     * A list the query already narrowed to the caller's readable merchants
+     * ({@code GET /vouchers?status=}): every ordinary code there is the caller's
+     * to see, so only the partner last-4 rule applies.
+     */
+    public Page<Dtos.VoucherResponse> onReadableList(Set<UUID> readable, Page<Dtos.VoucherResponse> page) {
+        return page.map(v -> partnerLast4(v, readable));
     }
 
     /**
@@ -64,9 +79,6 @@ public class VoucherCodeVisibility {
             return dashboard;
         }
         Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
-        if (readable == null) {
-            return dashboard;
-        }
         List<Dtos.VoucherResponse> vouchers = dashboard.activeVouchers().stream()
                 .map(v -> limit(v, readable))
                 .toList();
@@ -84,11 +96,26 @@ public class VoucherCodeVisibility {
         return proven != null && proven.equals(phoneNumber);
     }
 
-    /** One voucher as a caller who reads {@code readable} sees it: whole for a readable merchant, else codeless. */
+    /**
+     * One voucher as a caller who reads {@code readable} sees it ({@code null} =
+     * every merchant): whole for a readable merchant, else with no code and no
+     * last 4; and a partner voucher's last 4 only for that merchant's own staff.
+     */
     static Dtos.VoucherResponse limit(Dtos.VoucherResponse v, Set<UUID> readable) {
-        if (v == null || v.code() == null) {
+        if (v == null) {
+            return null;
+        }
+        if (readable != null && (v.merchantId() == null || !readable.contains(v.merchantId()))) {
+            return v.code() == null && v.codeLast4() == null ? v : v.withoutCodeOrLast4();
+        }
+        return partnerLast4(v, readable);
+    }
+
+    /** {@code codeLast4} kept only for the partner merchant's own staff. */
+    static Dtos.VoucherResponse partnerLast4(Dtos.VoucherResponse v, Set<UUID> readable) {
+        if (v == null || v.codeLast4() == null || PartnerVoucherCodes.last4Shown(readable, v.merchantId())) {
             return v;
         }
-        return v.merchantId() != null && readable.contains(v.merchantId()) ? v : v.withoutCode();
+        return v.withoutLast4();
     }
 }

@@ -108,6 +108,11 @@ public class VoucherPurchaseController {
                     description = "Validation error — missing/non-positive/sub-cent value, unsupported currency, "
                             + "no in-force exchange rate, type/usageLimit conflict, no payer phone, or no "
                             + "merchantId when the caller's JWT carries no merchant scope (MERCHANT_REQUIRED). "
+                            + "The recipient is checked here too (FC-82), so a paid order can always be issued: an "
+                            + "assignedUserId that is not a customer of this program (UNKNOWN_RECIPIENT) or an "
+                            + "assigneePhone that is not a valid number (BAD_PHONE). A name (assigneeName, "
+                            + "senderName) with a link or web address, or longer than 40 characters, is the "
+                            + "standard Validation failed naming the field. "
                             + "Each of these carries its own domain `code`; a bean-validation failure on the "
                             + "body is instead the generic `400 BAD_REQUEST` / `Validation failed` shape, whose "
                             + "offending fields are in `data`.",
@@ -126,6 +131,30 @@ public class VoucherPurchaseController {
                                               "code": "UNSUPPORTED_CURRENCY",
                                               "message": "Currency GBP is not supported on this cell. Supported: USD, ZAR, ZWG.",
                                               "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Recipient account not in this program", value = """
+                                            {
+                                              "code": "UNKNOWN_RECIPIENT",
+                                              "message": "There is no customer with this assignedUserId in this program. Give the recipient's phone number instead.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Recipient phone not valid", value = """
+                                            {
+                                              "code": "BAD_PHONE",
+                                              "message": "Invalid phone number: 12345",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A link in a name, or a name too long", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": {
+                                                "assigneeName": "can be at most 40 characters",
+                                                "senderName": "can't contain a link or a web address"
+                                              }
                                             }
                                             """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -291,7 +320,8 @@ public class VoucherPurchaseController {
     @PostMapping("/{orderRef}/confirm-cash")
     @Operation(summary = "Confirm a CASH payment and issue the voucher",
             description = "The cashier has the money in hand — their confirmation IS the payment proof, so "
-                    + "it records WHO confirmed. Cashiers (SHOP_USER) may confirm, for orders raised at their "
+                    + "it records WHO confirmed, and a POS API key may never give it (403 "
+                    + "POS_KEY_CANNOT_CONFIRM, FC-82). Cashiers (SHOP_USER) may confirm, for orders raised at their "
                     + "own shop, except on a voucher to, from or paid by their own phone or to a staff member "
                     + "(403 SELF_CONFIRM / STAFF_RECIPIENT). Issues "
                     + "the voucher immediately — the recipient's WhatsApp/SMS goes out, and the sender gets "
@@ -398,9 +428,10 @@ public class VoucherPurchaseController {
                                             """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "Shop staff (a cashier or shop admin) confirming a cash payment on a voucher "
-                            + "to, from or paid by their own phone, or for a recipient on the merchant's staff "
-                            + "list; or a caller outside this merchant",
+                    description = "A POS API key (POS_KEY_CANNOT_CONFIRM: a person confirms cash, FC-82); shop "
+                            + "staff (a cashier or shop admin) confirming a cash payment on a voucher to, from or "
+                            + "paid by their own phone, or for a recipient on the merchant's staff list, the "
+                            + "recipient named by phone or by assignedUserId; or a caller outside this merchant",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -415,6 +446,13 @@ public class VoucherPurchaseController {
                                             {
                                               "code": "STAFF_RECIPIENT",
                                               "message": "This voucher is for a staff member, so shop staff can't confirm a cash or card payment for it. Pay by EcoCash or InnBucks, or ask a merchant admin to confirm it.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A POS API key", value = """
+                                            {
+                                              "code": "POS_KEY_CANNOT_CONFIRM",
+                                              "message": "A cash or card-machine payment must be confirmed by a signed-in staff member, not an API key. Confirm it from the till's staff sign-in, or let the customer pay by EcoCash or InnBucks.",
                                               "data": null
                                             }
                                             """),
@@ -440,6 +478,8 @@ public class VoucherPurchaseController {
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SHOP_USER','SUPER_ADMIN')")
     public ResponseEntity<ApiResult<Dtos.VoucherPurchaseOrderResponse>> confirmCash(
             @PathVariable String orderRef) {
+        // A key is told why before anything else, whatever headers it sent (FC-82).
+        VoucherPurchaseService.requireAPersonConfirms();
         java.util.UUID tenantId = tenantContext.requireTenantId();
         // Load the STAFF_RECIPIENT snapshot before the confirm locks the order
         // row, so the guard under that lock never waits on user-service.
@@ -457,7 +497,9 @@ public class VoucherPurchaseController {
                     + "expiry guards apply. Two extra rules: the `approvalCode` from the machine's slip is "
                     + "REQUIRED (it reconciles the voucher against the bank's card settlement), and the order "
                     + "must be priced in a currency the card machines settle in "
-                    + "(`loyalty.voucher.card-pos-currencies`, USD and ZWG on the ZW cell). Idempotent for a "
+                    + "(`loyalty.voucher.card-pos-currencies`, USD and ZWG on the ZW cell). One approval code "
+                    + "confirms one order per merchant in 24 hours (409 APPROVAL_CODE_ALREADY_USED), and a POS "
+                    + "API key may never confirm (403 POS_KEY_CANNOT_CONFIRM) (FC-82). Idempotent for a "
                     + "double-click with the same approval code." + CODE_FOR_SHOP_STAFF)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -534,8 +576,9 @@ public class VoucherPurchaseController {
                                             """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "409",
-                    description = "An electronic payment for this order may still complete, or the order was "
-                            + "already paid, cancelled, or expired",
+                    description = "An electronic payment for this order may still complete, the order was "
+                            + "already paid, cancelled, or expired, or the approval code already confirmed another "
+                            + "order of this merchant in the last 24 hours (APPROVAL_CODE_ALREADY_USED, FC-82)",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -550,6 +593,13 @@ public class VoucherPurchaseController {
                                             {
                                               "code": "ORDER_ALREADY_PAID",
                                               "message": "This order was already paid in cash — do not charge the card.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Approval code already used", value = """
+                                            {
+                                              "code": "APPROVAL_CODE_ALREADY_USED",
+                                              "message": "This approval code already confirmed another voucher order in the last 24 hours. One card payment pays for one order: check the code on this order's slip.",
                                               "data": null
                                             }
                                             """),
@@ -573,9 +623,11 @@ public class VoucherPurchaseController {
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "Shop staff (a cashier or shop admin) confirming a card-machine payment on a voucher "
-                            + "to, from or paid by their own phone, or for a recipient on the merchant's staff "
-                            + "list; or a caller outside this merchant",
+                    description = "A POS API key (POS_KEY_CANNOT_CONFIRM: a person confirms a card payment, "
+                            + "FC-82); shop staff (a cashier or shop admin) confirming a card-machine payment on a "
+                            + "voucher to, from or paid by their own phone, or for a recipient on the merchant's "
+                            + "staff list, the recipient named by phone or by assignedUserId; or a caller outside "
+                            + "this merchant",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -590,6 +642,13 @@ public class VoucherPurchaseController {
                                             {
                                               "code": "STAFF_RECIPIENT",
                                               "message": "This voucher is for a staff member, so shop staff can't confirm a cash or card payment for it. Pay by EcoCash or InnBucks, or ask a merchant admin to confirm it.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A POS API key", value = """
+                                            {
+                                              "code": "POS_KEY_CANNOT_CONFIRM",
+                                              "message": "A cash or card-machine payment must be confirmed by a signed-in staff member, not an API key. Confirm it from the till's staff sign-in, or let the customer pay by EcoCash or InnBucks.",
                                               "data": null
                                             }
                                             """),
@@ -616,6 +675,7 @@ public class VoucherPurchaseController {
     public ResponseEntity<ApiResult<Dtos.VoucherPurchaseOrderResponse>> confirmCard(
             @PathVariable String orderRef,
             @Valid @RequestBody Dtos.ConfirmCardPaymentRequest req) {
+        VoucherPurchaseService.requireAPersonConfirms();
         java.util.UUID tenantId = tenantContext.requireTenantId();
         // Same pre-load as confirm-cash: before the order row lock, never refuses.
         purchases.prewarmStaffGuard(tenantId, orderRef);

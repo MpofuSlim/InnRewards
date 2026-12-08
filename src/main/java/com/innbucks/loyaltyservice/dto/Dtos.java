@@ -867,7 +867,8 @@ public class Dtos {
             Integer usageLimit,
             @Schema(example = "+263771234567", nullable = true, description = "Recipient phone — used if assignedUserId is null.")
             String assigneePhone,
-            @Schema(example = "Alice Moyo", nullable = true)
+            @Schema(example = "Alice Moyo", nullable = true,
+                    description = "Recipient's name. " + "At most 40 characters, with no link or web address (FC-82): it is printed in a message from InnBucks' own sender. Longer, or with a link, is 400 Validation failed naming the field.")
             @Size(max = 200) String assigneeName,
             @Schema(example = "11111111-2222-3333-4444-555555555555", nullable = true,
                     description = "Loyalty user ID of the recipient. Takes priority over assigneePhone.")
@@ -875,7 +876,7 @@ public class Dtos {
             @Schema(example = "Tawanda Mpofu", nullable = true,
                     description = "Display name of the person the voucher is FROM (V46). Shown to the " +
                                   "recipient (\"Tawanda Mpofu sent you a voucher\") and echoed back on the " +
-                                  "voucher. Presentation only — never an identity claim.")
+                                  "voucher. Presentation only — never an identity claim. " + "At most 40 characters, with no link or web address (FC-82): it is printed in a message from InnBucks' own sender. Longer, or with a link, is 400 Validation failed naming the field.")
             @Size(max = 200) String senderName,
             @Schema(example = "+263782608767", nullable = true,
                     description = "Sender's phone (V46) — the number of the person the voucher is FROM, " +
@@ -955,13 +956,14 @@ public class Dtos {
             Integer usageLimit,
             @Schema(example = "+263786546765", nullable = true, description = "Recipient phone — used if assignedUserId is null.")
             String assigneePhone,
-            @Schema(example = "Sedrick Nyanyiwa", nullable = true)
+            @Schema(example = "Sedrick Nyanyiwa", nullable = true,
+                    description = "Recipient's name. " + "At most 40 characters, with no link or web address (FC-82): it is printed in a message from InnBucks' own sender. Longer, or with a link, is 400 Validation failed naming the field.")
             @Size(max = 200) String assigneeName,
             @Schema(example = "11111111-2222-3333-4444-555555555555", nullable = true,
                     description = "Loyalty user ID of the recipient. Takes priority over assigneePhone.")
             UUID assignedUserId,
             @Schema(example = "Tawanda Mpofu", nullable = true,
-                    description = "Display name of the person the voucher is FROM (V46).")
+                    description = "Display name of the person the voucher is FROM (V46). " + "At most 40 characters, with no link or web address (FC-82): it is printed in a message from InnBucks' own sender. Longer, or with a link, is 400 Validation failed naming the field.")
             @Size(max = 200) String senderName,
             @Schema(example = "+263782608767", nullable = true,
                     description = "Sender's phone (V46) — the number of the person the voucher is FROM, " +

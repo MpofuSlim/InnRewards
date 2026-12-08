@@ -913,4 +913,202 @@ class VoucherPurchaseServiceTest {
 
         verify(staffRegistry, never()).warm(any());
     }
+
+    // ------------------------------------------------------------------
+    // FC-82: who may confirm, whose voucher it is, one slip per order
+    // ------------------------------------------------------------------
+
+    private static void signInAsPosKey(UUID keyId) {
+        var auth = new UsernamePasswordAuthenticationToken("pos-key:" + keyId, "n/a",
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_USER")));
+        auth.setDetails(new CallerDetails(MERCHANT, CASHIER_SHOP, null, keyId));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
+    @Test
+    void aPosKey_cannotConfirmCashOrCard_andTheOrderIsNeverTouched() {
+        signInAsPosKey(UUID.randomUUID());
+        assertThat(CallerDetails.isPosApiKey()).isTrue();
+        VoucherPurchaseOrder o = cashierOrder();
+        when(orders.lockByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+
+        assertThatThrownBy(() -> service.confirmCash(TENANT, o.getOrderRef()))
+                .isInstanceOfSatisfying(LoyaltyException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo("POS_KEY_CANNOT_CONFIRM");
+                    assertThat(ex.getStatus().value()).isEqualTo(403);
+                    assertThat(ex.getMessage()).isEqualTo("A cash or card-machine payment must be confirmed by a "
+                            + "signed-in staff member, not an API key. Confirm it from the till's staff sign-in, "
+                            + "or let the customer pay by EcoCash or InnBucks.");
+                });
+        assertThatThrownBy(() -> service.confirmCardPos(TENANT, o.getOrderRef(), "A1B2C3", null))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo("POS_KEY_CANNOT_CONFIRM"));
+
+        assertThat(o.getStatus()).isEqualTo(VoucherPurchaseOrder.Status.PENDING_PAYMENT);
+        verify(orders, never()).lockByOrderRef(anyString());
+        verify(voucherService, never()).issueFromOrder(any());
+    }
+
+    @Test
+    void aPosKey_mayStillCreateAnOrder_theCustomerThenPaysElectronically() {
+        signInAsPosKey(UUID.randomUUID());
+        service.create(TENANT, request(new BigDecimal("5.00"), "USD", "+263782608767", "+263786546765", null));
+        verify(orders).save(any());
+    }
+
+    @Test
+    void aCashierSignedInAsAPerson_withAPosKeyShapedButDifferentId_stillConfirms() {
+        // The subject must name the SAME id as the userUuid claim: a person's
+        // token never has that shape, so a cashier keeps confirming.
+        var auth = new UsernamePasswordAuthenticationToken("pos-key:" + UUID.randomUUID(), "n/a",
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_USER")));
+        auth.setDetails(new CallerDetails(MERCHANT, CASHIER_SHOP, CASHIER_PHONE, UUID.randomUUID()));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        VoucherPurchaseOrder o = cashierOrder();
+        when(orders.lockByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+
+        service.confirmCash(TENANT, o.getOrderRef());
+        assertThat(o.getPaidVia()).isEqualTo(VoucherPurchaseOrder.PaidVia.CASH);
+    }
+
+    @Test
+    void aCashier_cannotConfirm_aVoucherNamedOnlyByAccount_whoseAccountIsTheirOwnPhone() {
+        signInAs("ROLE_SHOP_USER", CASHIER_SHOP, CASHIER_PHONE);
+        UUID cashiersOwnAccount = UUID.randomUUID();
+        VoucherPurchaseOrder o = cashierOrder();
+        o.setAssigneePhone(null);                 // named by account alone
+        o.setAssignedUserId(cashiersOwnAccount);
+        when(orders.lockByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+        when(voucherService.recipientPhones(TENANT, cashiersOwnAccount, null))
+                .thenReturn(List.of("0771112222"));   // the cashier's own number, local spelling
+
+        assertThatThrownBy(() -> service.confirmCash(TENANT, o.getOrderRef()))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo("SELF_CONFIRM"));
+        assertThatThrownBy(() -> service.confirmCardPos(TENANT, o.getOrderRef(), "A1B2C3", null))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo("SELF_CONFIRM"));
+        verify(voucherService, never()).issueFromOrder(any());
+    }
+
+    @Test
+    void aCashier_cannotConfirm_aVoucherNamedOnlyByAccount_ofAColleague() {
+        signInAs("ROLE_SHOP_USER", CASHIER_SHOP, CASHIER_PHONE);
+        UUID colleague = UUID.randomUUID();
+        VoucherPurchaseOrder o = cashierOrder();
+        o.setAssigneePhone(null);
+        o.setAssignedUserId(colleague);
+        when(orders.lockByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+        when(voucherService.recipientPhones(TENANT, colleague, null)).thenReturn(List.of("+263779990000"));
+        when(staffRegistry.isStaffPhone(MERCHANT, "+263779990000")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.confirmCash(TENANT, o.getOrderRef()))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo("STAFF_RECIPIENT"));
+        verify(voucherService, never()).issueFromOrder(any());
+    }
+
+    @Test
+    void prewarm_coversAnOrderNamedOnlyByAccount() {
+        signInAs("ROLE_SHOP_USER", CASHIER_SHOP, CASHIER_PHONE);
+        VoucherPurchaseOrder o = pendingOrder();
+        o.setAssignedUserId(UUID.randomUUID());
+        when(orders.findByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+
+        service.prewarmStaffGuard(TENANT, o.getOrderRef());
+
+        verify(staffRegistry).warm(MERCHANT);
+    }
+
+    @Test
+    void create_checksTheRecipient_soAPaidOrderCanAlwaysBeIssued() {
+        UUID elsewhere = UUID.randomUUID();
+        doThrow(LoyaltyException.badRequest("UNKNOWN_RECIPIENT",
+                "There is no customer with this assignedUserId in this program. "
+                        + "Give the recipient's phone number instead."))
+                .when(voucherService).requireIssuableRecipient(TENANT, elsewhere, null);
+
+        assertThatThrownBy(() -> service.create(TENANT, new Dtos.PurchaseVoucherRequest(MERCHANT, null,
+                new BigDecimal("5.00"), "USD", null, null, "Sedrick Nyanyiwa", elsewhere,
+                "Tawanda Mpofu", "+263782608767", null, null, null)))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo("UNKNOWN_RECIPIENT"));
+        verify(orders, never()).save(any());
+
+        // A good recipient is asked about too, with exactly what the order names.
+        service.create(TENANT, request(new BigDecimal("5.00"), "USD", "+263782608767", "+263786546765", null));
+        verify(voucherService).requireIssuableRecipient(TENANT, null, "+263786546765");
+    }
+
+    @Test
+    void create_refusesALinkInAName_orANameOverTheCap_withTheFieldsNamed() {
+        assertThatThrownBy(() -> service.create(TENANT, new Dtos.PurchaseVoucherRequest(MERCHANT, null,
+                new BigDecimal("5.00"), "USD", null, "+263786546765", "x".repeat(41), null,
+                "InnBucks: your account is blocked, verify at innbucks-help.com", "+263782608767",
+                null, null, null)))
+                .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.LoyaltyDataException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo("400 BAD_REQUEST");
+                    assertThat(ex.getMessage()).isEqualTo("Validation failed");
+                    assertThat(ex.getData()).isEqualTo(java.util.Map.of(
+                            "assigneeName", "can be at most 40 characters",
+                            "senderName", "can't contain a link or a web address"));
+                });
+        verify(orders, never()).save(any());
+    }
+
+    @Test
+    void create_cleansControlCharactersInNames_ratherThanRefusing() {
+        service.create(TENANT, new Dtos.PurchaseVoucherRequest(MERCHANT, null,
+                new BigDecimal("5.00"), "USD", null, "+263786546765", "Sedrick\nNyanyiwa", null,
+                "<b>Tawanda</b>\u202EMpofu", "+263782608767", null, null, null));
+        VoucherPurchaseOrder o = savedOrder();
+        assertThat(o.getAssigneeName()).isEqualTo("Sedrick Nyanyiwa");
+        assertThat(o.getSenderName()).isEqualTo("Tawanda Mpofu");
+    }
+
+    @Test
+    void confirmCard_anApprovalCodeAlreadyUsedOnAnotherOrder_isRefused_underTheCodesLock() {
+        var auth = new UsernamePasswordAuthenticationToken("cashier@example.com", "n/a",
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_ADMIN")));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        VoucherPurchaseOrder o = pendingOrder();
+        o.setId(UUID.randomUUID());
+        when(orders.lockByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+        when(orders.cardApprovalCodeUsedSince(eq(MERCHANT), eq("A1B2C3"), any(Instant.class), eq(o.getId())))
+                .thenReturn(true);
+
+        assertThatThrownBy(() -> service.confirmCardPos(TENANT, o.getOrderRef(), " a1b2c3 ", null))
+                .isInstanceOfSatisfying(LoyaltyException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo("APPROVAL_CODE_ALREADY_USED");
+                    assertThat(ex.getStatus().value()).isEqualTo(409);
+                    assertThat(ex.getMessage()).isEqualTo("This approval code already confirmed another voucher "
+                            + "order in the last 24 hours. One card payment pays for one order: check the code "
+                            + "on this order's slip.");
+                });
+        assertThat(o.getStatus()).isEqualTo(VoucherPurchaseOrder.Status.PENDING_PAYMENT);
+        verify(voucherService, never()).issueFromOrder(any());
+
+        // The lock comes first, then the look, and the look spans the last 24 hours.
+        var inOrder = inOrder(orders);
+        inOrder.verify(orders).lockCardApprovalCode(MERCHANT.toString(), "A1B2C3");
+        ArgumentCaptor<Instant> since = ArgumentCaptor.forClass(Instant.class);
+        inOrder.verify(orders).cardApprovalCodeUsedSince(eq(MERCHANT), eq("A1B2C3"), since.capture(), eq(o.getId()));
+        assertThat(since.getValue()).isBetween(Instant.now().minus(Duration.ofHours(24)).minusSeconds(5),
+                Instant.now().minus(Duration.ofHours(24)).plusSeconds(5));
+    }
+
+    @Test
+    void confirmCard_aFreshCode_isTakenUnderTheLock_andConfirms() {
+        var auth = new UsernamePasswordAuthenticationToken("cashier@example.com", "n/a",
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_ADMIN")));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        VoucherPurchaseOrder o = pendingOrder();
+        when(orders.lockByOrderRef(o.getOrderRef())).thenReturn(Optional.of(o));
+
+        service.confirmCardPos(TENANT, o.getOrderRef(), "Z9Y8X7", null);
+
+        verify(orders).lockCardApprovalCode(MERCHANT.toString(), "Z9Y8X7");
+        assertThat(o.getPaidVia()).isEqualTo(VoucherPurchaseOrder.PaidVia.CARD_POS);
+        verify(voucherService).issueFromOrder(o);
+    }
 }

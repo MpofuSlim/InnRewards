@@ -23,7 +23,7 @@ import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.CryptoSigner;
 import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
-import com.innbucks.loyaltyservice.util.HtmlSanitizer;
+import com.innbucks.loyaltyservice.util.PersonNames;
 import com.innbucks.loyaltyservice.util.MsisdnMasking;
 import com.innbucks.loyaltyservice.util.AfterCommit;
 import com.innbucks.loyaltyservice.util.VoucherCodes;
@@ -182,12 +182,81 @@ public class VoucherService {
         // JWT. Sender is PRESENTATION ("Tawanda sent you a voucher"), issuer is
         // AUDIT ("this cashier issued it"). Collapsing the two is exactly the
         // confusion V46 introduced the separate columns to avoid.
+        // FC-82: both names go out in a message from InnBucks' own sender, so
+        // they follow the partner API's rule (no link, a length cap).
+        PersonNames.Check names = PersonNames.check();
+        String assigneeName = names.clean("assigneeName", req.assigneeName());
+        String senderName = names.clean("senderName", req.senderName());
+        names.throwIfInvalid();
         Voucher v = createVoucher(tenantId, merchant, null,
-                req.assignedUserId(), req.assigneePhone(), req.assigneeName(),
-                req.senderName(), req.senderPhone(),
+                req.assignedUserId(), req.assigneePhone(), assigneeName,
+                senderName, req.senderPhone(),
                 req.deliveryChannel(), req.campaignSource(), req.value(), req.currency(),
                 voucherTypeOrDefault(req.voucherType()), usageLimit);
         return finishIssue(v);
+    }
+
+    /** Refusal code for a purchase order naming a recipient account this program does not have. */
+    public static final String UNKNOWN_RECIPIENT = "UNKNOWN_RECIPIENT";
+
+    /**
+     * The recipient a purchase order names, checked at CREATE the way
+     * {@code createVoucher} will check it at issue (FC-82), so an order a
+     * customer can pay is an order that can be issued. Before this the order
+     * took any {@code assignedUserId} and any {@code assigneePhone}, and the
+     * payment's confirmation then failed at issue (404 user, CROSS_TENANT, or
+     * BAD_PHONE) and rolled back: the customer's money had moved and the order
+     * sat on payment-service's operator queue.
+     *
+     * <ul>
+     *   <li>an {@code assignedUserId} must be a loyalty account of THIS tenant:
+     *       {@code 400 UNKNOWN_RECIPIENT} otherwise, one answer for a missing
+     *       account and another tenant's (no oracle);</li>
+     *   <li>an {@code assigneePhone} must be a phone number valid for the cell:
+     *       {@code 400 BAD_PHONE} (the code issue itself answers with), whether
+     *       or not an account is named beside it, because the message goes to
+     *       the phone.</li>
+     * </ul>
+     * Naming neither is still allowed (an unassigned voucher, as issue allows).
+     * Reads only; creates nothing.
+     */
+    public void requireIssuableRecipient(UUID tenantId, UUID assignedUserId, String assigneePhone) {
+        if (assigneePhone != null && !assigneePhone.isBlank()) {
+            userService.normalizePhone(assigneePhone);
+        }
+        if (assignedUserId != null) {
+            boolean inTenant = users.findById(assignedUserId)
+                    .map(u -> tenantId.equals(u.getTenantId()))
+                    .orElse(false);
+            if (!inTenant) {
+                throw LoyaltyException.badRequest(UNKNOWN_RECIPIENT,
+                        "There is no customer with this assignedUserId in this program. "
+                                + "Give the recipient's phone number instead.");
+            }
+        }
+    }
+
+    /**
+     * Every phone a purchase order's recipient can be reached on (FC-82): the
+     * {@code assigneePhone} it names, and the phone of the {@code assignedUserId}
+     * it names (in this tenant). The off-system confirmation guards
+     * (SELF_CONFIRM, STAFF_RECIPIENT) compare all of them, because a voucher
+     * named only by account carries that account's phone once issued. Never
+     * throws; an unknown account contributes nothing.
+     */
+    public java.util.List<String> recipientPhones(UUID tenantId, UUID assignedUserId, String assigneePhone) {
+        java.util.List<String> phones = new ArrayList<>(2);
+        if (assigneePhone != null && !assigneePhone.isBlank()) {
+            phones.add(assigneePhone);
+        }
+        if (assignedUserId != null) {
+            users.findById(assignedUserId)
+                    .filter(u -> tenantId.equals(u.getTenantId()))
+                    .map(LoyaltyUser::getPhoneNumber)
+                    .filter(p -> !p.isBlank())
+                    .ifPresent(phones::add);
+        }
+        return phones;
     }
 
     /**
@@ -820,15 +889,17 @@ public class VoucherService {
         v.setSignature(signer.sign(signPayload(tenantId, null, code)));
         v.setAssignedUserId(assignedUserId);
         v.setAssigneePhone(assigneePhone);
-        // Caller-supplied display name — strip any HTML before persisting
-        // (stored-XSS hardening). Null-safe; a no-op on legitimate names.
-        v.setAssigneeName(HtmlSanitizer.stripAll(assigneeName));
+        // Caller-supplied display name — HTML stripped (stored-XSS hardening)
+        // and control/invisible characters made spaces (PersonNames). Never
+        // refuses here: every entry point checked the name already (FC-82),
+        // and a paid order's issue must not fail on one.
+        v.setAssigneeName(PersonNames.normalize(assigneeName));
         // Sender identity (V46) — who the voucher is FROM as it should read to
         // the recipient. The name is presentation, sanitised like assigneeName.
         // Distinct from the issuer_* audit columns below, which always come
         // from the JWT and never the body; the caller (issue) resolves the
         // default sender phone, so bulk stock stays sender-less.
-        v.setSenderName(HtmlSanitizer.stripAll(senderName));
+        v.setSenderName(PersonNames.normalize(senderName));
         v.setSenderPhone(canonicalSenderPhone(senderPhone));
         // Stamp WHO issued it (and from which outlet) from the caller's JWT, so
         // reports carry a real issuer number alongside the receiver. All null

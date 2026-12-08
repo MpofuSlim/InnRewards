@@ -134,8 +134,10 @@ public class VoucherController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
                     description = "Validation error — missing/non-positive value, an unsupported currency, "
-                            + "a currency with no in-force exchange rate, a `usageLimit` other than 1, or "
-                            + "`voucherType: MULTI_USE`, which is retired (`MULTI_USE_RETIRED`)",
+                            + "a currency with no in-force exchange rate, a `usageLimit` other than 1, "
+                            + "`voucherType: MULTI_USE`, which is retired (`MULTI_USE_RETIRED`), or a name "
+                            + "(`assigneeName`, `senderName`) with a link or web address or longer than 40 "
+                            + "characters (FC-82: the names go out in a message from InnBucks' own sender)",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -159,6 +161,13 @@ public class VoucherController {
                                               "code": "MULTI_USE_RETIRED",
                                               "message": "Multi-use vouchers are no longer issued — a voucher holds its face value as a balance that can be spent across several uses. Issue it as SINGLE_USE, or issue several vouchers.",
                                               "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A link in a name", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "senderName": "can't contain a link or a web address" }
                                             }
                                             """)}
                     )

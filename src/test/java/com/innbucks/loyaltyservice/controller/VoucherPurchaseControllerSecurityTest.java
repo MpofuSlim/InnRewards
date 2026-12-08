@@ -10,6 +10,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -104,6 +105,46 @@ class VoucherPurchaseControllerSecurityTest extends ControllerSecurityTestBase {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"approvalCode\": \"A1B2C3\"}"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void a_pos_api_key_is_refused_cash_and_card_confirmation_through_the_real_chain() throws Exception {
+        // FC-82: a cash or card-machine confirmation is a person's word. A POS
+        // key's token (pos-key:<id>, userUuid = the id, SHOP_USER, no phone) is
+        // refused before the tenant is resolved and before the service runs,
+        // whatever headers it sends; the same key can still create an order.
+        java.util.UUID keyId = java.util.UUID.randomUUID();
+        String token = TestJwtFactory.posKey(keyId, java.util.UUID.randomUUID(), java.util.UUID.randomUUID(),
+                jwtSecret);
+        mockMvc.perform(post("/loyalty/vouchers/purchase/{ref}/confirm-cash", "VCH-4F9A1C22B7D3")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("POS_KEY_CANNOT_CONFIRM"))
+                .andExpect(jsonPath("$.message").value("A cash or card-machine payment must be confirmed by a "
+                        + "signed-in staff member, not an API key. Confirm it from the till's staff sign-in, "
+                        + "or let the customer pay by EcoCash or InnBucks."));
+        mockMvc.perform(post("/loyalty/vouchers/purchase/{ref}/confirm-card", "VCH-4F9A1C22B7D3")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"approvalCode\": \"A1B2C3\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("POS_KEY_CANNOT_CONFIRM"));
+        org.mockito.Mockito.verify(voucherPurchaseService, org.mockito.Mockito.never())
+                .confirmCash(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verify(voucherPurchaseService, org.mockito.Mockito.never())
+                .confirmCardPos(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+        // Creating an order stays open to the key: the customer then pays
+        // electronically, and the money is the proof.
+        java.util.UUID tenant = newTenant("till-key");
+        joinTenantByUserId(tenant, keyId);
+        mockMvc.perform(post("/loyalty/vouchers/purchase")
+                        .header("Authorization", bearer(token))
+                        .header("X-Tenant-Id", tenant.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"value\": 5.00}"))
+                .andExpect(status().isCreated());
     }
 
     @Test

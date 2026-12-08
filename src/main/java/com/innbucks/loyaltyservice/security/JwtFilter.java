@@ -121,7 +121,8 @@ public class JwtFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        // The decoded path Spring Security matches (FC-81), never the raw URI.
+        String path = com.innbucks.loyaltyservice.util.RequestPaths.applicationPath(request);
         return EXCLUDED_PATHS.stream().anyMatch(path::startsWith);
     }
 

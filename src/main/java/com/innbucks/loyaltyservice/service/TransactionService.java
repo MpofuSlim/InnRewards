@@ -293,6 +293,8 @@ public class TransactionService {
         try {
             transactions.saveAndFlush(t);
         } catch (DataIntegrityViolationException dup) {
+            // FC-81: a value too large for its column is not a reused reference.
+            com.innbucks.loyaltyservice.exception.DataIntegrity.rethrowIfValueOutOfRange(dup);
             throw LoyaltyException.conflict("DUPLICATE_REFERENCE",
                     "transaction with this merchant reference already exists");
         }

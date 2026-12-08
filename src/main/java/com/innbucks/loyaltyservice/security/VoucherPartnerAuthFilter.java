@@ -64,7 +64,7 @@ public class VoucherPartnerAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !OPS.containsKey(request.getRequestURI());
+        return !OPS.containsKey(com.innbucks.loyaltyservice.util.RequestPaths.applicationPath(request));
     }
 
     @Override
@@ -96,7 +96,7 @@ public class VoucherPartnerAuthFilter extends OncePerRequestFilter {
             write(response, 413, "REQUEST_TOO_LARGE", "The request body is over 16 KB.");
             return;
         }
-        String op = OPS.get(request.getRequestURI());
+        String op = OPS.get(com.innbucks.loyaltyservice.util.RequestPaths.applicationPath(request));
         InetAddress clientIp = IpLiterals.realIp(request).orElse(null);
         try {
             PartnerRequest verified = verifier.verify(new String(body, StandardCharsets.US_ASCII), op, clientIp);

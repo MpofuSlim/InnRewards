@@ -340,6 +340,8 @@ public class RedemptionService {
             try {
                 transactions.saveAndFlush(t);
             } catch (DataIntegrityViolationException dup) {
+                // FC-81: a value too large for its column is not a race.
+                com.innbucks.loyaltyservice.exception.DataIntegrity.rethrowIfValueOutOfRange(dup);
                 // Lost the unique-index race: the concurrent winner committed the
                 // single debit; this flow never reached the wallet. Typed so the
                 // idempotent wrapper can retry it into a clean 200 replay, while a

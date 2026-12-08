@@ -162,9 +162,58 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResult<Void>> handle(HttpMessageNotReadableException ex) {
+        // FC-81: a body that went past the service's size bound while it was
+        // read (no declared length) is the same 413 a declared one gets from
+        // RequestBodyLimitFilter, never a "malformed" 400.
+        RequestBodyTooLargeException tooLarge = RequestBodyTooLargeException.in(ex);
+        if (tooLarge != null) {
+            log.info("Request body refused: more than {} bytes", tooLarge.getLimit());
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+                    .header(HttpHeaders.CONNECTION, "close")
+                    .body(ApiResult.<Void>builder()
+                            .code(com.innbucks.loyaltyservice.config.RequestBodyLimitFilter.CODE)
+                            .message(com.innbucks.loyaltyservice.config.RequestBodyLimitFilter.message(
+                                    tooLarge.getLimit()))
+                            .data(null)
+                            .build());
+        }
+        // FC-81: a number outside RequestNumberBounds is a field error, in the
+        // bean-validation shape, refused before any arithmetic could run on it.
+        Map<String, String> outOfRange = OutOfRangeNumbers.fieldErrors(ex);
+        if (outOfRange != null) {
+            log.warn("Validation failed fields={}", outOfRange.keySet());
+            return ResponseEntity.badRequest().body(withData(ApiResult.<Map<String, String>>builder()
+                    .code("400 BAD_REQUEST")
+                    .message("Validation failed")
+                    .data(outOfRange)
+                    .build()));
+        }
         log.warn("Malformed request body: {}", ex.getMostSpecificCause().getMessage());
         return ResponseEntity.badRequest()
                 .body(ApiResult.error(HttpStatus.BAD_REQUEST, "Malformed or unreadable request body."));
+    }
+
+    /** The same envelope, typed as the handler's other answers (only Jackson reads {@code data}). */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static ApiResult<Void> withData(ApiResult<?> body) {
+        return (ApiResult) body;
+    }
+
+    /**
+     * A sort property Spring Data could not resolve on the entity (FC-81). The
+     * repositories refuse an unknown sort before the query
+     * ({@code RepositorySortGuard}); this answers the same way for one that
+     * reaches Spring Data by another route, instead of the catch-all's 500.
+     */
+    @ExceptionHandler(org.springframework.data.core.PropertyReferenceException.class)
+    public ResponseEntity<ApiResult<Object>> handle(org.springframework.data.core.PropertyReferenceException ex) {
+        log.warn("Unknown sort or property path refused: {}", ex.getPropertyName());
+        LoyaltyDataException refused = com.innbucks.loyaltyservice.config.RepositorySortGuard.refused();
+        return ResponseEntity.badRequest().body(ApiResult.<Object>builder()
+                .code(refused.getCode())
+                .message(refused.getMessage())
+                .data(refused.getData())
+                .build());
     }
 
     /**
@@ -344,6 +393,17 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
     public ResponseEntity<ApiResult<Void>> handle(org.springframework.dao.DataIntegrityViolationException ex) {
+        // FC-81: a value too large for its column (Postgres SQLSTATE class 22:
+        // numeric overflow, a string too long) is not a conflict with anything,
+        // and "the original may already have succeeded" would send a client
+        // looking for a write that never happened. The request bounds refuse the
+        // numbers a caller sends (RequestNumberBounds); this is what a derived
+        // value that still overflows (an amount times a rate) answers.
+        if (DataIntegrity.isValueOutOfRange(ex)) {
+            log.warn("A value did not fit its column: {}", ex.getMostSpecificCause().getMessage());
+            return ResponseEntity.badRequest()
+                    .body(ApiResult.error(HttpStatus.BAD_REQUEST, DataIntegrity.VALUE_OUT_OF_RANGE_MESSAGE));
+        }
         log.warn("Data integrity violation mapped to 409", ex);
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiResult.error(HttpStatus.CONFLICT,

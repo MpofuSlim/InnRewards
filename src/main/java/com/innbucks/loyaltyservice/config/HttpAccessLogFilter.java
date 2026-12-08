@@ -51,7 +51,9 @@ public class HttpAccessLogFilter {
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                     throws ServletException, IOException {
                 String path = request.getRequestURI();
-                if (skip(path)) {
+                // Skipped by the decoded path Spring matches (FC-81); the line
+                // itself prints the raw path, masked on its decoded segments.
+                if (skip(RequestPaths.applicationPath(request))) {
                     chain.doFilter(request, response);
                     return;
                 }

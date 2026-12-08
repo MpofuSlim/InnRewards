@@ -52,7 +52,7 @@ public class MetricsScrapeAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !SCRAPE_PATH.equals(request.getRequestURI());
+        return !SCRAPE_PATH.equals(com.innbucks.loyaltyservice.util.RequestPaths.applicationPath(request));
     }
 
     @Override

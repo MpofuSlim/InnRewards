@@ -1,5 +1,10 @@
 package com.innbucks.loyaltyservice.util;
 
+import org.springframework.web.util.UriUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -24,57 +29,139 @@ public final class RequestPaths {
     /** What a code is replaced with: the fleet's mask (ticketing's {@code RequestPaths.forLog}). */
     public static final String MASK = "****";
 
-    /** {@code .../vouchers/codes/<code>...}: the segment is always a code. */
-    private static final Pattern CODE_SEGMENT = Pattern.compile("(/vouchers/codes/)[^/?#;]+");
-
-    /** {@code .../reports/vouchers/detail/<id or code>...}: a code unless it is a UUID. */
-    private static final Pattern DETAIL_SEGMENT = Pattern.compile("(/reports/vouchers/detail/)([^/?#;]+)");
-
     private static final Pattern UUID_SHAPE = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     /**
-     * Personal data in a query string, masked since before FC-79. Matched
-     * anywhere in a parameter name (so {@code assigneePhone=} is caught by
-     * {@code phone}), exactly as the access log always did.
+     * Personal data in a query string, masked since before FC-79: a parameter
+     * whose name ENDS with one of these, in any case (so {@code assigneePhone=}
+     * is caught by {@code phone}), exactly as the access log always did.
      */
-    private static final Pattern PERSONAL_PARAM = Pattern.compile(
-            "(?i)(msisdn|phoneNumber|phone|identifier|nationalId|national_id|pin|password|otp|token)=[^&]*");
+    private static final List<String> PERSONAL_PARAM_ENDINGS = List.of(
+            "msisdn", "phonenumber", "phone", "identifier", "nationalid", "national_id", "pin", "password",
+            "otp", "token");
 
     /**
      * Parameters that can carry a voucher code: the report search box
      * ({@code q}) and a plain {@code code}. Matched as the WHOLE parameter name,
      * so {@code tenantCode} or {@code outletCode} stay readable.
      */
-    private static final Pattern CODE_PARAM = Pattern.compile("(?i)(^|&)(q|code|voucherCode)=[^&]*");
+    private static final List<String> CODE_PARAMS = List.of("q", "code", "voucherCode");
 
     private RequestPaths() {
     }
 
-    /** The path with every voucher code replaced by {@link #MASK}. Null stays null. */
+    /**
+     * The path with every voucher code replaced by {@link #MASK}. Null stays null.
+     *
+     * <p>Segments are recognised by their DECODED text (FC-81), the way Spring
+     * matches the request, so {@code /loyalty/vouchers/%63odes/<code>} is masked
+     * like {@code /loyalty/vouchers/codes/<code>}; what is printed stays the raw
+     * path, segment for segment.
+     */
     public static String forLog(String path) {
         if (path == null || path.isEmpty()) {
             return path;
         }
-        String masked = CODE_SEGMENT.matcher(path).replaceAll("$1" + MASK);
-        var detail = DETAIL_SEGMENT.matcher(masked);
-        StringBuilder out = new StringBuilder();
-        while (detail.find()) {
-            String segment = detail.group(2);
-            String replacement = UUID_SHAPE.matcher(segment).matches() ? segment : MASK;
-            detail.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(detail.group(1) + replacement));
+        String[] raw = path.split("/", -1);
+        String[] decoded = new String[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            decoded[i] = decodedSegment(raw[i]);
         }
-        detail.appendTail(out);
+        StringBuilder out = new StringBuilder(path.length());
+        for (int i = 0; i < raw.length; i++) {
+            if (i > 0) {
+                out.append('/');
+            }
+            out.append(isCodeSegment(decoded, i) ? MASK : raw[i]);
+        }
         return out.toString();
     }
 
-    /** The query string with personal data and any voucher code masked as {@code name=***}. */
+    /** {@code .../vouchers/codes/<code>}: always a code; {@code .../reports/vouchers/detail/<x>}: unless a UUID. */
+    private static boolean isCodeSegment(String[] decoded, int i) {
+        if (decoded[i].isEmpty()) {
+            return false;
+        }
+        if (i >= 2 && decoded[i - 2].equals("vouchers") && decoded[i - 1].equals("codes")) {
+            return true;
+        }
+        return i >= 3 && decoded[i - 3].equals("reports") && decoded[i - 2].equals("vouchers")
+                && decoded[i - 1].equals("detail") && !UUID_SHAPE.matcher(decoded[i]).matches();
+    }
+
+    /** A segment as Spring matches it: matrix parameters dropped, percent-decoded. */
+    private static String decodedSegment(String segment) {
+        int semicolon = segment.indexOf(';');
+        String bare = semicolon >= 0 ? segment.substring(0, semicolon) : segment;
+        return decode(bare);
+    }
+
+    private static String decode(String s) {
+        if (s.indexOf('%') < 0) {
+            return s;
+        }
+        try {
+            return UriUtils.decode(s, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException malformed) {
+            return s;
+        }
+    }
+
+    /**
+     * The query string with personal data and any voucher code masked as
+     * {@code name=***}. Parameter names are compared DECODED (FC-81), so
+     * {@code %71=<code>} is the {@code q} it is to Spring.
+     */
     public static String queryForLog(String query) {
         if (query == null || query.isEmpty()) {
             return query;
         }
-        String masked = PERSONAL_PARAM.matcher(query).replaceAll("$1=***");
-        return CODE_PARAM.matcher(masked).replaceAll("$1$2=***");
+        String[] pairs = query.split("&", -1);
+        StringBuilder out = new StringBuilder(query.length());
+        for (int i = 0; i < pairs.length; i++) {
+            if (i > 0) {
+                out.append('&');
+            }
+            String pair = pairs[i];
+            int eq = pair.indexOf('=');
+            if (eq < 0) {
+                out.append(pair);
+                continue;
+            }
+            String rawName = pair.substring(0, eq);
+            String name = decode(rawName.replace('+', ' '));
+            out.append(masksValue(name) ? rawName + "=***" : pair);
+        }
+        return out.toString();
+    }
+
+    private static boolean masksValue(String name) {
+        for (String codeParam : CODE_PARAMS) {
+            if (name.equalsIgnoreCase(codeParam)) {
+                return true;
+            }
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String ending : PERSONAL_PARAM_ENDINGS) {
+            if (lower.endsWith(ending)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The request's path as Spring matches it (FC-81): within the application,
+     * percent-decoded, matrix parameters removed, repeated slashes collapsed.
+     * Spring Security and Spring MVC both decide on this form, so a filter that
+     * decides on a path must too: compared with {@code getRequestURI()} (raw),
+     * {@code /loyalty/%70ublic/...} slipped past the public-surface gate while
+     * Spring Security matched it as {@code /loyalty/public/...}.
+     */
+    public static String applicationPath(jakarta.servlet.http.HttpServletRequest request) {
+        String path = org.springframework.web.util.UrlPathHelper.defaultInstance.getPathWithinApplication(request);
+        return path == null ? "" : path;
     }
 
     /** {@code path?query}, both masked; just the path when there is no query. */

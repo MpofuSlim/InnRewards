@@ -181,6 +181,121 @@ public class OpenApiConfig {
     }
 
     /**
+     * FC-81: documents the refusals the request bounds add to every operation,
+     * with the real code and message, instead of on ~150 handlers by hand:
+     * <ul>
+     *   <li>every operation with a non-multipart request body: {@code 413}
+     *       {@code "413 CONTENT_TOO_LARGE"} ({@code RequestBodyLimitFilter});</li>
+     *   <li>every operation whose body carries a decimal: a {@code 400}
+     *       example "Number out of range" naming that field
+     *       ({@link RequestNumberBounds});</li>
+     *   <li>every operation that takes a {@code Pageable}: a {@code 400}
+     *       example "Unknown sort" ({@code RepositorySortGuard}).</li>
+     * </ul>
+     * Examples are ADDED to an existing {@code 400} (never a second 400 block,
+     * which OpenAPI would drop) and a declared 413 is left alone.
+     */
+    @Bean
+    public OperationCustomizer requestBoundsOperationCustomizer(
+            @Value("${loyalty.http.max-request-body-bytes:" + RequestBodyLimitFilter.DEFAULT_MAX_BYTES + "}")
+            long maxBodyBytes) {
+        return (operation, handlerMethod) -> {
+            java.lang.reflect.Parameter[] params = handlerMethod.getMethod().getParameters();
+            Class<?> bodyType = null;
+            boolean paged = false;
+            for (java.lang.reflect.Parameter param : params) {
+                if (param.isAnnotationPresent(org.springframework.web.bind.annotation.RequestBody.class)) {
+                    bodyType = param.getType();
+                }
+                if (org.springframework.data.domain.Pageable.class.isAssignableFrom(param.getType())) {
+                    paged = true;
+                }
+            }
+            boolean multipart = operation.getRequestBody() != null && operation.getRequestBody().getContent() != null
+                    && operation.getRequestBody().getContent().keySet().stream()
+                            .anyMatch(type -> type.startsWith("multipart/"));
+            if (bodyType != null && !multipart) {
+                ensureResponse(operation, "413", "The request body is larger than the service reads.")
+                        .getContent().get("application/json")
+                        .addExamples("Body too large", new io.swagger.v3.oas.models.examples.Example().value(
+                                "{\n  \"code\": \"413 CONTENT_TOO_LARGE\",\n  \"message\": \""
+                                        + RequestBodyLimitFilter.message(maxBodyBytes)
+                                        + "\",\n  \"data\": null\n}"));
+                String decimalField = firstDecimalField(bodyType, 0);
+                if (decimalField != null) {
+                    ensureResponse(operation, "400", "Bad request.").getContent().get("application/json")
+                            .addExamples("Number out of range", new io.swagger.v3.oas.models.examples.Example()
+                                    .value("{\n  \"code\": \"400 BAD_REQUEST\",\n  \"message\": "
+                                            + "\"Validation failed\",\n  \"data\": { \"" + decimalField
+                                            + "\": \"" + RequestNumberBounds.MESSAGE + "\" }\n}"));
+                }
+            }
+            if (paged) {
+                ensureResponse(operation, "400", "Bad request.").getContent().get("application/json")
+                        .addExamples("Unknown sort", new io.swagger.v3.oas.models.examples.Example().value(
+                                "{\n  \"code\": \"400 BAD_REQUEST\",\n  \"message\": \"Validation failed\",\n"
+                                        + "  \"data\": { \"sort\": \"" + RepositorySortGuard.SORT_REFUSED
+                                        + "\" }\n}"));
+            }
+            return operation;
+        };
+    }
+
+    /** The operation's response for {@code status}, created with a JSON content when absent. */
+    private static io.swagger.v3.oas.models.responses.ApiResponse ensureResponse(
+            io.swagger.v3.oas.models.Operation operation, String status, String description) {
+        if (operation.getResponses() == null) {
+            operation.setResponses(new io.swagger.v3.oas.models.responses.ApiResponses());
+        }
+        io.swagger.v3.oas.models.responses.ApiResponse response = operation.getResponses().get(status);
+        if (response == null) {
+            response = new io.swagger.v3.oas.models.responses.ApiResponse().description(description);
+            operation.getResponses().addApiResponse(status, response);
+        }
+        if (response.getContent() == null) {
+            response.setContent(new io.swagger.v3.oas.models.media.Content());
+        }
+        if (response.getContent().get("application/json") == null) {
+            response.getContent().addMediaType("application/json",
+                    new io.swagger.v3.oas.models.media.MediaType()
+                            .schema(new io.swagger.v3.oas.models.media.Schema<>()
+                                    .$ref("#/components/schemas/ApiResult")));
+        }
+        return response;
+    }
+
+    /** The first {@code BigDecimal} field of a request body type, as its JSON path, or null. */
+    static String firstDecimalField(Class<?> type, int depth) {
+        if (type == null || depth > 3 || type.isPrimitive() || type.getName().startsWith("java.")) {
+            return null;
+        }
+        java.lang.reflect.RecordComponent[] components = type.getRecordComponents();
+        if (components == null) {
+            return null;
+        }
+        for (java.lang.reflect.RecordComponent c : components) {
+            if (c.getType() == java.math.BigDecimal.class) {
+                return c.getName();
+            }
+        }
+        for (java.lang.reflect.RecordComponent c : components) {
+            Class<?> nested = c.getType();
+            String suffix = "";
+            if (java.util.Collection.class.isAssignableFrom(nested)
+                    && c.getGenericType() instanceof java.lang.reflect.ParameterizedType pt
+                    && pt.getActualTypeArguments()[0] instanceof Class<?> element) {
+                nested = element;
+                suffix = "[0]";
+            }
+            String inner = firstDecimalField(nested, depth + 1);
+            if (inner != null) {
+                return c.getName() + suffix + "." + inner;
+            }
+        }
+        return null;
+    }
+
+    /**
      * True when the operation already carries the named header — declared
      * inline (a named parameter) OR as a {@code $ref} to the component. The
      * refs these customizers add have a null name, so matching on name alone

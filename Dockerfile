@@ -42,9 +42,17 @@ FROM eclipse-temurin:25-jre-alpine AS runtime
 # brotli-libs >= 1.2.1-r0 — CVE-2026-111497 (HIGH), out-of-bounds write in the
 # Brotli decoder. The alpine 3.24.3 base ships 1.2.0-r1; failed the Release
 # Trivy gate for PR #209. ticketing-system raised its floor in #737.
+# libssl3 / libcrypto3 / openssl >= 3.5.10-r0 — CVE-2026-107494 (HIGH),
+# denial of service via an unbounded QUIC frame, and CVE-2026-124709 (HIGH),
+# denial of service via a memory leak in QUIC (fixed in 3.5.9-r2). The base
+# ships 3.5.9-r1; failed the Release Trivy gate for the #268 merge.
+# busybox / ssl_client >= 1.37.0-r32 — CVE-2026-140044 (HIGH), information
+# disclosure. The base ships 1.37.0-r31; same Release run.
 RUN apk update \
  && apk --no-cache upgrade libssl3 libcrypto3 openssl p11-kit p11-kit-trust \
- && apk add --no-cache --upgrade 'libexpat>=2.9.0-r0' 'brotli-libs>=1.2.1-r0'
+ && apk add --no-cache --upgrade 'libexpat>=2.9.0-r0' 'brotli-libs>=1.2.1-r0' \
+      'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'openssl>=3.5.10-r0' \
+      'busybox>=1.37.0-r32' 'ssl_client>=1.37.0-r32'
 RUN addgroup -S app && adduser -S -G app app \
     && mkdir -p /app/data \
     && chown -R app:app /app

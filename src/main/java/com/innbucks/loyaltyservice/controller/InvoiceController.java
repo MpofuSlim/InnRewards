@@ -3,6 +3,7 @@ package com.innbucks.loyaltyservice.controller;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
+import com.innbucks.loyaltyservice.security.FeesPermissions;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.security.TenantContext;
 import com.innbucks.loyaltyservice.service.InvoicingService;
@@ -22,15 +23,17 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 @RestController
 @Slf4j
 @RequestMapping("/loyalty/invoices")
 @Tag(name = "Invoicing",
-     description = "Per-merchant periodic billing. The daily InvoiceScheduler calls `/generate` for each " +
-                   "active merchant; this controller exposes manual generation, listing, and mark-as-paid " +
-                   "for support flows. The invoice total is the sum of per-voucher fees computed from " +
+     description = "Per-merchant periodic billing. The nightly InvoiceScheduler bills each active " +
+                   "merchant's closed periods; this controller exposes listing (the merchant reads its own), " +
+                   "and manual generation and mark-as-paid (InnBucks only: SUPER_ADMIN or loyalty-fees:manage). The invoice total is the sum of per-voucher fees computed from " +
                    "the merchant's `feeIssued` / `feeRedeemed` schedules (FIXED / PERCENTAGE / " +
                    "FIXED_PLUS_PERCENTAGE — see `POST /loyalty/merchants` for details). Loyalty points " +
                    "carry no per-point fee. Requires X-Tenant-Id.")
@@ -119,7 +122,7 @@ public class InvoiceController {
                             examples = @ExampleObject(name = "Not found", value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Merchant not found",
+                                      "message": "merchant not found",
                                       "data": null
                                     }
                                     """)
@@ -137,15 +140,24 @@ public class InvoiceController {
     }
 
     @PostMapping("/generate")
-    @Operation(summary = "Manually generate an invoice",
-            description = "Operator escape hatch — usually unnecessary because InvoiceScheduler runs nightly. " +
-                          "Body: `{ merchantId, periodStart, periodEnd }` (ISO dates). Aggregates points " +
-                          "issued + vouchers issued/redeemed within the period and applies the merchant's " +
-                          "fee schedule. Idempotent on (merchant, period).\n\n" +
-                          "**No-op on zero billing**: if the merchant had no billable activity in the period " +
-                          "(no vouchers issued, no vouchers redeemed), no invoice is created and the response " +
-                          "is `200 OK` with `data: null` and an explanatory message. Keeps the merchant's " +
-                          "billing page free of `$0.00` placeholder invoices.")
+    @Operation(summary = "Manually generate an invoice (InnBucks only)",
+            description = "Operator escape hatch — usually unnecessary because InvoiceScheduler runs nightly "
+                    + "and bills every closed period it missed within its look-back. Body: "
+                    + "`{ merchantId, periodStart, periodEnd }` (ISO dates, both inclusive, UTC days). "
+                    + "Aggregates points issued + vouchers issued/redeemed within the period and applies "
+                    + "the merchant's fee schedule.\n\n"
+                    + "**Who:** SUPER_ADMIN or a holder of `loyalty-fees:manage` (FC-80). A merchant's own "
+                    + "MERCHANT_ADMIN / SHOP_ADMIN is refused: an invoice is what the merchant owes "
+                    + "InnBucks. Needs `X-Tenant-Id` (the merchant's tenant); fee authority stands in for "
+                    + "tenant membership.\n\n"
+                    + "**Only a period that is over.** `periodEnd` must be before today (UTC); a period "
+                    + "still running is `400 INVOICE_PERIOD_NOT_ENDED`, because the nightly run treats an "
+                    + "invoiced period as billed and would never bill the rest of it. The exact same "
+                    + "period again is `409 INVOICE_EXISTS`; a period sharing any day with another of "
+                    + "the merchant's invoices is `409 INVOICE_PERIOD_OVERLAPS`, so no day is billed twice.\n\n"
+                    + "**No-op on zero billing**: if the merchant had no billable activity in the period "
+                    + "(no vouchers issued, no vouchers redeemed), no invoice is created and the response "
+                    + "is `200 OK` with `data: null` and an explanatory message.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "201",
@@ -193,41 +205,114 @@ public class InvoiceController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Malformed body (bad UUID / unparseable date)",
+                    description = "The period has not ended yet, starts after it ends, a field is missing, "
+                            + "or the body is unreadable",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Bad request", value = """
-                                    {
-                                      "code": "400 BAD_REQUEST",
-                                      "message": "Text 'foo' could not be parsed as a Date",
-                                      "data": null
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Period not over", value = """
+                                            {
+                                              "code": "INVOICE_PERIOD_NOT_ENDED",
+                                              "message": "This billing period ends on 2026-12-31 and has not ended yet. Invoice it from 2027-01-01.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Start after end", value = """
+                                            {
+                                              "code": "INVOICE_PERIOD_INVALID",
+                                              "message": "periodStart must be on or before periodEnd.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Missing field", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "periodEnd": "must not be null" }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Unreadable body", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Malformed or unreadable request body.",
+                                              "data": null
+                                            }
+                                            """)
+                            }
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "403",
+                    description = "The caller is not InnBucks (a merchant's own admin included), or the merchant "
+                            + "belongs to another tenant",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Not InnBucks", value = """
+                                            {
+                                              "code": "403 FORBIDDEN",
+                                              "message": "You don't have permission to do that.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Wrong tenant", value = """
+                                            {
+                                              "code": "CROSS_TENANT",
+                                              "message": "merchant belongs to a different tenant",
+                                              "data": null
+                                            }
+                                            """)
+                            }
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "Merchant not found in this tenant",
+                    description = "Merchant not found",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(name = "Not found", value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Merchant not found",
+                                      "message": "merchant not found",
                                       "data": null
                                     }
                                     """)
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "409",
+                    description = "The merchant already has an invoice for this period, or for some of its days. "
+                            + "Two generates racing for one period: the second gets INVOICE_EXISTS.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Already invoiced", value = """
+                                            {
+                                              "code": "INVOICE_EXISTS",
+                                              "message": "invoice already exists for this merchant + period",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Some days already invoiced", value = """
+                                            {
+                                              "code": "INVOICE_PERIOD_OVERLAPS",
+                                              "message": "Invoice INV-1764979200000-4821 already covers 2026-05-01 to 2026-05-15. Choose days no invoice covers.",
+                                              "data": null
+                                            }
+                                            """)
+                            }
+                    )
             )
     })
-    @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
+    @PreAuthorize(FeesPermissions.HAS_MANAGE)
     public ResponseEntity<ApiResult<Dtos.InvoiceResponse>> generate(@Valid @RequestBody Dtos.InvoiceGenerateRequestDTO body) {
-        UUID tenantId = tenantContext.requireTenantId();
-        merchantAuthz.requireCallerAdministersMerchant(tenantId, body.merchantId());
+        UUID tenantId = tenantContext.requireTenantIdForBilling();
         var m = merchants.requireMerchant(tenantId, body.merchantId());
-        return invoicing.generate(m, body.periodStart(), body.periodEnd())
+        return invoicing.generateClosedPeriod(m, body.periodStart(), body.periodEnd(), LocalDate.now(ZoneOffset.UTC))
                 .map(inv -> ResponseEntity.status(HttpStatus.CREATED)
                         .body(ApiResult.created("Invoice generated successfully", InvoicingService.toResponse(inv))))
                 .orElseGet(() -> ResponseEntity.ok(ApiResult.<Dtos.InvoiceResponse>ok(
@@ -235,10 +320,14 @@ public class InvoiceController {
     }
 
     @PostMapping("/{id}/pay")
-    @Operation(summary = "Mark an invoice as paid",
-            description = "Records that the invoice has been settled (timestamps `paidAt`). Loyalty-service " +
-                          "does not collect payments itself — payment-service or an external accounting " +
-                          "system calls this once funds clear.")
+    @Operation(summary = "Mark an invoice as paid (InnBucks only)",
+            description = "Records that InnBucks has been paid (timestamps `paidAt`). Loyalty-service does not "
+                    + "collect payments itself: InnBucks finance calls this once funds clear.\n\n"
+                    + "**Who:** SUPER_ADMIN or a holder of `loyalty-fees:manage` (FC-80). A merchant's own "
+                    + "MERCHANT_ADMIN / SHOP_ADMIN is refused: they could mark their own bill paid without "
+                    + "paying it. Merchants keep reading their invoices through `GET /merchant/{merchantId}`. "
+                    + "Needs `X-Tenant-Id` (the invoice's tenant); fee authority stands in for membership. "
+                    + "Paying an invoice that is ALREADY PAID is not an error: 200 with the unchanged invoice.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -263,7 +352,7 @@ public class InvoiceController {
                                         "totalAmount": 82.40,
                                         "currency": "USD",
                                         "status": "PAID",
-                                        "paidAt": "2026-05-04T16:45:00Z"
+                                        "paidAt": "2026-06-04T16:45:00Z"
                                       }
                                     }
                                     """)
@@ -271,14 +360,14 @@ public class InvoiceController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "Invoice not found in this tenant",
+                    description = "Invoice not found",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(name = "Not found", value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Invoice not found",
+                                      "message": "invoice not found",
                                       "data": null
                                     }
                                     """)
@@ -286,26 +375,34 @@ public class InvoiceController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "The invoice belongs to another tenant (CROSS_TENANT), or the caller does not "
-                            + "administer the invoice's merchant. Paying an invoice that is ALREADY PAID is not "
-                            + "an error — the call is idempotent and returns 200 with the unchanged invoice.",
+                    description = "The caller is not InnBucks (a merchant's own admin included), or the invoice "
+                            + "belongs to another tenant",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Wrong tenant", value = """
-                                    {
-                                      "code": "CROSS_TENANT",
-                                      "message": "wrong tenant",
-                                      "data": null
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Not InnBucks", value = """
+                                            {
+                                              "code": "403 FORBIDDEN",
+                                              "message": "You don't have permission to do that.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Wrong tenant", value = """
+                                            {
+                                              "code": "CROSS_TENANT",
+                                              "message": "wrong tenant",
+                                              "data": null
+                                            }
+                                            """)
+                            }
                     )
             )
     })
-    @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
+    @PreAuthorize(FeesPermissions.HAS_MANAGE)
     public ResponseEntity<ApiResult<Dtos.InvoiceResponse>> pay(@PathVariable UUID id) {
         Dtos.InvoiceResponse data = InvoicingService.toResponse(
-                invoicing.markPaid(tenantContext.requireTenantId(), id));
+                invoicing.markPaid(tenantContext.requireTenantIdForBilling(), id));
         return ResponseEntity.ok(ApiResult.ok("Invoice marked as paid", data));
     }
 }

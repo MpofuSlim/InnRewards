@@ -510,6 +510,12 @@ loyalty:
     mpesa-enabled: ${LOYALTY_MPESA_ENABLED:false}
   invoice:
     prefix: ${LOYALTY_INVOICE_PREFIX:INV}
+    # FC-80: the nightly run also bills earlier closed periods it missed (a
+    # failed run, a pod down at 01:30) that ended within this many days, and
+    # never one that ended before catch-up-from (blank = no floor). The period
+    # that closed most recently is billed either way, as it always was.
+    catch-up-days: ${LOYALTY_INVOICE_CATCH_UP_DAYS:35}
+    catch-up-from: ${LOYALTY_INVOICE_CATCH_UP_FROM:2026-12-08}
   scheduler:
     expiry-cron: ${LOYALTY_EXPIRY_CRON:0 5 * * * *}
     invoice-cron: ${LOYALTY_INVOICE_CRON:0 30 1 * * *}

@@ -16,7 +16,7 @@ public record LoyaltyProperties(
         if (voucher == null) voucher = new Voucher("change-me-voucher-secret-change-me-voucher-secret", 365, 5, 60);
         if (qr == null) qr = new Qr("change-me-qr-secret-change-me-qr-secret-change-me", 300);
         if (integration == null) integration = new Integration(false);
-        if (invoice == null) invoice = new Invoice("INV");
+        if (invoice == null) invoice = new Invoice("INV", null, null);
         if (earn == null) earn = new Earn(true, true, true, 300);
         if (adjustment == null) adjustment = new Adjustment(
                 new java.math.BigDecimal("5000"), new java.math.BigDecimal("20000"));
@@ -135,7 +135,53 @@ public record LoyaltyProperties(
                              java.math.BigDecimal maxDailyPerOperator) {}
     public record Qr(String secret, int ttlSeconds) {}
     public record Integration(boolean mpesaEnabled) {}
-    public record Invoice(String prefix) {}
+    /**
+     * Invoice numbering and how far back the nightly run looks for a billing
+     * period it missed (FC-80).
+     *
+     * @param prefix       the invoice number prefix.
+     * @param catchUpDays  the run bills, besides the period that closed most
+     *                     recently, every earlier closed period of the merchant's
+     *                     cycle that ended within this many days and has no
+     *                     invoice. Default 35, so a missed month is retried for
+     *                     the whole of the next month, as before. 1 to 366.
+     * @param catchUpFrom  no period that ended before this date (ISO, UTC) is
+     *                     walked back to. Unset means {@link #DEFAULT_CATCH_UP_FROM},
+     *                     the day the walk-back shipped, so it reaches no history
+     *                     the old run had already decided; blank means no floor.
+     *                     The most recently closed period is billed whatever it
+     *                     says, exactly as before.
+     */
+    public record Invoice(String prefix, Integer catchUpDays, String catchUpFrom) {
+
+        public static final int DEFAULT_CATCH_UP_DAYS = 35;
+        public static final String DEFAULT_CATCH_UP_FROM = "2026-12-08";
+
+        public Invoice {
+            if (prefix == null || prefix.isBlank()) prefix = "INV";
+            if (catchUpDays == null) catchUpDays = DEFAULT_CATCH_UP_DAYS;
+            if (catchUpDays < 1 || catchUpDays > 366) {
+                throw new IllegalArgumentException(
+                        "loyalty.invoice.catch-up-days must be 1 to 366, was " + catchUpDays);
+            }
+            if (catchUpFrom == null) catchUpFrom = DEFAULT_CATCH_UP_FROM;
+            catchUpFrom = catchUpFrom.trim();
+            if (!catchUpFrom.isEmpty()) {
+                try {
+                    java.time.LocalDate.parse(catchUpFrom);
+                } catch (java.time.format.DateTimeParseException e) {
+                    throw new IllegalArgumentException(
+                            "loyalty.invoice.catch-up-from must be an ISO date (2026-12-08) or blank, was \""
+                                    + catchUpFrom + "\"", e);
+                }
+            }
+        }
+
+        /** The earliest end date the walk-back reaches, or {@code null} for no floor. */
+        public java.time.LocalDate catchUpFloor() {
+            return catchUpFrom.isEmpty() ? null : java.time.LocalDate.parse(catchUpFrom);
+        }
+    }
 
     /**
      * Earn-integrity guards on the TYPED_PHONE channel (the one where staff

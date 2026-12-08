@@ -30,6 +30,27 @@ public interface VoucherPurchaseOrderRepository extends JpaRepository<VoucherPur
     @Query("select o from VoucherPurchaseOrder o where o.orderRef = :orderRef")
     Optional<VoucherPurchaseOrder> lockByOrderRef(@Param("orderRef") String orderRef);
 
+    /**
+     * Serialises every card-machine confirmation of one approval code at one
+     * merchant for the rest of the calling transaction (FC-82), so the second
+     * of two racing confirmations waits, then sees the first's PAID row in
+     * {@link #cardApprovalCodeUsedSince}. Key space {@code card-approval:}.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended("
+            + "'card-approval:' || :merchantId || ':' || :code, 0))", nativeQuery = true)
+    Integer lockCardApprovalCode(@Param("merchantId") String merchantId, @Param("code") String code);
+
+    /**
+     * Whether another order of the merchant was paid on the card machine with
+     * this approval code since {@code since} (FC-82). Served by
+     * {@code idx_vpo_card_approval_code} (V78).
+     */
+    @Query("select count(o) > 0 from VoucherPurchaseOrder o where o.merchantId = :merchantId "
+            + "and o.paidVia = com.innbucks.loyaltyservice.entity.VoucherPurchaseOrder.PaidVia.CARD_POS "
+            + "and o.cardApprovalCode = :code and o.paidAt >= :since and o.id <> :orderId")
+    boolean cardApprovalCodeUsedSince(@Param("merchantId") UUID merchantId, @Param("code") String code,
+                                      @Param("since") Instant since, @Param("orderId") UUID orderId);
+
     // ---- Phone finders for the customer-support 360 (V55 indexes) ----
     // `phones` is every stored spelling of one number: these three columns are
     // written as the staff member typed them, never canonicalised.

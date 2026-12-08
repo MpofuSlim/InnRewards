@@ -64,7 +64,8 @@ public class VoucherListController {
                     + "an exchange rate in force), `senderName` and `senderPhone` (optional; the message then "
                     + "reads \"<senderName> sent you an InnBucks voucher\"; no sender copy is sent).\n\n"
                     + "ALL OR NOTHING: every line is checked first (phone valid for this country, amount above "
-                    + "0 with at most 2 decimals, name at most 200 characters, each phone once). Any bad line "
+                    + "0 with at most 2 decimals, name at most 40 characters with no link or web address, each "
+                    + "phone once). Any bad line "
                     + "refuses the whole list with `400 LIST_INVALID`, listing every problem by line number "
                     + "and column in `data.errors`; nothing is issued. At most "
                     + "`loyalty.voucher.list-max-rows` lines (default 200, never more than 1000).\n\n"
@@ -87,7 +88,8 @@ public class VoucherListController {
                     description = "Nothing was issued. A bad line (`LIST_INVALID`, every problem in "
                             + "`data.errors`), or a problem with the upload itself: no reference, no file, an "
                             + "unreadable file, a bad header, no lines, too many lines, an unsupported "
-                            + "currency or one with no exchange rate in force.",
+                            + "currency or one with no exchange rate in force, or a sender name that is too long "
+                            + "or carries a link (FC-82; a line's name the same, as a `LIST_INVALID` line error).",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -130,8 +132,15 @@ public class VoucherListController {
                                     @ExampleObject(name = "Sender name too long", value = """
                                             {
                                               "code": "LIST_SENDER_NAME_TOO_LONG",
-                                              "message": "The sender name can be at most 200 characters.",
+                                              "message": "The sender name can be at most 40 characters.",
                                               "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A link in the sender name", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "senderName": "can't contain a link or a web address" }
                                             }
                                             """),
                                     @ExampleObject(name = "Sender phone too long", value = """

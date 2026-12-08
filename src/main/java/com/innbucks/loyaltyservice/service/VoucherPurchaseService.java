@@ -11,7 +11,7 @@ import com.innbucks.loyaltyservice.repository.VoucherPurchaseOrderRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.MerchantAuthz;
-import com.innbucks.loyaltyservice.util.HtmlSanitizer;
+import com.innbucks.loyaltyservice.util.PersonNames;
 import com.innbucks.loyaltyservice.util.MsisdnMasking;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -140,6 +140,16 @@ public class VoucherPurchaseService {
                 req.currency() != null && !req.currency().isBlank() ? req.currency() : merchant.getCurrency());
         fx.toBaseWithRate(tenantId, req.value(), currency);
 
+        // FC-82: both names go out in a message from InnBucks' own sender (the
+        // partner API's rule: no link, a length cap), and the recipient must be
+        // one issue will accept. Both refused HERE, before anyone pays: an order
+        // whose voucher cannot be issued strands the customer's money.
+        PersonNames.Check names = PersonNames.check();
+        String assigneeName = names.clean("assigneeName", req.assigneeName());
+        String senderName = names.clean("senderName", req.senderName());
+        names.throwIfInvalid();
+        voucherService.requireIssuableRecipient(tenantId, req.assignedUserId(), req.assigneePhone());
+
         // The sender is whoever the request NAMES, or nobody — no fallback to
         // the caller's JWT phone. This path is staff-only
         // (MERCHANT_ADMIN/SHOP_ADMIN/SUPER_ADMIN), so that fallback resolved to
@@ -172,9 +182,9 @@ public class VoucherPurchaseService {
         order.setVoucherType(VoucherService.voucherTypeOrDefault(req.voucherType()));
         order.setUsageLimit(usageLimit);
         order.setAssigneePhone(req.assigneePhone());
-        order.setAssigneeName(HtmlSanitizer.stripAll(req.assigneeName()));
+        order.setAssigneeName(assigneeName);
         order.setAssignedUserId(req.assignedUserId());
-        order.setSenderName(HtmlSanitizer.stripAll(req.senderName()));
+        order.setSenderName(senderName);
         order.setSenderPhone(senderPhone);
         order.setDeliveryChannel(req.deliveryChannel());
         order.setCampaignSource(req.campaignSource());
@@ -208,6 +218,7 @@ public class VoucherPurchaseService {
      * paid another way (the customer must not pay twice).
      */
     public Dtos.VoucherPurchaseOrderResponse confirmCash(UUID tenantId, String orderRef) {
+        requireAPersonConfirms();
         VoucherPurchaseOrder order = lockConfirmable(tenantId, orderRef);
         if (order.getStatus() == VoucherPurchaseOrder.Status.PAID) {
             if (order.getPaidVia() == VoucherPurchaseOrder.PaidVia.CASH) {
@@ -251,6 +262,7 @@ public class VoucherPurchaseService {
      */
     public Dtos.VoucherPurchaseOrderResponse confirmCardPos(UUID tenantId, String orderRef,
                                                            String approvalCode, String last4) {
+        requireAPersonConfirms();
         String code = approvalCode == null ? "" : approvalCode.trim().toUpperCase(Locale.ROOT);
         if (!APPROVAL_CODE.matcher(code).matches()) {
             throw LoyaltyException.badRequest("APPROVAL_CODE_REQUIRED",
@@ -280,6 +292,7 @@ public class VoucherPurchaseService {
         }
         requireOffSystemPayable(order, "swipe the card");
         requireShopStaffNotConfirmingForStaff(order);
+        requireApprovalCodeUnused(order, code);
 
         markPaid(order, VoucherPurchaseOrder.PaidVia.CARD_POS, "CARD-" + code + "-" + UUID.randomUUID());
         order.setCardApprovalCode(code);
@@ -289,6 +302,71 @@ public class VoucherPurchaseService {
         log.info("Voucher purchase order card-confirmed orderRef={} by={} voucherId={}",
                 order.getOrderRef(), order.getCashConfirmedBy(), order.getVoucherId());
         return toResponse(order);
+    }
+
+    /** A POS API key confirming an off-system payment (FC-82). */
+    public static final String POS_KEY_CANNOT_CONFIRM = "POS_KEY_CANNOT_CONFIRM";
+    /** One card-machine slip confirming a second order (FC-82). */
+    public static final String APPROVAL_CODE_ALREADY_USED = "APPROVAL_CODE_ALREADY_USED";
+    /** How long one approval code stays spent at one merchant (FC-82: "one per day"). */
+    static final Duration APPROVAL_CODE_REUSE_WINDOW = Duration.ofHours(24);
+
+    /**
+     * A cash or card-machine confirmation is a PERSON's word that the money is
+     * in the till, so a POS API key never gives one (FC-82). A key's token is a
+     * SHOP_USER with no person and no phone behind it (user-service V51), so the
+     * SELF_CONFIRM / STAFF_RECIPIENT guards, which compare the confirmer's
+     * phone, could never refuse it: a key could create an order of any value to
+     * anyone and confirm it "paid" with nothing taken. A cashier signed in as a
+     * person keeps confirming. The key may still create orders and the customer
+     * pays electronically (EcoCash / InnBucks / card through POS /payments),
+     * where the money itself is the proof.
+     *
+     * <p>Called by the controller BEFORE the tenant is resolved (so the key is
+     * told why whatever headers it sent, the {@code TillReversalGuard} shape)
+     * and again first thing in each confirm. Static: it reads only the token.
+     */
+    public static void requireAPersonConfirms() {
+        if (CallerDetails.isPosApiKey()) {
+            log.warn("Off-system confirmation refused: POS API key keyId={}", CallerDetails.currentUserId());
+            throw LoyaltyException.forbidden(POS_KEY_CANNOT_CONFIRM,
+                    "A cash or card-machine payment must be confirmed by a signed-in staff member, not an API key. "
+                            + "Confirm it from the till's staff sign-in, or let the customer pay by EcoCash or InnBucks.");
+        }
+    }
+
+    /**
+     * One card-machine approval code confirms ONE order per merchant per
+     * {@link #APPROVAL_CODE_REUSE_WINDOW} (FC-82). The code is the only fact
+     * behind a "card" confirmation, and nothing stopped a cashier typing the
+     * code of one real slip on any number of orders: every voucher looked
+     * card-paid, and only the acquirer's settlement (one payment for several
+     * orders) would show it, weeks later.
+     *
+     * <p>Race-safe: a transaction-scoped advisory lock on (merchant, code) is
+     * taken BEFORE the look, so two confirmations of different orders with one
+     * code queue, and the second sees the first's committed PAID row. Taken
+     * after the order's own row lock and after every other refusal; nothing
+     * else takes it, so the order cannot deadlock. The look counts any paid
+     * card-machine order of the merchant, the partner's included (a partner's
+     * merchant is escrow, so staff orders never share it). A double-click on
+     * the SAME order never gets here (it is answered as a replay above).
+     *
+     * <p>Residual, stated: two real swipes that happen to get the same approval
+     * code at one merchant within 24 hours are refused the second time. Codes
+     * are 6 characters, so at a till's voucher volume that is rare; the cashier
+     * then takes that one by EcoCash, InnBucks or cash.
+     */
+    private void requireApprovalCodeUnused(VoucherPurchaseOrder order, String code) {
+        orders.lockCardApprovalCode(order.getMerchantId().toString(), code);
+        Instant since = Instant.now().minus(APPROVAL_CODE_REUSE_WINDOW);
+        if (orders.cardApprovalCodeUsedSince(order.getMerchantId(), code, since, order.getId())) {
+            log.warn("Card confirmation refused: approval code already used orderRef={} merchantId={} by={}",
+                    order.getOrderRef(), order.getMerchantId(), confirmerIdentity());
+            throw LoyaltyException.conflict(APPROVAL_CODE_ALREADY_USED,
+                    "This approval code already confirmed another voucher order in the last 24 hours. One card "
+                            + "payment pays for one order: check the code on this order's slip.");
+        }
     }
 
     /** Lock the order, pin it to the tenant (a foreign order is a plain 404)
@@ -343,7 +421,12 @@ public class VoucherPurchaseService {
         }
         // The raw claim on purpose: a match can only REFUSE (FC-77).
         String callerPhone = CallerDetails.currentUnprovenPhoneClaim();
-        if (voucherService.samePhone(callerPhone, order.getAssigneePhone())
+        // Every phone the recipient is reached on (FC-82): the order may name
+        // the recipient by assignedUserId alone, and then has no assigneePhone
+        // for these guards to compare; the voucher still goes to that account's
+        // phone.
+        java.util.List<String> recipients = recipientPhones(order);
+        if (recipients.stream().anyMatch(p -> voucherService.samePhone(callerPhone, p))
                 || voucherService.samePhone(callerPhone, order.getSenderPhone())
                 || voucherService.samePhone(callerPhone, order.getPayerPhone())) {
             log.warn("Off-system confirmation refused: shop staff on their own voucher orderRef={} by={}",
@@ -352,7 +435,7 @@ public class VoucherPurchaseService {
                     "You can't confirm a cash or card payment for a voucher to or from your own phone. "
                             + "Pay by EcoCash or InnBucks, or ask a merchant admin to confirm it.");
         }
-        if (staffRegistry.isStaffPhone(order.getMerchantId(), order.getAssigneePhone())) {
+        if (recipients.stream().anyMatch(p -> staffRegistry.isStaffPhone(order.getMerchantId(), p))) {
             log.warn("Off-system confirmation refused: recipient is merchant staff orderRef={} by={}",
                     order.getOrderRef(), confirmerIdentity());
             throw LoyaltyException.forbidden("STAFF_RECIPIENT",
@@ -367,6 +450,20 @@ public class VoucherPurchaseService {
     private static boolean isShopStaffOnly() {
         return CallerDetails.hasAnyRole("ROLE_SHOP_USER", "ROLE_SHOP_ADMIN")
                 && !CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN");
+    }
+
+    /** The order's assignee phone and its assigned account's phone, de-duplicated. */
+    private java.util.List<String> recipientPhones(VoucherPurchaseOrder order) {
+        java.util.LinkedHashSet<String> phones = new java.util.LinkedHashSet<>();
+        if (order.getAssigneePhone() != null && !order.getAssigneePhone().isBlank()) {
+            phones.add(order.getAssigneePhone());
+        }
+        java.util.List<String> resolved = voucherService.recipientPhones(
+                order.getTenantId(), order.getAssignedUserId(), order.getAssigneePhone());
+        if (resolved != null) {
+            phones.addAll(resolved);
+        }
+        return java.util.List.copyOf(phones);
     }
 
     /**
@@ -387,7 +484,8 @@ public class VoucherPurchaseService {
             }
             orders.findByOrderRef(orderRef)
                     .filter(o -> tenantId.equals(o.getTenantId()))
-                    .filter(o -> o.getAssigneePhone() != null && !o.getAssigneePhone().isBlank())
+                    .filter(o -> (o.getAssigneePhone() != null && !o.getAssigneePhone().isBlank())
+                            || o.getAssignedUserId() != null)
                     .map(VoucherPurchaseOrder::getMerchantId)
                     .filter(merchantId -> !staffRegistry.isCached(merchantId))
                     .ifPresent(staffRegistry::warm);

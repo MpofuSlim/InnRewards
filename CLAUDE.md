@@ -1232,7 +1232,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V76**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V78** (V77 is FC-80's); never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -2498,8 +2498,8 @@ change: `/loyalty/**` already routes here.
 - **All or nothing.** Every line is validated first (`VoucherListCsv`): phone
   valid for the cell and stored canonical E.164, amount above 0 with at most 2
   decimals (no sign, no thousands separator) and fitting `NUMERIC(19,4)`, name
-  at most 200 characters with no line break or invisible character, each phone
-  once (the duplicate names EVERY line it is on). Any bad line is one `400
+  at most 40 characters with no line break, invisible character or link (FC-82),
+  each phone once (the duplicate names EVERY line it is on). Any bad line is one `400
   LIST_INVALID` with `data.errors` = `[{line, field, message}]` and
   `data.lineCount`, and nothing is created: no voucher, no holder, no list.
   File-level refusals have their own codes (`LIST_FILE_REQUIRED`,
@@ -2706,7 +2706,9 @@ along via `VoucherService.issueFromOrder` → `finishIssue`).
   (2) **`403 SELF_CONFIRM`**: shop staff (SHOP_USER / SHOP_ADMIN not also
   holding MERCHANT_ADMIN / SUPER_ADMIN) cannot confirm cash or card on an
   order whose assignee, sender OR payer is their own phone
-  (`VoucherService.samePhone`, E.164-canonical, so `0771…` = `+263771…`);
+  (`VoucherService.samePhone`, E.164-canonical, so `0771…` = `+263771…`;
+  since FC-82 the assignee is every phone the recipient is reached on, the
+  `assignedUserId`'s account included);
   (3) **`403 STAFF_RECIPIENT`**: nor on one whose assignee is merchant staff
   (`StaffRegistry.isStaffPhone`, fail-open like every other staff check).
   Off-system confirmation is the only step where the cashier's word IS the
@@ -3937,6 +3939,105 @@ voucher-id fallback; the partner: as before, including `IDEMPOTENCY_MISMATCH`),
 `PartnerVoucherFlowIT` (the partner's replay and mismatch, and its use carrying
 no attribution), `VoucherRedemptionAuditWriterTest` and
 `PostedByStaffWriterSitesTest`.
+
+## Voucher purchases: a person confirms, the recipient is checked, one slip per order, no links in names (FC-82, 2026-12-08)
+
+**Security review (2026-12-08) of the pay-before-issue flow (V47/V54).** Each
+claim was checked against the code first; four held, one (redemption
+attribution) was already done by FC-91.
+
+1. **A POS API key never confirms an off-system payment.**
+   `confirm-cash` / `confirm-card` take a cashier's word that the money is in the
+   till. A key's token (user-service V51: subject `pos-key:<id>`, `userUuid` =
+   that id, `SHOP_USER` only, no phone) has no person behind it, and the
+   SELF_CONFIRM / STAFF_RECIPIENT guards compare the confirmer's PHONE, so they
+   could never refuse it: a key could create an order of any value to anyone and
+   confirm it paid. Now `403 POS_KEY_CANNOT_CONFIRM`
+   (`VoucherPurchaseService.requireAPersonConfirms`), recognised by
+   `CallerDetails.isPosApiKey()` (subject AND claim AND role must agree; a
+   person's subject is an email or phone and cannot take that shape). It runs in
+   the controller BEFORE the tenant is resolved (the `TillReversalGuard` shape:
+   the key is told why whatever headers it sent) and again first in each confirm.
+   A key may still CREATE an order: the customer then pays by EcoCash / InnBucks /
+   online card, where the money is the proof. A cashier signed in as a person
+   keeps confirming.
+2. **The confirmation guards see a recipient named by account.** An order may
+   name its recipient by `assignedUserId` alone, with no `assigneePhone`; the
+   guards compared only the column, so a cashier could confirm cash on a voucher
+   to their own account, or a colleague's. `VoucherService.recipientPhones`
+   (the assignee phone plus the assigned account's phone, this tenant only)
+   feeds SELF_CONFIRM and STAFF_RECIPIENT, and the pre-warm covers such orders.
+3. **The recipient is checked at CREATE** (`VoucherService.requireIssuableRecipient`),
+   so an order a customer can pay is one issue accepts: an `assignedUserId` that
+   is not an account of this tenant is `400 UNKNOWN_RECIPIENT` (one answer for
+   unknown and another tenant's, no oracle); an `assigneePhone` that is not a
+   valid number is `400 BAD_PHONE` (the code issue answers with), also beside an
+   account, because the message goes to the phone. Before, the paid confirm
+   failed at issue and rolled back, and the customer's money sat on
+   payment-service's operator queue. Naming no recipient is still allowed.
+4. **One card-machine approval code confirms one order per merchant per 24
+   hours** (`409 APPROVAL_CODE_ALREADY_USED`). One real slip's code used to
+   confirm any number of orders. A locked check, not a unique index: a
+   transaction-scoped advisory lock on (merchant, code)
+   (`VoucherPurchaseOrderRepository.lockCardApprovalCode`, key space
+   `card-approval:`), taken after the order's row lock and every other refusal,
+   then the look (`cardApprovalCodeUsedSince`, served by V78's
+   `idx_vpo_card_approval_code`). Two racing confirmations queue and the second
+   sees the first's PAID row. Why not a unique index: the rule is a rolling
+   window, and an index would refuse to build over the duplicates a cell may
+   already hold. A double-click on the SAME order is still a replay.
+   **Residual, stated:** two real swipes that happen to get the same code at one
+   merchant within 24 hours are refused the second time; the cashier takes that
+   one another way.
+5. **Every name in a customer message follows the partner API's rule**
+   (`util/PersonNames`, extracted from `PartnerVoucherService.cleanName`, which
+   now delegates to it): HTML stripped and control / invisible / separator
+   characters made spaces (silently: harmless), **no link or web address**, at
+   most **40** characters. Applied to `assigneeName` and `senderName` on
+   `POST /loyalty/vouchers/issue` and `/purchase`, to the voucher list's
+   `senderName` and every line's `name`. Staff paths REFUSE (a rewritten link
+   may still read as one): `400 "Validation failed"` with the field in `data`
+   (`{"senderName": "can't contain a link or a web address"}` /
+   `"can be at most 40 characters"`); the list keeps its own shapes (a line's
+   name is a `LIST_INVALID` line error, an over-long sender name keeps
+   `LIST_SENDER_NAME_TOO_LONG`, now at 40). The partner API keeps its published
+   answers (`400 BAD_NAME` for a link, a longer name cut at 40;
+   `PartnerNameRuleTest`). `buildVoucher` normalizes and never refuses, so a
+   paid order created before the deploy still issues.
+6. **Redemption attribution needed nothing**: FC-91's V75 stamps `redeemed_by`,
+   `shop_id`, `posted_by_staff` on every non-partner use (staff and customer)
+   and every refused attempt; partner uses carry `partner_id`, `end_user_ref`,
+   `terminal_id` (Flow 2 included). Those two writers are the only places a
+   voucher becomes used.
+
+**Not built, deliberately: a value ceiling per confirmation.** With a person
+always behind a confirmation, self-dealing and staff recipients refused, the
+confirmer recorded and one slip per order, what remains is a cashier lying
+about cash for a stranger, which the drawer count catches. A ceiling's amount
+is a business decision per merchant and currency (it would need FX), and
+pushes large legitimate sales to a merchant admin. Raise it with the owner if
+wanted.
+
+**Rules not to break:** never let a key confirm (keep the controller call);
+compare EVERY recipient phone in the guards; check the recipient at create;
+take the code's lock before the look; a new name writer goes through
+`PersonNames` (staff: `check()`, refuse; partner: its own answers).
+
+**Tills:** POS guide v2.4 does not cover voucher purchases (tills use earn,
+burn, redeem, checkout and the by-phone list); `PosGuideV24ShapeTest` passes
+unchanged.
+
+**Deploy:** loyalty-service alone. **V78 must merge after FC-80's V77**
+(renumber if FC-80 lands later than this). V78 is one partial index, `lock_timeout`
+10s. **Rollback** is a clean `set image`: the old image ignores the index (and
+reopens the holes).
+
+Pinned by `PersonNamesTest`, `PartnerNameRuleTest`, the FC-82 cases in
+`VoucherPurchaseServiceTest`, `VoucherIssueNamesAndRecipientTest`,
+`VoucherListCsvTest`, `VoucherListServiceTest`,
+`VoucherPurchaseControllerSecurityTest.a_pos_api_key_is_refused_cash_and_card_confirmation_through_the_real_chain`
+(real JWT, real chain) and `CardApprovalCodeReuseIT` (Postgres: the forced race,
+the 24-hour window, another merchant, the index).
 
 ## A voucher is worth its face value, ONCE — MULTI_USE is retired
 

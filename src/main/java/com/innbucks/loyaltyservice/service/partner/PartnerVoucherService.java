@@ -33,7 +33,7 @@ import com.innbucks.loyaltyservice.service.VoucherService;
 import com.innbucks.loyaltyservice.service.partner.VoucherFundingProvider.FundingLeg;
 import com.innbucks.loyaltyservice.service.partner.VoucherFundingProvider.FundingOutcome;
 import com.innbucks.loyaltyservice.util.AfterCommit;
-import com.innbucks.loyaltyservice.util.HtmlSanitizer;
+import com.innbucks.loyaltyservice.util.PersonNames;
 import com.innbucks.loyaltyservice.util.MsisdnMasking;
 import com.innbucks.loyaltyservice.util.VoucherCodes;
 import lombok.extern.slf4j.Slf4j;
@@ -137,8 +137,6 @@ public class PartnerVoucherService {
 
     private static final Pattern APPROVAL_CODE = Pattern.compile("[A-Z0-9]{4,12}");
     private static final Pattern LAST4 = Pattern.compile("[0-9]{4}");
-    private static final Pattern LINK_LIKE = Pattern.compile(
-            "(?i)(https?:|www\\.|\\b[a-z0-9-]+\\.(com|net|org|info|biz|io|co|zw|me|ly|link|xyz)\\b)");
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
@@ -1621,23 +1619,21 @@ public class PartnerVoucherService {
         return new VoucherGuessGuard.Identity("partner", partner.getId() + ":" + merchantId + ":" + endUserRef);
     }
 
+    /**
+     * The partner's published answer to {@link PersonNames}' rule: a link is
+     * {@code 400 BAD_NAME}, a longer name is cut at the cap. The rule itself is
+     * shared with every staff path (FC-82); only the answer here is the partner
+     * API's own.
+     */
     private static String cleanName(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String s = HtmlSanitizer.stripAll(raw);
+        String s = PersonNames.normalize(raw);
         if (s == null) {
             return null;
         }
-        // Control, format (bidi, zero-width) and line/paragraph separators become spaces.
-        s = s.replaceAll("[\\p{Cc}\\p{Cf}\\u2028\\u2029]", " ").replaceAll("\\s+", " ").strip();
-        if (s.isEmpty()) {
-            return null;
-        }
-        if (LINK_LIKE.matcher(s).find()) {
+        if (PersonNames.containsLink(s)) {
             throw LoyaltyException.badRequest("BAD_NAME", "The customer's name can't contain a link.");
         }
-        return s.length() > 40 ? s.substring(0, 40).strip() : s;
+        return s.length() > PersonNames.MAX_LENGTH ? s.substring(0, PersonNames.MAX_LENGTH).strip() : s;
     }
 
     private static LoyaltyDataException validation(String field, String message) {

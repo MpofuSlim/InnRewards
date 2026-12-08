@@ -227,11 +227,18 @@ class VoucherListCsvTest {
         String longName = "x".repeat(VoucherListCsv.MAX_NAME + 1);
         List<VoucherListCsv.LineError> errors = errors("phone,amount,name\n"
                 + "0771234561,5," + longName + "\n"
-                + "0771234562,5,Tendai‮Moyo\n");
+                + "0771234562,5,Tendai‮Moyo\n"
+                + "0771234563,5,Verify at innbucks-help.com\n");
+        // FC-82: the partner API's name rule (40 characters, no link): the name
+        // is printed in a message from InnBucks' own sender.
         assertThat(errors).extracting(VoucherListCsv.LineError::message).containsExactly(
-                "Name can be at most 200 characters.",
-                "Name contains a line break or another character a message cannot carry.");
-        assertThat(parse("phone,amount,name\n0771234561,5," + "x".repeat(200) + "\n")).hasSize(1);
+                "Name can be at most 40 characters.",
+                "Name contains a line break or another character a message cannot carry.",
+                "Name can't contain a link or a web address.");
+        assertThat(errors).extracting(VoucherListCsv.LineError::field).containsOnly("name");
+        assertThat(VoucherListCsv.MAX_NAME).isEqualTo(40);
+        assertThat(parse("phone,amount,name\n0771234561,5," + "x".repeat(40) + "\n")).hasSize(1);
+        assertThat(parse("phone,amount,name\n0771234561,5,T.Mpofu\n")).hasSize(1);
     }
 
     @Test

@@ -40,8 +40,8 @@ public final class VoucherListCsv {
     public static final String COL_AMOUNT = "amount";
     public static final String COL_NAME = "name";
 
-    /** Longest name a line may carry: the voucher's {@code assignee_name}, as /issue allows. */
-    public static final int MAX_NAME = 200;
+    /** Longest name a line may carry: the rule every customer message's name follows (FC-82). */
+    public static final int MAX_NAME = com.innbucks.loyaltyservice.util.PersonNames.MAX_LENGTH;
     /** Integer digits a voucher's {@code face_value NUMERIC(19,4)} can hold. */
     private static final int MAX_INTEGER_DIGITS = 15;
 
@@ -196,6 +196,10 @@ public final class VoucherListCsv {
                     } else if (rawName.codePoints().anyMatch(VoucherListCsv::unsendable)) {
                         errors.add(new LineError(line, COL_NAME,
                                 "Name contains a line break or another character a message cannot carry."));
+                        ok = false;
+                    } else if (com.innbucks.loyaltyservice.util.PersonNames.containsLink(rawName)) {
+                        // FC-82: the name goes out from InnBucks' own sender.
+                        errors.add(new LineError(line, COL_NAME, "Name can't contain a link or a web address."));
                         ok = false;
                     } else {
                         name = rawName;

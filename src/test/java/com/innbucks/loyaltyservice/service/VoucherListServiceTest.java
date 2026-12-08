@@ -279,10 +279,26 @@ class VoucherListServiceTest {
 
     @Test
     void aSenderNameOverTheLimit_isRefused() {
+        // FC-82: the cap is the partner API's name rule, 40 characters.
         VoucherListDtos.ListTermsRequest req = new VoucherListDtos.ListTermsRequest(
-                MERCHANT, "bonus-dec", null, "x".repeat(201), null);
+                MERCHANT, "bonus-dec", null, "x".repeat(41), null);
         assertThatThrownBy(() -> service.create(TENANT, req, bytes(CSV)))
-                .hasFieldOrPropertyWithValue("code", "LIST_SENDER_NAME_TOO_LONG");
+                .hasFieldOrPropertyWithValue("code", "LIST_SENDER_NAME_TOO_LONG")
+                .hasMessage("The sender name can be at most 40 characters.");
+        nothingWasIssued();
+    }
+
+    @Test
+    void aSenderNameWithALink_isRefused_asValidationFailedOnTheField() {
+        VoucherListDtos.ListTermsRequest req = new VoucherListDtos.ListTermsRequest(
+                MERCHANT, "bonus-dec", null, "Claim at www.innbucks-prize.com", null);
+        assertThatThrownBy(() -> service.create(TENANT, req, bytes(CSV)))
+                .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.LoyaltyDataException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo("400 BAD_REQUEST");
+                    assertThat(ex.getMessage()).isEqualTo("Validation failed");
+                    assertThat(ex.getData()).isEqualTo(
+                            java.util.Map.of("senderName", "can't contain a link or a web address"));
+                });
         nothingWasIssued();
     }
 

@@ -11,7 +11,7 @@ import com.innbucks.loyaltyservice.repository.VoucherListRepository;
 import com.innbucks.loyaltyservice.repository.VoucherListRowRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.MerchantAuthz;
-import com.innbucks.loyaltyservice.util.HtmlSanitizer;
+import com.innbucks.loyaltyservice.util.PersonNames;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -60,7 +60,7 @@ public class VoucherListService {
     /** Lines a list may have when nothing is configured (until the WhatsApp gateway confirms our daily limit). */
     public static final int DEFAULT_MAX_ROWS = 200;
     public static final int MAX_REFERENCE = 100;
-    public static final int MAX_SENDER_NAME = 200;
+    public static final int MAX_SENDER_NAME = PersonNames.MAX_LENGTH;
     /** The voucher's {@code sender_phone} column. */
     public static final int MAX_SENDER_PHONE = 32;
 
@@ -266,12 +266,18 @@ public class VoucherListService {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String name = raw.strip();
-        if (name.length() > MAX_SENDER_NAME) {
+        // FC-82: the rule every name in a customer message follows (PersonNames).
+        // A link is the standard "Validation failed" on senderName; the length
+        // keeps the code this endpoint already answered with.
+        String name = PersonNames.normalize(raw);
+        if (name != null && name.length() > MAX_SENDER_NAME && !PersonNames.containsLink(name)) {
             throw LoyaltyException.badRequest("LIST_SENDER_NAME_TOO_LONG",
                     "The sender name can be at most " + MAX_SENDER_NAME + " characters.");
         }
-        return HtmlSanitizer.stripAll(name);
+        PersonNames.Check names = PersonNames.check();
+        names.clean("senderName", raw);
+        names.throwIfInvalid();
+        return name;
     }
 
     /**

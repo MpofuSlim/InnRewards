@@ -157,7 +157,8 @@ public class JwtFilter extends OncePerRequestFilter {
             // token the user has explicitly logged out is rejected here
             // (fail-open on any Redis trouble — see RevokedTokenDenylist).
             if (revokedTokenDenylist.isRevoked(token)) {
-                log.warn("Rejected revoked (logged-out) token path={}", request.getRequestURI());
+                log.warn("Rejected revoked (logged-out) token path={}",
+                        com.innbucks.loyaltyservice.util.RequestPaths.forLog(request.getRequestURI()));
                 writeUnauthorized(request, response, "TOKEN_REVOKED", "Token has been revoked");
                 return;
             }
@@ -178,7 +179,8 @@ public class JwtFilter extends OncePerRequestFilter {
                     Long tokenVersion = jwtUtil.extractTokenVersion(token);
                     if (tokenVersion != null && tokenVersion < currentVersion) {
                         log.warn("Rejected superseded token (tokenVersion={} < current={}) path={}",
-                                tokenVersion, currentVersion, request.getRequestURI());
+                                tokenVersion, currentVersion,
+                                com.innbucks.loyaltyservice.util.RequestPaths.forLog(request.getRequestURI()));
                         writeUnauthorized(request, response, "TOKEN_REVOKED", "Token has been revoked");
                         return;
                     }
@@ -323,12 +325,14 @@ public class JwtFilter extends OncePerRequestFilter {
             // default in every environment (prod log level is INFO; even a DEBUG
             // investigation shouldn't spill identity + authz into the logs).
             log.trace("JWT authenticated subject={} roles={} merchantId={} shopId={} path={}",
-                    email, roles, merchantId, shopId, request.getRequestURI());
+                    email, roles, merchantId, shopId,
+                    com.innbucks.loyaltyservice.util.RequestPaths.forLog(request.getRequestURI()));
         } catch (Exception e) {
             // Defensive: if claim extraction blows up for any reason (corrupt
             // payload, etc.) treat it the same as an invalid token rather than
             // letting the request leak through unauthenticated.
-            log.warn("JWT validation error path={} message={}", request.getRequestURI(), e.getMessage());
+            log.warn("JWT validation error path={} message={}",
+                    com.innbucks.loyaltyservice.util.RequestPaths.forLog(request.getRequestURI()), e.getMessage());
             writeUnauthorized(request, response, "INVALID_TOKEN", "Token is invalid or expired");
             return;
         }

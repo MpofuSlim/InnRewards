@@ -23,6 +23,8 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
     // Mock the services so we never exercise their logic — these tests are
     // about the security filter chain + @PreAuthorize, not about voucher math.
     @MockitoBean VoucherService voucherService;
+    @org.springframework.beans.factory.annotation.Autowired
+    com.innbucks.loyaltyservice.repository.MerchantRepository merchantRepository;
 
     private static final String EMPTY_JSON = "{}";
 
@@ -325,18 +327,48 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
     }
 
     @Test
-    void shop_admin_still_sees_codes_on_the_by_phone_list() throws Exception {
-        stubActiveVouchers("4829137605128368");
-
+    void shop_admin_still_sees_its_own_merchants_codes_on_the_by_phone_list() throws Exception {
         UUID tenant = newTenant("vch-shopadmin-byphone");
+        UUID merchant = merchantIn(tenant);
+        stubActiveVouchers("4829137605128368", merchant);
+
         joinTenant(tenant, "shop-admin@test.local");
         String token = com.innbucks.loyaltyservice.testsupport.TestJwtFactory.shopAdmin(
-                "shop-admin@test.local", UUID.randomUUID(), UUID.randomUUID(), jwtSecret);
+                "shop-admin@test.local", merchant, UUID.randomUUID(), jwtSecret);
         mockMvc.perform(get("/loyalty/vouchers/users/by-phone/{phone}/active", "+263770000900")
                         .header("Authorization", bearer(token))
                         .header("X-Tenant-Id", tenant.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].code").value("4829137605128368"));
+    }
+
+    @Test
+    void shop_admin_gets_another_merchants_voucher_WITHOUT_its_code_on_the_by_phone_list() throws Exception {
+        // FC-79: a tenant holds merchants of several businesses, and the list
+        // covers the whole tenant. A sibling merchant's code is a voucher this
+        // supervisor could spend; it sees the voucher, never the code.
+        UUID tenant = newTenant("vch-shopadmin-sibling");
+        UUID mine = merchantIn(tenant);
+        UUID sibling = merchantIn(tenant);
+        stubActiveVouchers("4829137605128368", sibling);
+
+        joinTenant(tenant, "shop-admin@test.local");
+        String token = com.innbucks.loyaltyservice.testsupport.TestJwtFactory.shopAdmin(
+                "shop-admin@test.local", mine, UUID.randomUUID(), jwtSecret);
+        mockMvc.perform(get("/loyalty/vouchers/users/by-phone/{phone}/active", "+263770000900")
+                        .header("Authorization", bearer(token))
+                        .header("X-Tenant-Id", tenant.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].merchantId").value(sibling.toString()))
+                .andExpect(jsonPath("$.data.content[0].value").exists())
+                .andExpect(jsonPath("$.data.content[0].code").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    private UUID merchantIn(UUID tenant) {
+        com.innbucks.loyaltyservice.entity.Merchant m = new com.innbucks.loyaltyservice.entity.Merchant();
+        m.setTenantId(tenant);
+        m.setName("Merchant " + UUID.randomUUID());
+        return merchantRepository.save(m).getId();
     }
 
     @Test
@@ -369,9 +401,13 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
     }
 
     private void stubActiveVouchers(String code) {
+        stubActiveVouchers(code, UUID.randomUUID());
+    }
+
+    private void stubActiveVouchers(String code, UUID merchantId) {
         var voucher = new com.innbucks.loyaltyservice.dto.Dtos.VoucherResponse(
                 UUID.randomUUID(), code, "ISSUED", "SINGLE_USE",
-                UUID.randomUUID(), null, null, null,
+                merchantId, null, null, null,
                 UUID.randomUUID(), "+263770000900", "Sedrick Nyanyiwa",
                 null, null,
                 null, null, null,

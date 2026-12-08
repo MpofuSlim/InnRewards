@@ -38,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
@@ -566,6 +567,72 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
         assertThat(refused.getResponse().getStatus()).isEqualTo(403);
     }
 
+    @Test
+    void aPartnerVouchersCode_reachesOnlySuperAdminAndTheHolder_everyoneElseGetsTheLast4() throws Exception {
+        // FC-79, owner decision 2026-12-08: "hide them, show the last 4".
+        String phone = newPhone();
+        Call issued = partner("generate", cashSale("MWOS-FC79-" + UUID.randomUUID(), phone, "20.00"));
+        assertThat(issued.status()).isEqualTo(201);
+        UUID voucherId = UUID.fromString(issued.body().path("data").path("voucher").path("voucherId").asText());
+        String code = voucherRepository.findById(voucherId).orElseThrow().getCode();
+        String last4 = code.substring(code.length() - 4);
+        // The partner's own surface is unchanged: the till prints the whole code.
+        assertThat(issued.body().path("data").path("voucher").path("code").asText()).isEqualTo(code);
+
+        // The escrow merchant belongs to a business whose admin runs it.
+        UUID organization = UUID.randomUUID();
+        Merchant escrow = merchantRepository.findById(merchantId).orElseThrow();
+        escrow.setOrganizationId(organization);
+        merchantRepository.save(escrow);
+        String escrowAdmin = TestJwtFactory.builder("mwos-admin@test.local").role("MERCHANT_ADMIN")
+                .organization(organization, "OWNER", List.of("loyalty")).sign(jwtSecret);
+        String superAdmin = TestJwtFactory.superAdmin(jwtSecret);
+        String holder = TestJwtFactory.builder(phone).role("CUSTOMER").phoneNumber(phone).sign(jwtSecret);
+
+        // The escrow merchant's own admin: no code on any read, its last 4 instead.
+        JsonNode byPhone = read(escrowAdmin, get("/loyalty/vouchers/users/by-phone/" + phone + "/active"))
+                .path("data").path("content").get(0);
+        assertThat(byPhone.path("code").isNull()).isTrue();
+        assertThat(byPhone.path("codeLast4").asText()).isEqualTo(last4);
+        JsonNode byStatus = only(read(escrowAdmin, get("/loyalty/vouchers?status=ISSUED&size=100")), voucherId);
+        assertThat(byStatus.path("code").isNull()).isTrue();
+        assertThat(byStatus.path("codeLast4").asText()).isEqualTo(last4);
+        JsonNode detail = read(escrowAdmin, get("/loyalty/reports/vouchers/detail/" + voucherId)).path("data");
+        assertThat(detail.path("code").isNull()).isTrue();
+        assertThat(detail.path("codeLast4").asText()).isEqualTo(last4);
+        JsonNode report = only(read(escrowAdmin, get("/loyalty/reports/vouchers/merchant/" + merchantId))
+                .path("data").path("vouchers"), voucherId);
+        assertThat(report.path("code").isNull()).isTrue();
+        assertThat(report.path("codeLast4").asText()).isEqualTo(last4);
+        String csv = csv(escrowAdmin, get("/loyalty/reports/vouchers/export?merchantId=" + merchantId));
+        assertThat(csv.lines().findFirst().orElseThrow()).endsWith(",redeemScope,codeLast4");
+        String row = csv.lines().filter(l -> l.startsWith(voucherId.toString())).findFirst().orElseThrow();
+        assertThat(row).doesNotContain(code).doesNotContain(code.substring(0, 4) + "-")
+                .endsWith(",****" + last4);
+        // The search never matches a partner code for this caller: given the last
+        // 4, a substring search would rebuild the rest a digit at a time.
+        JsonNode searched = read(escrowAdmin, get("/loyalty/reports/vouchers/merchant/" + merchantId
+                + "?q=" + code.substring(code.length() - 8))).path("data").path("vouchers").path("content");
+        assertThat(searched.findValuesAsText("id")).doesNotContain(voucherId.toString());
+
+        // SUPER_ADMIN sees the whole code, and no last 4 key.
+        JsonNode asOwner = read(superAdmin, get("/loyalty/vouchers/users/by-phone/" + phone + "/active"))
+                .path("data").path("content").get(0);
+        assertThat(asOwner.path("code").asText()).isEqualTo(code);
+        assertThat(asOwner.has("codeLast4")).isFalse();
+        assertThat(read(superAdmin, get("/loyalty/reports/vouchers/detail/" + voucherId))
+                .path("data").path("code").asText()).isEqualTo(code);
+        // ...and finds it by its code (the same search as above).
+        assertThat(read(superAdmin, get("/loyalty/reports/vouchers/merchant/" + merchantId
+                + "?q=" + code.substring(code.length() - 8))).path("data").path("vouchers").path("content")
+                .findValuesAsText("id")).contains(voucherId.toString());
+
+        // The holder, on their own customer session, sees the whole code.
+        JsonNode mine = read(holder, get("/loyalty/users/me/vouchers")).path("data").path("content").get(0);
+        assertThat(mine.path("code").asText()).isEqualTo(code);
+        assertThat(mine.has("codeLast4")).isFalse();
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private record Call(int status, JsonNode body) {
@@ -640,6 +707,33 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
         MvcResult r = mockMvc.perform(request).andReturn();
         assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(expectedStatus);
         return json.readTree(r.getResponse().getContentAsString());
+    }
+
+    private JsonNode read(String token,
+                          org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request)
+            throws Exception {
+        MvcResult r = mockMvc.perform(request.header("Authorization", bearer(token))
+                .header("X-Tenant-Id", tenantId.toString())).andReturn();
+        assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(200);
+        return json.readTree(r.getResponse().getContentAsString());
+    }
+
+    private String csv(String token,
+                       org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request)
+            throws Exception {
+        MvcResult r = mockMvc.perform(request.header("Authorization", bearer(token))
+                .header("X-Tenant-Id", tenantId.toString())).andReturn();
+        assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(200);
+        return r.getResponse().getContentAsString();
+    }
+
+    /** The row of {@code voucherId} in a page's {@code content}. */
+    private static JsonNode only(JsonNode page, UUID voucherId) {
+        JsonNode content = page.has("data") ? page.path("data").path("content") : page.path("content");
+        for (JsonNode row : content) {
+            if (row.path("id").asText().equals(voucherId.toString())) return row;
+        }
+        throw new AssertionError("voucher " + voucherId + " not in " + content);
     }
 
     private static String newPhone() {

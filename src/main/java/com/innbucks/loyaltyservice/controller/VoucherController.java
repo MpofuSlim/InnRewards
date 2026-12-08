@@ -5,6 +5,7 @@ import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.security.CallerDetails;
+import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.security.TenantContext;
 import com.innbucks.loyaltyservice.service.VoucherGuessGuard;
@@ -46,13 +47,16 @@ public class VoucherController {
     private final VoucherGuessGuard guessGuard;
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
     private final com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral;
+    private final com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility;
 
     public VoucherController(VoucherService voucherService,
                              TenantContext tenantContext,
                              VoucherGuessGuard guessGuard,
                              com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
-                             com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral) {
+                             com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral,
+                             com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility) {
         this.eligibilityDeferral = eligibilityDeferral;
+        this.codeVisibility = codeVisibility;
         this.voucherService = voucherService;
         this.tenantContext = tenantContext;
         this.guessGuard = guessGuard;
@@ -952,12 +956,17 @@ public class VoucherController {
                           "another tenant will never surface them here. " +
                           "CUSTOMER callers can only request their own phone (JWT phoneNumber claim must " +
                           "match the path); MERCHANT_ADMIN / SHOP_ADMIN / SUPER_ADMIN can look up any phone " +
-                          "for support, but only ever see their own tenant's vouchers. A SHOP_USER (cashier) " +
+                          "for support, but only ever see their own tenant's vouchers. A MERCHANT_ADMIN or " +
+                          "SHOP_ADMIN sees the `code` only of vouchers of a merchant it administers: another " +
+                          "merchant's voucher in the tenant is listed with `code` null (its value and expiry " +
+                          "still shown). SUPER_ADMIN sees every code. A SHOP_USER (cashier) " +
                           "can look up any phone in the tenant but gets every `code` as null: the till " +
                           "sees that the customer holds a voucher, never the code that spends it. The " +
                           "customer reads their code out from their own WhatsApp/SMS/app. A SHOP_USER " +
                           "looking up the number on its own account gets no codes either: a staff phone " +
-                          "is typed in by whoever created the account, so only a customer session proves one.")
+                          "is typed in by whoever created the account, so only a customer session proves one."
+                    + PartnerVoucherCodes.DOC
+                    + " (A SHOP_USER gets neither: its view is unchanged.)")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1064,8 +1073,19 @@ public class VoucherController {
         // so a code a SHOP_USER can read is a voucher that SHOP_USER can spend
         // without the customer present. At the till the customer supplies it
         // from their own WhatsApp/SMS/app, which is the only proof they are there.
+        // Nor a partner voucher's last 4 (FC-79): what a till reads stays as POS
+        // guide v2.4 documents it, and a till cannot take a partner voucher.
         if (view == PhoneVoucherView.WITHOUT_CODES) {
-            page = page.map(Dtos.VoucherResponse::withoutCode);
+            page = page.map(Dtos.VoucherResponse::withoutCodeOrLast4);
+        }
+        // Gate 4 — ANOTHER merchant's code (FC-79). The list covers the whole
+        // tenant, and a tenant can hold merchants of several businesses: a
+        // merchant or shop admin sees only its own merchants' codes. The
+        // caller's own PROVEN phone keeps every code. (A PARTNER voucher's code
+        // was already withheld by the mapper from everyone but SUPER_ADMIN and
+        // its holder, with its last 4 in its place.)
+        if (view == PhoneVoucherView.WITH_CODES) {
+            page = codeVisibility.onPhoneList(tenantId, phoneNumber, page);
         }
         PageResponse<Dtos.VoucherResponse> data = PageResponse.from(page);
         return ResponseEntity.ok(ApiResult.ok("Active vouchers retrieved successfully", data));
@@ -1079,11 +1099,15 @@ public class VoucherController {
      * but works directly off a phone string (the phone-keyed wallet endpoints don't
      * have a LoyaltyUser handy at the call site).
      *
-     * <p>Order matters. The phone's OWNER is checked first, so a cashier looking
-     * at their own vouchers sees their own codes. Admin roles see codes (they can
-     * list every code in the tenant through {@code GET /loyalty/vouchers} anyway).
-     * A SHOP_USER looking at someone else's phone gets the list with every code
-     * removed. Anyone else is refused.
+     * <p>Order matters. The caller's own PROVEN phone (a plain customer session,
+     * FC-77) is checked first and sees its own codes; a staff token's phone claim
+     * proves nothing, so a cashier looking up "their own" number is treated like
+     * any other caller. SUPER_ADMIN, MERCHANT_ADMIN and SHOP_ADMIN get the list
+     * WITH codes, which the handler then narrows: another merchant's code is
+     * withheld ({@code VoucherCodeVisibility}, FC-79), and a partner voucher's
+     * code reaches only SUPER_ADMIN and its holder (the mapper). A SHOP_USER (a
+     * cashier or a POS key) gets the list with every code removed. Anyone else is
+     * refused.
      */
     static PhoneVoucherView requireCallerMayListPhoneVouchers(String phoneNumber) {
         // The caller's PROVEN phone (FC-77). A cashier's account phone is typed
@@ -1109,7 +1133,9 @@ public class VoucherController {
     @Operation(summary = "Find vouchers by status",
             description = "Operator/merchant query: list every voucher in the given status across the tenant. " +
                           "Common statuses: ISSUED, PARTIALLY_USED, REDEEMED, EXPIRED, REVOKED."
-                    + ReportsPermissions.DOC_CODES_WITHHELD)
+                    + ReportsPermissions.DOC_CODES_WITHHELD
+                    + " For that caller `sort=code` is refused (400)."
+                    + PartnerVoucherCodes.DOC)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1203,17 +1229,28 @@ public class VoucherController {
                             Unknown status value. The retired `DELIVERED` is still \
                             ACCEPTED here and binds to `ISSUED` (V48 merged the two), \
                             so an operator console still sending the old filter keeps \
-                            working — but the service never RETURNS `DELIVERED`.""",
+                            working — but the service never RETURNS `DELIVERED`. Also \
+                            `sort=code` from a caller whose codes are withheld \
+                            (`loyalty-reports:read`).""",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Bad status", value = """
-                                    {
-                                      "code": "400 BAD_REQUEST",
-                                      "message": "Invalid value for 'status'. Accepted values: ISSUED, VIEWED, REDEEMED, PARTIALLY_USED, EXPIRED, REVOKED.",
-                                      "data": null
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Bad status", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Invalid value for 'status'. Accepted values: ISSUED, VIEWED, REDEEMED, PARTIALLY_USED, EXPIRED, REVOKED.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Sort by code while codes are withheld", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "sort": "Voucher codes are not shown to this account, so the list can't be sorted by code." }
+                                            }
+                                            """)
+                            }
                     )
             )
     })
@@ -1223,6 +1260,9 @@ public class VoucherController {
         // A merchant or shop admin lists its own merchants' vouchers, never a
         // sibling merchant's in the same tenant (codes included).
         UUID tenantId = tenantContext.requireTenantId();
+        // Codes withheld means codes cannot be rebuilt either: no ordering by
+        // the hidden column (FC-79).
+        ReportsPermissions.refuseCodeSortWhenWithheld(pageable.getSort());
         Page<Dtos.VoucherResponse> page = voucherService.findByStatus(tenantId,
                 merchantAuthz.readableMerchants(tenantId), status, pageable);
         // Read-only platform access lists every merchant's vouchers and none of

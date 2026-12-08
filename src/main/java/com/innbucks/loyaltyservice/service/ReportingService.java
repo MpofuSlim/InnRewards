@@ -29,6 +29,7 @@ import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.repository.VoucherTemplateRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
+import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -650,14 +651,62 @@ public class ReportingService {
      *  tenant). A scoped caller sees only attempts against its own merchants —
      *  an attempt with no merchant (an unknown code) names nobody's business. */
     public List<Dtos.FraudAttemptResponse> recentFraud(UUID tenantId, Set<UUID> scope) {
-        if (scope == null) {
-            return recentFraud(tenantId);
-        }
-        if (scope.isEmpty()) {
+        if (scope != null && scope.isEmpty()) {
             return List.of();
         }
-        return fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(tenantId, scope).stream()
+        List<Dtos.FraudAttemptResponse> rows = (scope == null
+                ? fraud.findTop100ByTenantIdOrderByCreatedAtDesc(tenantId)
+                : fraud.findTop100ByTenantIdAndMerchantIdInOrderByCreatedAtDesc(tenantId, scope)).stream()
                 .map(ReportingService::toFraudResponse)
+                .toList();
+        return withCodesTheCallerMayRead(rows, scope);
+    }
+
+    /**
+     * The codes on a fraud page as this caller may see them (FC-79). One query
+     * resolves every code on the page to its voucher; SUPER_ADMIN, who may read
+     * every code, asks nothing.
+     *
+     * <ul>
+     *   <li><b>A PARTNER voucher's code</b> reaches SUPER_ADMIN only; everyone
+     *       else gets its last 4 ({@code voucherCodeLast4}), owner decision
+     *       2026-12-08. The partner rule is read off the stored voucher.</li>
+     *   <li><b>Another merchant's code.</b> A row is filed under the merchant
+     *       whose till REFUSED the code, but the code can be another merchant's
+     *       live voucher: shown at the wrong till, presented by someone who is
+     *       not its holder, or a partner voucher presented off the partner API.
+     *       So a scoped caller sees a code only when it is a voucher of one of
+     *       the {@code scope} merchants. A code that is no voucher at all (a
+     *       guess, or a pay-at-redeem code not yet paid) is withheld too:
+     *       nothing here can say whose it is.</li>
+     * </ul>
+     */
+    private List<Dtos.FraudAttemptResponse> withCodesTheCallerMayRead(List<Dtos.FraudAttemptResponse> rows,
+                                                                      Set<UUID> scope) {
+        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+            return rows;
+        }
+        Set<String> codes = new java.util.HashSet<>();
+        for (Dtos.FraudAttemptResponse row : rows) {
+            if (row.voucherCode() != null) codes.add(row.voucherCode());
+        }
+        if (codes.isEmpty()) {
+            return rows;
+        }
+        Map<String, Object[]> ownerOf = new HashMap<>();
+        for (Object[] codeMerchantPartner : vouchers.findOwnersByCodeIn(codes)) {
+            ownerOf.put((String) codeMerchantPartner[0], codeMerchantPartner);
+        }
+        return rows.stream()
+                .map(row -> {
+                    if (row.voucherCode() == null) return row;
+                    Object[] owner = ownerOf.get(row.voucherCode());
+                    if (owner != null && owner[2] != null) {
+                        return row.withCodeReplacedBy(PartnerVoucherCodes.last4(row.voucherCode()));
+                    }
+                    if (scope == null) return row;
+                    return owner != null && scope.contains((UUID) owner[1]) ? row : row.withoutCode();
+                })
                 .toList();
     }
 
@@ -667,11 +716,11 @@ public class ReportingService {
                 f.getDeviceFingerprint(), f.getCreatedAt());
     }
 
+    /** Every fraud row of the tenant, codes as stored. For a caller-facing
+     *  read use {@link #recentFraud(UUID, Set)}, which applies FC-79. */
     public List<Dtos.FraudAttemptResponse> recentFraud(UUID tenantId) {
         return fraud.findTop100ByTenantIdOrderByCreatedAtDesc(tenantId).stream()
-                .map(f -> new Dtos.FraudAttemptResponse(f.getId(), f.getVoucherCode(),
-                        f.getMerchantId(), f.getReason().name(), f.getDetail(),
-                        f.getDeviceFingerprint(), f.getCreatedAt()))
+                .map(ReportingService::toFraudResponse)
                 .toList();
     }
 
@@ -1194,6 +1243,9 @@ public class ReportingService {
                                         Set<UUID> merchantScope,
                                         Voucher.Status status, LocalDate from, LocalDate to, Pageable pageable,
                                         VoucherReportFilters filters) {
+        // A caller who cannot see codes must not order rows by them (FC-79).
+        // Refused before anything is read.
+        ReportsPermissions.refuseCodeSortWhenWithheld(pageable.getSort());
         Instant fromI = from != null ? from.atStartOfDay().toInstant(ZoneOffset.UTC) : Instant.EPOCH;
         Instant toI = to != null ? to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
                 : Instant.now().plus(1, ChronoUnit.DAYS);
@@ -1227,6 +1279,16 @@ public class ReportingService {
      * {@link VoucherSearchColumn} — the expressions V59's trigram indexes cover.
      */
     private Specification<Voucher> reportFilters(VoucherReportFilters f) {
+        // Read once, on the request thread. A caller whose codes are withheld
+        // (read-only platform access) gets a search that never looks at the
+        // code column: a substring match on a hidden code, one request per
+        // guess, rebuilds the code (FC-79). Everything else still matches.
+        boolean searchCodes = !ReportsPermissions.codesWithheld();
+        // A PARTNER voucher's code is withheld from everyone but SUPER_ADMIN, who
+        // is shown its last 4 instead (FC-79, owner decision 2026-12-08). With the
+        // last 4 in hand, a substring search would rebuild the rest a digit at a
+        // time, so for everyone else the code search skips partner vouchers.
+        boolean searchPartnerCodes = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN");
         return (root, query, cb) -> {
             if (f == null || f.isEmpty()) return cb.conjunction();
             List<Predicate> p = new ArrayList<>();
@@ -1265,7 +1327,10 @@ public class ReportingService {
                 any.add(VoucherSearchColumn.SENDER_NAME.like(root, cb, contains(term)));
                 any.add(VoucherSearchColumn.ISSUER_EMAIL.like(root, cb, contains(term)));
                 String code = term.replaceAll("[^0-9a-z]", "").toUpperCase(java.util.Locale.ROOT);
-                if (code.length() >= 4) any.add(VoucherSearchColumn.CODE.like(root, cb, contains(code)));
+                if (searchCodes && code.length() >= 4) {
+                    Predicate byCode = VoucherSearchColumn.CODE.like(root, cb, contains(code));
+                    any.add(searchPartnerCodes ? byCode : cb.and(byCode, cb.isNull(root.get("partnerId"))));
+                }
                 String digits = term.replaceAll("[^0-9]", "");
                 if (digits.length() >= 4) {
                     any.add(VoucherSearchColumn.ASSIGNEE_PHONE.like(root, cb, contains(digits)));
@@ -1452,8 +1517,12 @@ public class ReportingService {
                 && v.getStatus() != Voucher.Status.REDEEMED
                 && v.getStatus() != Voucher.Status.REVOKED
                 && v.getStatus() != Voucher.Status.EXPIRED;
+        // A partner voucher's code reaches SUPER_ADMIN only; everyone else gets
+        // its last 4 (FC-79, owner decision 2026-12-08). Rows, detail and CSV
+        // all come through here, so they cannot disagree.
+        boolean codeWithheld = PartnerVoucherCodes.withheld(v.getPartnerId(), v.getAssigneePhone());
         return new VoucherDetail(
-                v.getId(), v.getCode(), v.getStatus() == null ? null : v.getStatus().name(),
+                v.getId(), codeWithheld ? null : v.getCode(), v.getStatus() == null ? null : v.getStatus().name(),
                 v.getTenantId(),
                 v.getMerchantId(), merchantName,
                 v.getShopId(), shopName,
@@ -1473,7 +1542,8 @@ public class ReportingService {
                 (purchase == null ? VoucherReportFilters.PaymentMethod.FREE : purchase.method()).name(),
                 purchase == null ? null : purchase.orderRef(),
                 v.getRemainingBalance(),
-                v.getRedeemScope() == null ? null : v.getRedeemScope().name());
+                v.getRedeemScope() == null ? null : v.getRedeemScope().name(),
+                codeWithheld ? PartnerVoucherCodes.last4(v.getCode()) : null);
     }
 
     /** How one voucher was paid for, read from its purchase order. */
@@ -1534,7 +1604,7 @@ public class ReportingService {
                     + "voucherType,faceValue,currency,usesRemaining,deliveryChannel,campaignSource,"
                     + "issuedAt,deliveredAt,viewedAt,redeemedAt,expiresAt,expired,redemptionCount,"
                     + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone,"
-                    + "paymentMethod,orderRef,remainingBalance,redeemScope\n";
+                    + "paymentMethod,orderRef,remainingBalance,redeemScope,codeLast4\n";
 
     /**
      * CSV export — one fully-detailed row per voucher. {@code level} selects the
@@ -1669,7 +1739,12 @@ public class ReportingService {
                         .append(csvField(d.paymentMethod())).append(',')
                         .append(csvField(d.orderRef())).append(',')
                         .append(csvField(d.remainingBalance())).append(',')
-                        .append(csvField(d.redeemScope()))
+                        .append(csvField(d.redeemScope())).append(',')
+                        // FC-79: a partner voucher's last 4 where its code is withheld,
+                        // blank otherwise. Appended LAST, like every column since V56.
+                        // Written "****0053" so a spreadsheet keeps it as text (a bare
+                        // 0053 loses its zeros, the same reason the code is grouped).
+                        .append(csvField(d.codeLast4() == null ? null : "****" + d.codeLast4()))
                         .append('\n');
             }
             write(out, sb);

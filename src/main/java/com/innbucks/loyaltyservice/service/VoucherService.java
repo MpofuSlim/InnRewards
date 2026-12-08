@@ -22,6 +22,7 @@ import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.CryptoSigner;
+import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
 import com.innbucks.loyaltyservice.util.MsisdnMasking;
 import com.innbucks.loyaltyservice.util.AfterCommit;
@@ -2242,8 +2243,18 @@ public class VoucherService {
                 .map(VoucherService::toResponse);
     }
 
+    /**
+     * The one mapper from a voucher to the API's shape. A PARTNER voucher's code
+     * is withheld here from every caller but SUPER_ADMIN and the holder on their
+     * own customer session, who gets its last 4 instead (FC-79, owner decision
+     * 2026-12-08): every read that lists or returns a voucher comes through this
+     * method, so none can show the code by forgetting to hide it. An ordinary
+     * voucher maps exactly as before. The partner's own surfaces read the code
+     * from the entity, never from here.
+     */
     public static Dtos.VoucherResponse toResponse(Voucher v) {
-        return new Dtos.VoucherResponse(v.getId(), v.getCode(), v.getStatus().name(),
+        boolean codeWithheld = PartnerVoucherCodes.withheld(v.getPartnerId(), v.getAssigneePhone());
+        return new Dtos.VoucherResponse(v.getId(), codeWithheld ? null : v.getCode(), v.getStatus().name(),
                 v.getVoucherType() == null ? null : v.getVoucherType().name(),
                 v.getMerchantId(), v.getShopId(),
                 v.getBatchId(), v.getCampaignSource(),
@@ -2256,6 +2267,7 @@ public class VoucherService {
                 v.getRedeemedAt(), v.getTransferredAt(), v.getExpiresAt(),
                 v.getTransferredFromUserId(), v.getTransferredFromPhone(),
                 v.getRemainingBalance(), v.getTenantId(),
-                v.getRedeemScope() == null ? null : v.getRedeemScope().name());
+                v.getRedeemScope() == null ? null : v.getRedeemScope().name(),
+                codeWithheld ? PartnerVoucherCodes.last4(v.getCode()) : null);
     }
 }

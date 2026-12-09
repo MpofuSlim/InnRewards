@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.ExchangeRate;
@@ -123,6 +124,7 @@ public class ExchangeRateController {
                                     { "code": "403 FORBIDDEN", "message": "You don't have permission to do that.", "data": null }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.ExchangeRateResponse>> setPlatformRate(
             @Valid @RequestBody Dtos.ExchangeRateRequest req) {
         ExchangeRate saved = fx.setRate(null, req.currency(), req.ratePerUsd(), req.effectiveFrom(),
@@ -186,6 +188,7 @@ public class ExchangeRateController {
                                     { "code": "403 FORBIDDEN", "message": "You don't have permission to do that.", "data": null }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.TENANT_LEVEL)
     public ResponseEntity<ApiResult<Dtos.ExchangeRateResponse>> setTenantOverride(
             @Valid @RequestBody Dtos.ExchangeRateRequest req) {
         UUID tenantId = tenantContext.requireTenantId();
@@ -249,6 +252,7 @@ public class ExchangeRateController {
                                     { "code": "403 FORBIDDEN", "message": "You don't have permission to do that.", "data": null }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.TENANT_LEVEL)
     public ResponseEntity<ApiResult<Dtos.ExchangeRateResponse>> clearTenantOverride(
             @RequestParam("currency") String currency,
             @RequestParam(value = "effectiveFrom", required = false)
@@ -305,6 +309,7 @@ public class ExchangeRateController {
                                     }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.SAME_FOR_EVERY_CALLER)
     public ResponseEntity<ApiResult<Dtos.ExchangeRateResponse>> current(
             @RequestParam("currency") String currency) {
         return ResponseEntity.ok(ApiResult.ok("Current exchange rate",
@@ -354,6 +359,7 @@ public class ExchangeRateController {
                                     }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<List<Dtos.ExchangeRateResponse>>> history(
             @RequestParam("currency") String currency) {
         List<Dtos.ExchangeRateResponse> out = fx.history(currency).stream()

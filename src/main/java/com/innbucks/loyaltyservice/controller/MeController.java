@@ -434,7 +434,7 @@ public class MeController {
      * gets the same 400 as one with no phone at all.
      */
     private static String requirePhone() {
-        String phone = CallerDetails.currentProvenPhone();
+        String phone = com.innbucks.loyaltyservice.security.AccessPolicy.ownedPhone();
         if (phone == null || phone.isBlank()) {
             throw LoyaltyException.badRequest("NO_PHONE_CLAIM",
                     "/me endpoints require a customer session with a phoneNumber claim");

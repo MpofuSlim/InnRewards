@@ -28,7 +28,6 @@ import com.innbucks.loyaltyservice.repository.TenantRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import com.innbucks.loyaltyservice.repository.VoucherTemplateRepository;
-import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import jakarta.persistence.criteria.Predicate;
@@ -340,16 +339,7 @@ public class ReportingService {
      *  read-only platform access included (on a GET/HEAD, like
      *  {@code MerchantAuthz.readableMerchants}). */
     private boolean callerMaySeeMerchant(Merchant m) {
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_TENANT_ADMIN", "ROLE_PLATFORM_ADMIN")
-                || ReportsPermissions.readsOnThisRequest()) {
-            return true;
-        }
-        UUID scopedMerchant = CallerDetails.currentMerchantId();   // SHOP_ADMIN / SHOP_USER
-        if (scopedMerchant != null) {
-            return scopedMerchant.equals(m.getId());
-        }
-        UUID callerOrganization = CallerDetails.currentOrganizationId();   // MERCHANT_ADMIN
-        return callerOrganization != null && callerOrganization.equals(m.getOrganizationId());
+        return com.innbucks.loyaltyservice.security.AccessPolicy.mayReadMerchant(m);
     }
 
     /** One voucher's contribution to a fee estimate: when it happened and its face value. */
@@ -685,7 +675,7 @@ public class ReportingService {
      */
     private List<Dtos.FraudAttemptResponse> withCodesTheCallerMayRead(List<Dtos.FraudAttemptResponse> rows,
                                                                       Set<UUID> scope) {
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+        if (com.innbucks.loyaltyservice.security.AccessPolicy.seesEveryVoucherCode()) {
             return rows;
         }
         Set<String> codes = new java.util.HashSet<>();
@@ -705,7 +695,7 @@ public class ReportingService {
                     Object[] owner = ownerOf.get(row.voucherCode());
                     if (owner != null && owner[2] != null) {
                         // Its last 4 only for that merchant's own staff (FC-79 follow-up).
-                        return row.withCodeReplacedBy(PartnerVoucherCodes.last4Shown(scope, (UUID) owner[1])
+                        return row.withCodeReplacedBy(com.innbucks.loyaltyservice.security.AccessPolicy.partnerLast4Shown(scope, (UUID) owner[1])
                                 ? PartnerVoucherCodes.last4(row.voucherCode()) : null);
                     }
                     if (scope == null) return row;
@@ -1293,7 +1283,7 @@ public class ReportingService {
         // 2026-12-08). With the last 4 in hand, a substring search would rebuild
         // the rest a digit at a time, so for everyone else the code search skips
         // partner vouchers.
-        boolean searchPartnerCodes = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN");
+        boolean searchPartnerCodes = com.innbucks.loyaltyservice.security.AccessPolicy.seesEveryVoucherCode();
         return (root, query, cb) -> {
             if (f == null || f.isEmpty()) return cb.conjunction();
             List<Predicate> p = new ArrayList<>();
@@ -1716,7 +1706,7 @@ public class ReportingService {
                             .and(Sort.by(Sort.Direction.DESC, "id"))));
             StringBuilder sb = new StringBuilder();
             for (VoucherDetail row : enrich(page).getContent()) {
-                VoucherDetail shaped = PartnerVoucherCodes.last4Shown(last4Merchants, row.merchantId())
+                VoucherDetail shaped = com.innbucks.loyaltyservice.security.AccessPolicy.partnerLast4Shown(last4Merchants, row.merchantId())
                         ? row : row.withoutLast4();
                 VoucherDetail d = withholdCodes ? shaped.withoutCode() : shaped;
                 sb.append(csvField(d.id())).append(',')

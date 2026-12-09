@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.PartnerMoneyDtos;
 import com.innbucks.loyaltyservice.security.CallerDetails;
@@ -239,6 +240,7 @@ public class PartnerVoucherMoneyController {
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(value = FORBIDDEN_403)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<PartnerMoneyDtos.PlatformStatement>> platformStatement(
             @Parameter(description = "First day (UTC), inclusive. Default: the first of the month of `to`.")
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
@@ -265,6 +267,7 @@ public class PartnerVoucherMoneyController {
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(value = FORBIDDEN_403)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<PartnerMoneyDtos.ReconciliationView>> reconciliation(
             @Parameter(description = "How many runs, newest first (1 to 100, default 7).")
             @RequestParam(defaultValue = "7") int limit) {
@@ -292,6 +295,7 @@ public class PartnerVoucherMoneyController {
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(value = FORBIDDEN_403)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<PartnerMoneyDtos.ReconciliationRun>> runNow() {
         String who = CallerDetails.currentEmail();
         if (who == null) {

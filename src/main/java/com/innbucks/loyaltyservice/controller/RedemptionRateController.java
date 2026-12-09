@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.RedemptionRate;
@@ -92,6 +93,7 @@ public class RedemptionRateController {
                                     { "code": "403 FORBIDDEN", "message": "Access is denied", "data": null }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.RedemptionRateResponse>> setRate(
             @Valid @RequestBody Dtos.RedemptionRateRequest req) {
         RedemptionRate saved = rateService.setRate(req.pointsPerUnit(), req.currency(),
@@ -137,6 +139,7 @@ public class RedemptionRateController {
                                     }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.SAME_FOR_EVERY_CALLER)
     public ResponseEntity<ApiResult<Dtos.RedemptionRateResponse>> current(
             @RequestParam(value = "currency", required = false, defaultValue = "USD") String currency) {
         return ResponseEntity.ok(ApiResult.ok("Current redemption rate",
@@ -180,6 +183,7 @@ public class RedemptionRateController {
                                     }
                                     """)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<List<Dtos.RedemptionRateResponse>>> history(
             @RequestParam(value = "currency", required = false, defaultValue = "USD") String currency) {
         List<Dtos.RedemptionRateResponse> out = rateService.history(currency).stream()

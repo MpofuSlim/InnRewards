@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -154,6 +155,7 @@ public class TenantController {
             )
     })
     @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.TenantResponse>> create(
             @Valid @RequestBody Dtos.TenantRequest req,
             org.springframework.security.core.Authentication authentication) {
@@ -212,6 +214,7 @@ public class TenantController {
     // white-label roster); a merchant/shop admin must not enumerate other tenants.
     // Non-operators discover the tenants they belong to via GET /loyalty/tenants/me.
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<PageResponse<Dtos.TenantResponse>>> list(@ParameterObject Pageable pageable) {
         log.info("GET /loyalty/tenants (listing all tenants)");
         PageResponse<Dtos.TenantResponse> data = PageResponse.from(tenantService.list(pageable));
@@ -250,6 +253,7 @@ public class TenantController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','EVENT_ORGANIZER','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck("Lists the caller's own tenants, by the token's userId and email (SUPER_ADMIN and read-only access: all). Self-scoped.")
     public ResponseEntity<ApiResult<java.util.List<Dtos.TenantResponse>>> mine(
             org.springframework.security.core.Authentication authentication) {
         UUID callerId = com.innbucks.loyaltyservice.security.CallerDetails.currentUserId();
@@ -309,6 +313,7 @@ public class TenantController {
             )
     })
     @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.TenantResponse>> suspend(@PathVariable UUID id) {
         log.info("POST /loyalty/tenants/{}/suspend", id);
         Dtos.TenantResponse data = tenantService.suspend(id);
@@ -367,6 +372,7 @@ public class TenantController {
                                     """)))
     })
     @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.TenantResponse>> setVoucherRedeemScope(
             @PathVariable UUID id, @Valid @RequestBody Dtos.VoucherRedeemScopeRequest body) {
         log.info("PUT /loyalty/tenants/{}/voucher-redeem-scope scope={}", id, body.scope());
@@ -416,6 +422,7 @@ public class TenantController {
             )
     })
     @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.TenantResponse>> activate(@PathVariable UUID id) {
         log.info("POST /loyalty/tenants/{}/activate", id);
         Dtos.TenantResponse data = tenantService.activate(id);
@@ -491,6 +498,7 @@ public class TenantController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','EVENT_ORGANIZER','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck("Tenant roster: requireMemberOrSuperAdmin checks the caller belongs to the named tenant. Tenant-level, no merchant acted on.")
     public ResponseEntity<ApiResult<java.util.List<Dtos.TenantMemberResponse>>> members(
             @PathVariable UUID id,
             org.springframework.security.core.Authentication authentication) {
@@ -541,6 +549,7 @@ public class TenantController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','EVENT_ORGANIZER','SUPER_ADMIN')")
+    @NoResourceCheck("Removes the caller's OWN membership rows, keyed by the token's userId and email: self-scoped.")
     public ResponseEntity<ApiResult<Void>> leave(
             @PathVariable UUID id,
             org.springframework.security.core.Authentication authentication) {

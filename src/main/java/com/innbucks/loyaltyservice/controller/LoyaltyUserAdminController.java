@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.security.TenantContext;
@@ -108,6 +109,7 @@ public class LoyaltyUserAdminController {
                                       "data": null
                                     }""")))
     })
+    @NoResourceCheck(value = "TODO: tenant-wide. Any MERCHANT_ADMIN member of the tenant (of any business in it) may lift a fraud hold on any of its accounts: a loyalty account belongs to the tenant, not a merchant, and nothing binds it to the caller's business.", knownGap = true)
     public ResponseEntity<ApiResult<Dtos.UserResponse>> unblock(@PathVariable UUID userId) {
         UUID tenantId = tenantContext.requireTenantId();
         var user = users.unblock(tenantId, userId);

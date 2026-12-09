@@ -10,7 +10,9 @@ import org.springframework.stereotype.Component;
 import java.util.UUID;
 
 /**
- * Object-level authorization for merchant-scoped actions.
+ * Object-level authorization for merchant-scoped actions: LOADS the merchant
+ * or shop (and gives the tenant-scoped 404); the rule it then applies is
+ * {@link AccessPolicy}'s, the one place every per-resource rule lives.
  *
  * <p>Tenant membership ({@link TenantContext}) proves the caller belongs to the
  * tenant, but NOT that they may act on a specific merchant within it — a tenant
@@ -70,27 +72,9 @@ public class MerchantAuthz {
                 .filter(m -> m.getTenantId().equals(tenantId))
                 .orElseThrow(() -> LoyaltyException.notFound("merchant"));
 
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
-            return merchant;
-        }
-
-        // SHOP_ADMIN / SHOP_USER are pinned to the single merchant in their token.
-        UUID scopedMerchant = CallerDetails.currentMerchantId();
-        if (scopedMerchant != null) {
-            if (scopedMerchant.equals(merchantId)) {
-                return merchant;
-            }
-            throw notOwner();
-        }
-
-        // MERCHANT_ADMIN: ownership is the organization. Both sides must be
-        // present — a null on either (a caller with no loyalty organization, or
-        // an unstamped merchant) is a refusal, never a match.
-        UUID callerOrganization = CallerDetails.currentOrganizationId();
-        if (callerOrganization != null && callerOrganization.equals(merchant.getOrganizationId())) {
-            return merchant;
-        }
-        throw notOwner();
+        // The rule lives in AccessPolicy; this method loads and tenant-checks.
+        AccessPolicy.requireActsOnMerchant(merchant);
+        return merchant;
     }
 
     /**
@@ -116,19 +100,11 @@ public class MerchantAuthz {
                 .filter(s -> s.getTenantId().equals(tenantId))
                 .orElseThrow(() -> LoyaltyException.notFound("shop"));
 
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+        // AccessPolicy: SUPER_ADMIN or the token's own shop pass, another shop
+        // pin is NOT_SHOP_MEMBER, no shop pin hands the decision to the merchant.
+        if (AccessPolicy.shopPinAdmits(shop)) {
             return shop;
         }
-
-        // SHOP_ADMIN / SHOP_USER: pinned to the single outlet in their token.
-        UUID scopedShop = CallerDetails.currentShopId();
-        if (scopedShop != null) {
-            if (scopedShop.equals(shopId)) {
-                return shop;
-            }
-            throw notShopMember();
-        }
-
         // MERCHANT_ADMIN (no shop claim): allowed iff they administer the shop's
         // owning merchant. Reuses the merchant-ownership check (throws if not).
         requireCallerAdministersMerchant(tenantId, shop.getMerchantId());
@@ -146,7 +122,7 @@ public class MerchantAuthz {
      * what a write means, and a reader must fail it.
      */
     public Merchant requireCallerMayReadMerchant(UUID tenantId, UUID merchantId) {
-        if (merchantId != null && ReportsPermissions.readsOnThisRequest()) {
+        if (merchantId != null && AccessPolicy.readsAnyMerchantOnThisRequest()) {
             // Same tenant-scoped 404 as the write-side check: a merchant in
             // another tenant is absent, never confirmed by a 403.
             return merchants.findById(merchantId)
@@ -161,7 +137,7 @@ public class MerchantAuthz {
      * {@link #requireCallerMayReadMerchant}.
      */
     public Shop requireCallerMayReadShop(UUID tenantId, UUID shopId) {
-        if (shopId != null && ReportsPermissions.readsOnThisRequest()) {
+        if (shopId != null && AccessPolicy.readsAnyMerchantOnThisRequest()) {
             return shops.findById(shopId)
                     .filter(s -> s.getTenantId().equals(tenantId))
                     .orElseThrow(() -> LoyaltyException.notFound("shop"));
@@ -184,7 +160,7 @@ public class MerchantAuthz {
      * sibling merchant's figures in the tenant.
      */
     public java.util.Set<UUID> readableMerchants(UUID tenantId) {
-        if (readsEveryMerchant()) {
+        if (AccessPolicy.readsEveryMerchant()) {
             return null;
         }
         java.util.Set<UUID> ids = new java.util.LinkedHashSet<>();
@@ -202,29 +178,6 @@ public class MerchantAuthz {
      * their token, MERCHANT_ADMIN the merchants their organization owns.
      */
     public boolean callerMayRead(Merchant m) {
-        if (readsEveryMerchant()) {
-            return true;
-        }
-        UUID scopedMerchant = CallerDetails.currentMerchantId();
-        if (scopedMerchant != null) {
-            return scopedMerchant.equals(m.getId());
-        }
-        UUID callerOrganization = CallerDetails.currentOrganizationId();
-        return callerOrganization != null && callerOrganization.equals(m.getOrganizationId());
-    }
-
-    private static boolean readsEveryMerchant() {
-        return CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_TENANT_ADMIN", "ROLE_PLATFORM_ADMIN")
-                || ReportsPermissions.readsOnThisRequest();
-    }
-
-    private static LoyaltyException notOwner() {
-        return LoyaltyException.forbidden("NOT_MERCHANT_OWNER",
-                "You can only act on merchants you administer.");
-    }
-
-    private static LoyaltyException notShopMember() {
-        return LoyaltyException.forbidden("NOT_SHOP_MEMBER",
-                "You can only access shops you are assigned to.");
+        return AccessPolicy.mayReadMerchant(m);
     }
 }

@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -296,6 +297,7 @@ public class RuleController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','TENANT_ADMIN','PLATFORM_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(value = "TODO: tenant-wide. Lists every rule of the tenant, every merchant's, to a MERCHANT_ADMIN or SHOP_ADMIN; not narrowed to the caller's merchants (CLAUDE.md 2026-09-30).", knownGap = true)
     public ResponseEntity<ApiResult<PageResponse<LoyaltyRule>>> list(@ParameterObject Pageable pageable) {
         PageResponse<LoyaltyRule> data = PageResponse.from(
                 rules.listRules(tenantContext.requireTenantId(), pageable));
@@ -536,6 +538,7 @@ public class RuleController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','TENANT_ADMIN','PLATFORM_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(value = "TODO: tenant-wide. Lists every campaign of the tenant, every merchant's, to a MERCHANT_ADMIN or SHOP_ADMIN; not narrowed to the caller's merchants (CLAUDE.md 2026-09-30).", knownGap = true)
     public ResponseEntity<ApiResult<PageResponse<Campaign>>> listCampaigns(@ParameterObject Pageable pageable) {
         PageResponse<Campaign> data = PageResponse.from(
                 rules.listCampaigns(tenantContext.requireTenantId(), pageable));

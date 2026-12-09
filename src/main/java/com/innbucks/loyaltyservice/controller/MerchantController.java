@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -350,6 +351,7 @@ public class MerchantController {
                     description = "Caller may not audit this tenant")
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','TENANT_ADMIN','PLATFORM_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(value = "TODO: tenant-wide. Lists every merchant of the tenant with free fees to a MERCHANT_ADMIN of any business in it; not narrowed to the caller's merchants (the un-narrowed lists, CLAUDE.md 2026-09-30).", knownGap = true)
     public ResponseEntity<ApiResult<Dtos.ZeroFeeAudit>> feeAudit() {
         return ResponseEntity.ok(ApiResult.ok("Zero-fee audit complete",
                 merchants.auditZeroFeeMerchants(tenantContext.requireTenantId())));
@@ -412,6 +414,7 @@ public class MerchantController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(value = "TODO: tenant-wide. Lists every merchant of the tenant to a MERCHANT_ADMIN or SHOP_ADMIN; not narrowed to the caller's merchants (the un-narrowed lists, CLAUDE.md 2026-09-30).", knownGap = true)
     public ResponseEntity<ApiResult<PageResponse<Dtos.MerchantResponse>>> list(
             @ParameterObject Pageable pageable) {
         PageResponse<Dtos.MerchantResponse> data = PageResponse.from(

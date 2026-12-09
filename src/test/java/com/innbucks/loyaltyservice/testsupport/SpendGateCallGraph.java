@@ -453,6 +453,62 @@ public final class SpendGateCallGraph {
         return out;
     }
 
+    /**
+     * Keys of every method that can reach a method of {@code owner} carrying the
+     * annotation {@code annotationDescriptor} (those methods included). Edges are
+     * every call, lambda creation and supertype-to-override link, with no scope
+     * exception: the question is only "is the method reachable at all". Used by
+     * {@code AuthorizationPolicyEnforcementTest} with {@code AccessPolicy.Decision}.
+     */
+    public Set<String> reachingMethodsAnnotated(String owner, String annotationDescriptor) {
+        Map<String, Set<String>> callers = new HashMap<>();
+        for (ClassInfo c : classes.values()) {
+            for (MethodInfo m : c.methods.values()) {
+                for (Call call : m.calls) {
+                    MethodInfo target = resolve(call.owner(), call.name(), call.desc());
+                    if (target != null) {
+                        callers.computeIfAbsent(target.key(), k -> new HashSet<>()).add(m.key());
+                    }
+                }
+                if (!m.name.startsWith("<")) {
+                    List<String> supers = new ArrayList<>(List.of(c.interfaces));
+                    if (c.superName != null) {
+                        supers.add(c.superName);
+                    }
+                    for (String s : supers) {
+                        MethodInfo sm = resolve(s, m.name, m.desc);
+                        if (sm != null) {
+                            callers.computeIfAbsent(m.key(), k -> new HashSet<>()).add(sm.key());
+                        }
+                    }
+                }
+            }
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        Deque<String> work = new ArrayDeque<>(annotatedMethods(owner, annotationDescriptor));
+        while (!work.isEmpty()) {
+            String k = work.poll();
+            if (seen.add(k)) {
+                work.addAll(callers.getOrDefault(k, Set.of()));
+            }
+        }
+        return seen;
+    }
+
+    /** Keys of the methods of {@code owner} carrying {@code annotationDescriptor}. */
+    public Set<String> annotatedMethods(String owner, String annotationDescriptor) {
+        Set<String> out = new TreeSet<>();
+        ClassInfo c = classes.get(owner);
+        if (c != null) {
+            for (MethodInfo m : c.methods.values()) {
+                if (m.annotations.contains(annotationDescriptor)) {
+                    out.add(m.key());
+                }
+            }
+        }
+        return out;
+    }
+
     /** True when the named method (any descriptor) reaches the gate. */
     public boolean reachesGate(String owner, String name) {
         return reachesGate().stream().anyMatch(k -> k.startsWith(owner + "." + name + "("));

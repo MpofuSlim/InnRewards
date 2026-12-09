@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -250,6 +251,7 @@ public class PublicTestController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404", description = "Public test endpoints are disabled on this cell")
     })
+    @NoResourceCheck(NoResourceCheck.PUBLIC_STAGING)
     public ResponseEntity<ApiResult<PublicWalletResponse>> wallet(
             @Parameter(description = "Customer phone in E.164 form", example = "+263771234567")
             @PathVariable String phoneNumber) {
@@ -291,6 +293,7 @@ public class PublicTestController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404", description = "Public test endpoints are disabled on this cell")
     })
+    @NoResourceCheck(NoResourceCheck.PUBLIC_STAGING)
     public ResponseEntity<ApiResult<PageResponse<Dtos.TransactionResponse>>> transactionsByPhone(
             @Parameter(description = "Customer phone in E.164 form", example = "+263771234567")
             @PathVariable String phoneNumber,
@@ -321,6 +324,7 @@ public class PublicTestController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404", description = "Public test endpoints are disabled on this cell")
     })
+    @NoResourceCheck(NoResourceCheck.PUBLIC_STAGING)
     public ResponseEntity<ApiResult<PageResponse<Dtos.VoucherResponse>>> vouchersByPhone(
             @Parameter(description = "Customer phone in E.164 form", example = "+263771234567")
             @PathVariable String phoneNumber,

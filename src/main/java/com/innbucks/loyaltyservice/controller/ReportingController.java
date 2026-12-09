@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -153,6 +154,7 @@ public class ReportingController {
             )
     })
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<Dtos.OperatorDashboard>> operator() {
         Dtos.OperatorDashboard data = reporting.operator();
         return ResponseEntity.ok(ApiResult.ok("Operator dashboard retrieved successfully", data));
@@ -897,6 +899,7 @@ public class ReportingController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
+    @NoResourceCheck(value = "TODO: customer-level read across the tenant: a merchant or shop admin of any business in it reads the customer's points activity; not narrowed to the caller's merchants (CLAUDE.md 2026-09-30).", knownGap = true)
     public ResponseEntity<ApiResult<Dtos.PointsReport>> pointsForUser(
             @PathVariable UUID userId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
@@ -968,6 +971,7 @@ public class ReportingController {
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
+    @NoResourceCheck(value = "TODO: customer-level read across the tenant: a merchant or shop admin of any business in it reads the customer's points activity; not narrowed to the caller's merchants (CLAUDE.md 2026-09-30).", knownGap = true)
     public ResponseEntity<ApiResult<Dtos.PointsReport>> pointsForUserByPhone(
             @PathVariable String phone,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
@@ -1404,6 +1408,7 @@ public class ReportingController {
                             }))
     })
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<VoucherReport>> vouchersOperator(
             @RequestParam(required = false) Voucher.Status status,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
@@ -1706,6 +1711,7 @@ public class ReportingController {
                                     + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone,"
                                     + "paymentMethod,orderRef,remainingBalance,redeemScope,codeLast4\\n"))))
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public void vouchersExportOperator(
             @RequestParam(required = false) Voucher.Status status,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,

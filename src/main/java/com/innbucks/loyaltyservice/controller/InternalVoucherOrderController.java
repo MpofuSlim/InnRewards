@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.service.VoucherPurchaseService;
 import com.innbucks.loyaltyservice.service.VoucherPurchaseService.InternalOrderView;
@@ -37,6 +38,7 @@ import java.util.Map;
  * DECIMAL major units here — payment-service's gateway is the major↔minor
  * conversion point, per its OrderGateway contract.
  */
+@NoResourceCheck(NoResourceCheck.INTERNAL)
 @RestController
 @RequestMapping("/loyalty/internal/voucher-orders")
 @Slf4j

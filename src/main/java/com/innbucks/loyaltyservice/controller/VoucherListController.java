@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.VoucherListDtos;
 import com.innbucks.loyaltyservice.security.TenantContext;
@@ -301,6 +302,7 @@ public class VoucherListController {
                             examples = @ExampleObject(name = "Template", value = VoucherListCsv.TEMPLATE)))
     })
     @PreAuthorize(ROLES)
+    @NoResourceCheck("Static CSV template: carries no data.")
     public ResponseEntity<byte[]> template() {
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"voucher-list-template.csv\"")

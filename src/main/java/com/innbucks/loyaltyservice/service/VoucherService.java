@@ -20,6 +20,7 @@ import com.innbucks.loyaltyservice.repository.LoyaltyUserRepository;
 import com.innbucks.loyaltyservice.repository.VoucherBatchRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
+import com.innbucks.loyaltyservice.security.AccessPolicy;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.CryptoSigner;
 import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
@@ -1137,34 +1138,14 @@ public class VoucherService {
      * staff is refused {@code NOT_VOUCHER_OWNER}.
      */
     private boolean callerMayMarkViewed(Voucher v) {
-        // The holder first, whatever else the token carries — resolved via
-        // holderPhone, not read off the raw assigneePhone column, for the same
-        // reason as the redeem-side check: a voucher assigned to a user with a
-        // BLANK phone column (or a legacy row with a null one) has a holder that
-        // only holderPhone can see, and comparing a live phone claim against ""
-        // locked that holder out of viewing and transferring their own voucher.
-        // Pinned by VoucherHolderResolutionTest — reverting this line to the raw
-        // column reddens it. The caller's PROVEN phone (FC-77): a token whose
-        // phone nobody proved holds no voucher. A null caller phone and a
-        // holder-less voucher both fail here, the latter through equals(null).
-        // Not Objects.equals, which would pass two nulls.
-        String callerPhone = CallerDetails.currentProvenPhone();
-        if (callerPhone != null && callerPhone.equals(holderPhone(v))) {
-            return true;
-        }
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
-            return true;
-        }
-        if (CallerDetails.hasAnyRole("ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER")) {
-            // A partner voucher is the holder's and SUPER_ADMIN's alone (FC-79):
-            // even its escrow merchant's staff never handle it.
-            if (v.getPartnerId() != null || v.getMerchantId() == null) {
-                return false;
-            }
-            return callerAdministers(v.getTenantId(), v.getMerchantId());
-        }
-        throw LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
-                "you can only act on your own vouchers");
+        // The rule is AccessPolicy's: the holder first, whatever else the token
+        // carries, resolved via holderPhone (not the raw assigneePhone column:
+        // a voucher assigned to a user with a BLANK or null phone column has a
+        // holder only holderPhone can see; pinned by VoucherHolderResolutionTest),
+        // then SUPER_ADMIN, then staff of the voucher's own merchant. The
+        // holder is resolved only for a caller with a proven phone, as before.
+        return AccessPolicy.mayMarkVoucherViewed(() -> holderPhone(v), v.getPartnerId(), v.getMerchantId(),
+                merchantId -> callerAdministers(v.getTenantId(), merchantId));
     }
 
     /** {@code MerchantAuthz.requireCallerAdministersMerchant} as a yes/no. Never throws. */
@@ -1196,27 +1177,10 @@ public class VoucherService {
      * </ul>
      */
     private boolean requireCallerMayTransferVoucher(UUID tenantId, Voucher v) {
-        // The PROVEN phone (FC-77). With the raw claim, a merchant admin who made
-        // a SHOP_ADMIN on a customer's number passed here as the HOLDER — no
-        // merchant pin, no STAFF_RECIPIENT guard — and moved the voucher.
-        String callerPhone = CallerDetails.currentProvenPhone();
-        if (callerPhone != null && callerPhone.equals(holderPhone(v))) {
-            return false;
-        }
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN")) {
-            if (v.getMerchantId() != null) {
-                merchantAuthz.requireCallerAdministersMerchant(tenantId, v.getMerchantId());
-            } else if (!CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
-                // No merchant to pin the admin to. Only a platform operator may
-                // act on such a row, the same fail-closed rule MerchantAuthz
-                // applies to a merchant no organization owns.
-                throw LoyaltyException.forbidden("NOT_MERCHANT_OWNER",
-                        "You can only act on merchants you administer.");
-            }
-            return true;
-        }
-        throw LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
-                "you can only act on your own vouchers");
+        // AccessPolicy: the holder by PROVEN phone (FC-77), else SUPER_ADMIN /
+        // MERCHANT_ADMIN / SHOP_ADMIN pinned to the voucher's merchant.
+        return AccessPolicy.voucherTransferIsByStaff(() -> holderPhone(v), v.getMerchantId(),
+                merchantId -> merchantAuthz.requireCallerAdministersMerchant(tenantId, merchantId));
     }
 
     /**
@@ -1504,28 +1468,19 @@ public class VoucherService {
         // assigneePhone column: a voucher issued by assignedUserId alone has a
         // null column, and comparing a live phone claim against null refused the
         // voucher to the very customer it had just been delivered to.
-        boolean staffCaller = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN",
-                "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER");
-        if (CallerDetails.hasAnyRole("ROLE_CUSTOMER") && !staffCaller) {
-            // PROVEN, not the raw claim (FC-77): a token mixing CUSTOMER with
-            // another role proves no phone, so it is refused here like any
-            // non-holder.
-            String callerPhone = CallerDetails.currentProvenPhone();
-            String holder = holderPhone(v);
-            // A voucher with NO holder (bulk stock) refuses a customer bearer too,
-            // via equals(null) being false — resolving the holder must not turn
-            // "nobody owns this" into "everybody owns this". Do NOT rewrite this
-            // as Objects.equals(callerPhone, holder): that is TRUE for two nulls
-            // and would hand unassigned stock to any caller with no phone claim.
-            if (callerPhone == null || !callerPhone.equals(holder)) {
-                rejectRedemption(v, merchantId, req, "not voucher assignee");
-                recordAttempt(tenantId, req, merchantId, v.getCode(),
-                        FraudAttempt.Reason.NOT_ASSIGNEE, "customer redeem of unassigned voucher");
-                // Someone else's code: a counted guess for the redeem lockout.
-                // Same status, code and message as before.
-                throw VoucherCodeGuessException.from(LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
-                        "This voucher isn't assigned to you."));
-            }
+        boolean staffCaller = AccessPolicy.redeemsVoucherAsStaff();
+        // AccessPolicy: a CUSTOMER that is not staff may redeem only a voucher
+        // held on its PROVEN phone (FC-77; a token mixing CUSTOMER with another
+        // role proves no phone). A voucher with NO holder (bulk stock) refuses a
+        // customer bearer too: "nobody owns this" never becomes "everybody".
+        if (AccessPolicy.customerRedeemsAnotherHoldersVoucher(staffCaller, () -> holderPhone(v))) {
+            rejectRedemption(v, merchantId, req, "not voucher assignee");
+            recordAttempt(tenantId, req, merchantId, v.getCode(),
+                    FraudAttempt.Reason.NOT_ASSIGNEE, "customer redeem of unassigned voucher");
+            // Someone else's code: a counted guess for the redeem lockout.
+            // Same status, code and message as before.
+            throw VoucherCodeGuessException.from(LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
+                    "This voucher isn't assigned to you."));
         }
 
         // A partner binds the use to the verified phone of the customer's

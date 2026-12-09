@@ -7,7 +7,6 @@ import com.innbucks.loyaltyservice.entity.LoyaltyRule;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.CampaignRepository;
 import com.innbucks.loyaltyservice.repository.LoyaltyRuleRepository;
-import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.FeesPermissions;
 import com.innbucks.loyaltyservice.security.MerchantAuthz;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
@@ -23,29 +22,6 @@ import java.util.UUID;
 @Service
 @Transactional
 public class RuleAdminService {
-
-    /**
-     * Roles that oversee an entire tenant — every merchant in it, plus the
-     * tenant-wide GLOBAL rule. A caller outside this set is a single-merchant
-     * principal (MERCHANT_ADMIN / SHOP_ADMIN) and is confined to the merchant it
-     * administers.
-     */
-    private static final String[] TENANT_LEVEL_ROLES =
-            {"ROLE_SUPER_ADMIN", "ROLE_PLATFORM_ADMIN", "ROLE_TENANT_ADMIN"};
-
-    /**
-     * Who may write the tenant STANDARD (the global rule and global campaigns):
-     * the tenant-level roles plus MERCHANT_ADMIN. Owner decision (2026-10-08):
-     * the tenant is the BRAND (e.g. Simbisa), and its merchant admin runs every
-     * merchant under it (Chicken Inn, Pizza Inn) — one business per tenant. So
-     * that merchant admin sets the brand's standard. Nothing in the
-     * fleet mints TENANT_ADMIN or PLATFORM_ADMIN, so without this only
-     * SUPER_ADMIN could. Which tenant they write is still bounded by
-     * {@code TenantContext}'s membership check on {@code X-Tenant-Id}. A
-     * SHOP_ADMIN is not the tenant and stays refused.
-     */
-    private static final String[] TENANT_STANDARD_WRITERS =
-            {"ROLE_SUPER_ADMIN", "ROLE_PLATFORM_ADMIN", "ROLE_TENANT_ADMIN", "ROLE_MERCHANT_ADMIN"};
 
     private final LoyaltyRuleRepository rules;
     private final CampaignRepository campaigns;
@@ -85,7 +61,7 @@ public class RuleAdminService {
      *   <li><b>Global (merchantId == null)</b> — the tenant STANDARD every
      *       merchant inherits. Written by a tenant-level role or by the
      *       MERCHANT_ADMIN who runs the brand's merchants
-     *       ({@link #TENANT_STANDARD_WRITERS}; owner decision, 2026-10-08). A
+     *       ({@code AccessPolicy.writesTenantStandard}; owner decision, 2026-10-08). A
      *       SHOP_ADMIN is refused.</li>
      *   <li><b>Merchant-scoped</b> — a tenant-level role may act on any merchant
      *       in the tenant (existence + tenant checked); a single-merchant
@@ -101,7 +77,7 @@ public class RuleAdminService {
      */
     private void authorizeRuleScopeWrite(UUID tenantId, UUID merchantId) {
         if (merchantId == null) {
-            if (!CallerDetails.hasAnyRole(TENANT_STANDARD_WRITERS)) {
+            if (!com.innbucks.loyaltyservice.security.AccessPolicy.writesTenantStandard()) {
                 throw LoyaltyException.forbidden("GLOBAL_RULE_ROLE",
                         "Only the merchant admin who runs this tenant may create or change its "
                                 + "tenant-wide (global) rule or campaign. Specify a merchantId to "
@@ -109,7 +85,7 @@ public class RuleAdminService {
             }
             return;
         }
-        if (CallerDetails.hasAnyRole(TENANT_LEVEL_ROLES)) {
+        if (com.innbucks.loyaltyservice.security.AccessPolicy.actsOnEveryMerchantOfTheTenant()) {
             merchants.requireMerchant(tenantId, merchantId); // existence + tenant scope only
         } else {
             merchantAuthz.requireCallerAdministersMerchant(tenantId, merchantId);

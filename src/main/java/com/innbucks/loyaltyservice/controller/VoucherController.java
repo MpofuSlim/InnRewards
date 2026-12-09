@@ -1219,23 +1219,12 @@ public class VoucherController {
      * refused.
      */
     static PhoneVoucherView requireCallerMayListPhoneVouchers(String phoneNumber) {
-        // The caller's PROVEN phone (FC-77). A cashier's account phone is typed
-        // in by their supervisor, so "their own number" proves nothing: with the
-        // raw claim, a SHOP_USER made on a customer's number read that
-        // customer's live codes here.
-        String callerPhone = CallerDetails.currentProvenPhone();
-        if (callerPhone != null && callerPhone.equals(phoneNumber)) {
-            return PhoneVoucherView.WITH_CODES;
-        }
-        if (CallerDetails.hasAnyRole(
-                "ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN")) {
-            return PhoneVoucherView.WITH_CODES;
-        }
-        if (CallerDetails.hasAnyRole("ROLE_SHOP_USER")) {
-            return PhoneVoucherView.WITHOUT_CODES;
-        }
-        throw com.innbucks.loyaltyservice.exception.LoyaltyException.forbidden(
-                "NOT_PHONE_OWNER", "you can only view vouchers for your own phone");
+        // The rule is AccessPolicy's: the caller's PROVEN phone (FC-77), else
+        // the staff roles; a cashier's typed account phone proves nothing.
+        return switch (com.innbucks.loyaltyservice.security.AccessPolicy.phoneVoucherAccess(phoneNumber)) {
+            case WITH_CODES -> PhoneVoucherView.WITH_CODES;
+            case WITHOUT_CODES -> PhoneVoucherView.WITHOUT_CODES;
+        };
     }
 
     @GetMapping

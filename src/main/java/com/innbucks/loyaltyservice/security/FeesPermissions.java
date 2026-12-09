@@ -34,11 +34,11 @@ public final class FeesPermissions {
 
     /** True iff the current caller may set fees. */
     public static boolean callerMaySetFees() {
-        return CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", MANAGE);
+        return AccessPolicy.maySetFees();
     }
 
     /** True iff the caller is platform staff reading fees: may see who set them. */
     public static boolean callerSeesFeeAuthors() {
-        return callerMaySetFees() || ReportsPermissions.holdsRead();
+        return AccessPolicy.seesFeeAuthors();
     }
 }

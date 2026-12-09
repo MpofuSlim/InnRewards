@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.security.FeesPermissions;
@@ -71,6 +72,7 @@ public class FeeController {
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = TENANT_404)))
     })
+    @NoResourceCheck("InnBucks fee staff only (SUPER_ADMIN or loyalty-fees:manage; read-only access on a GET): InnBucks sets every tenant's fees. No per-merchant decision.")
     public ResponseEntity<ApiResult<Dtos.TenantFees>> tenant(@PathVariable UUID tenantId) {
         return ResponseEntity.ok(ApiResult.ok("Tenant fees", fees.tenantFees(tenantId)));
     }

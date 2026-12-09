@@ -634,6 +634,108 @@ and fails on a duplicate; it found two live ones (`VoucherController.redeem`,
 silently and why the checks above are worth the words. When you change a thrown
 code or message, grep the controllers for the old literal in the same commit.
 
+## Authorization goes through one policy (2026-12-09)
+
+> [!IMPORTANT]
+> **Every per-resource authorization rule lives in `security/AccessPolicy`, and
+> every HTTP handler either reaches one of its `@Decision` methods or carries
+> `@NoResourceCheck("<why>")`.** `AuthorizationPolicyEnforcementTest` fails the
+> build otherwise. No Jira ticket (owner decision, 2026-12-09).
+
+**Why.** Every hole of the 2026-12-08 review (FC-77 phone trust, FC-79 codes,
+FC-80 invoices, FC-82 purchases, FC-84 brand vouchers, FC-96 viewed marks and
+shops) was one endpoint forgetting an ownership check, or making it
+differently from its neighbours. The rules lived in `MerchantAuthz`,
+`UserService.requireCallerOwns*`, `VoucherService`'s private checks,
+`VoucherCodeVisibility`, `PartnerVoucherCodes`, `ReportsPermissions`,
+`FeesPermissions`, `ShopService`, `RuleAdminService`,
+`VoucherPurchaseService`, `MerchantService`, `SupportActivityService`,
+`PartnerVoucherService` and controller helpers.
+
+- **A move, not a rule change.** Every code, status, message and order of
+  checks is as it was; the old helpers keep their signatures and delegate
+  (`MerchantAuthz` still LOADS the merchant or shop and gives the
+  tenant-scoped 404, then applies `AccessPolicy.requireActsOnMerchant` /
+  `shopPinAdmits`; `UserService.requireCallerOwns` is
+  `AccessPolicy.requireOwnsWallet`; and so on). The whole existing suite
+  passes unchanged, the POS guide tests included.
+- **What lives where:** who the caller IS (roles, claims, the proven phone) is
+  `CallerDetails`; what the caller may DO to a resource is `AccessPolicy`;
+  loading the resource stays with whoever loads it; the endpoint's role gate is
+  its `@PreAuthorize`; tenant membership is `TenantContext`. The last two
+  answer no per-resource question, so neither counts as reaching the policy.
+- **Two markers on every public `AccessPolicy` method**: `@Decision` (an
+  access question: may act, may read, whose is it) and `@Redaction` (what of a
+  reached resource is shown: voucher codes, fee authors). A redaction runs in
+  the mappers every response goes through, so it never counts, and it may never
+  call a decision (the test checks: otherwise every handler returning a voucher
+  would look checked).
+- **The enforcement test** (`AuthorizationPolicyEnforcementTest`) walks every
+  handler of every `@RestController` by reflection and asks the bytecode call
+  graph (`SpendGateCallGraph.reachingMethodsAnnotated`) whether it can reach a
+  `@Decision`. It also fails on an exemption that is no longer needed (the
+  handler reaches the policy after all), on a blank reason, and on any change to
+  the set of `knownGap` exemptions. The graph is a reachability
+  over-approximation: it catches the endpoint with NO decision, the shape every
+  review finding had; it does not prove the decision is the right one.
+- **`@NoResourceCheck`'s reasons:** `PLATFORM_ONLY` (SUPER_ADMIN, and read-only
+  access on a GET, reach every resource), `INTERNAL` (`X-Internal-Token`,
+  edge-denied), `TENANT_LEVEL` (tenant-level roles writing a tenant setting),
+  `PUBLIC_STAGING`, `SAME_FOR_EVERY_CALLER`, or a sentence of its own
+  (self-scoped reads, the support search that creates the lookup, tenant
+  partnerships, a stub, a static template).
+- **`knownGap = true` marks a TEMPORARY exemption**: a handler that reads or acts
+  tenant-wide where it should narrow to the caller's merchants. Seven, all
+  pre-existing and documented: `GET /merchants`, `GET /merchants/fee-audit`,
+  `GET /rules`, `GET /rules/campaigns` (the un-narrowed lists, 2026-09-30),
+  `GET /reports/points/user/{userId}` and `/phone/{phone}` (customer-level
+  reads), and `POST /users/{userId}/unblock` (any MERCHANT_ADMIN member of the
+  tenant lifts any account's fraud hold). The set may only shrink.
+
+**Rule for a new endpoint:** decide the resource through an `AccessPolicy`
+`@Decision` (directly, or through a helper that delegates to it). A new rule is
+a new `@Decision` method there, never an inline `hasAnyRole` in a service. Only
+a handler with genuinely nothing per-resource to decide carries
+`@NoResourceCheck`, with the reason; never use it to silence the test on an
+endpoint that takes a merchant, shop, account, voucher or phone from the
+request, and never add to the known gaps.
+
+**Checks that disagree today, kept as they were (2026-12-09), for the owner:**
+1. **TENANT_ADMIN / PLATFORM_ADMIN read every merchant** (`readsEveryMerchant`:
+   tenant-wide reports, shop list) **but are refused `NOT_MERCHANT_OWNER` on
+   every single-merchant read and write** (`requireActsOnMerchant` exempts only
+   SUPER_ADMIN; the read twin widens only for `loyalty-reports:read`), except
+   shop writes, merchant-scoped rule writes and partnership merchants, where
+   `actsOnEveryMerchantOfTheTenant` lets them act on any merchant. Latent:
+   nothing in the fleet mints either role.
+2. **"Is the caller the voucher's holder?"** The partner-code redaction
+   (`seesPartnerCode`) matches the proven phone against the holder through
+   `PhoneSpellings` (any stored spelling); the view mark, transfer, customer
+   redeem and phone list compare exactly.
+3. **Tenant membership:** `TenantController.requireMemberOrSuperAdmin`
+   (`GET /tenants/{id}/members`) admits SUPER_ADMIN, the reader and
+   `tenant_members` rows only; `TenantContext` also admits by organization and
+   by merchant pin. An organization admin working in a tenant is refused its
+   roster (`NOT_TENANT_MEMBER`). Stricter, so not a hole.
+4. **On-behalf staff are tenant-wide on one read that reaches the policy:**
+   `requireOwnsWalletOrIsAdmin` (`GET /users/{id}/transactions`, its one
+   caller) admits any SUPER_ADMIN, MERCHANT_ADMIN or SHOP_ADMIN with no merchant
+   binding, like the known-gap customer reads.
+
+**Not moved in this change (each answers a different kind of question):**
+`TenantContext` (tenant scope), the `@PreAuthorize` role gates,
+`TillReversalGuard` (may this role reverse at all), the adjustment ceilings'
+SUPER_ADMIN exemption (a business limit), `FraudService` / `VoucherGuessGuard`
+keys, and the S2S partner request verification (`VoucherPartnerAuthFilter`).
+
+**Deploy:** loyalty-service alone, no migration, no config. Nothing a client
+sees changes. Rollback is a clean `set image`.
+
+Pinned by `AccessPolicyTest` (each rule), `AuthorizationPolicyEnforcementTest`
+(every handler, the exemptions, the known gaps, redactions never reaching a
+decision, and the mechanism on two stand-in controllers), and the whole
+existing suite, unchanged.
+
 ## A plain CUSTOMER is exempt from tenant membership — so ownership checks are now load-bearing
 
 > [!IMPORTANT]

@@ -92,8 +92,7 @@ public class VoucherCodeVisibility {
      * {@code VoucherController.requireCallerMayListPhoneVouchers} compares it.
      */
     static boolean isCallersOwnPhone(String phoneNumber) {
-        String proven = CallerDetails.currentProvenPhone();
-        return proven != null && proven.equals(phoneNumber);
+        return AccessPolicy.seesEveryCodeOnPhone(phoneNumber);
     }
 
     /**

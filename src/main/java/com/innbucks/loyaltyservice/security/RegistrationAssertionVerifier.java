@@ -16,7 +16,9 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -54,7 +56,9 @@ import java.util.Set;
  * </ul>
  *
  * <p>A second, "previous" public key can be configured so a key rotation has an
- * overlap window instead of a cliff: both are tried, newest first.
+ * overlap window instead of a cliff: both are tried, current first. Only a
+ * SIGNATURE mismatch moves on to the previous key; a token the current key signed
+ * whose claims fail (expired, wrong audience) is refused outright.
  */
 @Component
 @Slf4j
@@ -118,18 +122,34 @@ public class RegistrationAssertionVerifier {
         if (!isConfigured()) {
             throw new AssertionInvalidException("no verification key configured");
         }
-        Claims claims;
-        try {
-            claims = Jwts.parser()
-                    .keyLocator(allowListedKeyLocator())
-                    .requireIssuer(issuer)
-                    .requireAudience(audience)
-                    .clockSkewSeconds(CLOCK_SKEW_SECONDS)
-                    .build()
-                    .parseSignedClaims(compactJws)
-                    .getPayload();
-        } catch (Exception e) {
-            throw new AssertionInvalidException("signature or claims rejected: " + e.getClass().getSimpleName());
+        // Current key first, then the previous one. Only a SIGNATURE mismatch moves
+        // on: a token the current key signed whose claims fail is refused outright.
+        // The locator used to return the current key alone whenever one was set, so
+        // the previous key was never tried and a rotation was a cliff (found by
+        // fleet-contracts/assertion-verifier.json; user-service's
+        // FederationAssertionVerifier always tried both).
+        Claims claims = null;
+        Exception refusal = null;
+        for (PublicKey key : keysCurrentFirst()) {
+            try {
+                claims = Jwts.parser()
+                        .keyLocator(allowListedKeyLocator(key))
+                        .requireIssuer(issuer)
+                        .requireAudience(audience)
+                        .clockSkewSeconds(CLOCK_SKEW_SECONDS)
+                        .build()
+                        .parseSignedClaims(compactJws)
+                        .getPayload();
+                break;
+            } catch (SignatureException e) {
+                refusal = e;
+            } catch (Exception e) {
+                throw new AssertionInvalidException("signature or claims rejected: " + e.getClass().getSimpleName());
+            }
+        }
+        if (claims == null) {
+            throw new AssertionInvalidException("signature or claims rejected: "
+                    + (refusal == null ? "no key" : refusal.getClass().getSimpleName()));
         }
 
         String subject = claims.getSubject();
@@ -145,6 +165,10 @@ public class RegistrationAssertionVerifier {
         }
         Instant issuedAt = claims.getIssuedAt().toInstant();
         long ttl = claims.getExpiration().toInstant().getEpochSecond() - issuedAt.getEpochSecond();
+        // exp at or before iat is no lifetime at all (the shared contract refuses it).
+        if (ttl <= 0) {
+            throw new AssertionInvalidException("exp is not after iat");
+        }
         if (ttl > maxTtlSeconds) {
             throw new AssertionInvalidException("lifetime " + ttl + "s exceeds the permitted " + maxTtlSeconds + "s");
         }
@@ -177,7 +201,15 @@ public class RegistrationAssertionVerifier {
      * means a symmetric or unsigned token never reaches a comparison against key
      * material at all.
      */
-    private Locator<Key> allowListedKeyLocator() {
+    /** The configured keys, current first. Never empty once {@link #isConfigured()} holds. */
+    private List<PublicKey> keysCurrentFirst() {
+        List<PublicKey> keys = new ArrayList<>(2);
+        if (currentKey != null) keys.add(currentKey);
+        if (previousKey != null) keys.add(previousKey);
+        return keys;
+    }
+
+    private static Locator<Key> allowListedKeyLocator(PublicKey key) {
         return (Header header) -> {
             if (!(header instanceof ProtectedHeader ph)) {
                 throw new SignatureException("unsigned assertion");
@@ -186,7 +218,7 @@ public class RegistrationAssertionVerifier {
             if (alg == null || !ALLOWED_ALGS.contains(alg)) {
                 throw new SignatureException("unsupported assertion algorithm: " + alg);
             }
-            return currentKey != null ? currentKey : previousKey;
+            return key;
         };
     }
 

@@ -517,6 +517,86 @@ connection per call, and nothing bounding how many.
   `OutboundHttpTest` (the wire behaviour) and `OutboundHttpWiringTest` (every
   client is on the pool with its own timeouts).
 
+## Copied code is pinned by a shared contract (2026-12-09)
+
+**Security code the fleet copies between services, instead of sharing (services
+share no code, on purpose), is pinned to ONE versioned contract file per family,
+committed byte for byte in ticketing-system AND InnRewards at
+`fleet-contracts/` (repository root).** Owner's decision, 2026-12-09, no
+ticket. Why: on 2026-12-08 loyalty's `RegistrationAssertionVerifier` lacked the
+future-`iat` rule user-service's verifier had, and no test noticed. "Change them
+together" in a comment is not a check; the contract is.
+
+- **The families (version 1) and their hashes** (SHA-256 of the file with every
+  CR byte removed, so a CRLF checkout hashes the same):
+
+  | File | Cases | SHA-256 |
+  |---|---|---|
+  | `jwt-verification.json` | 22 tokens + 8 PEM shapes | `29d69d6b1ffe20abad9f624fe66ea2fbfc7cc3ccd3886a3716c26dd1920b0690` |
+  | `assertion-verifier.json` | 34 assertions + 8 PEM shapes, per profile | `42a46951a341619bf677dfd355e96054b0a5c2b705c7f294e2992e3e521e150a` |
+  | `sms-text-sanitizer.json` | 26 input → output | `14f01b4b7265ed8292655135a082cb7d782bb6f40313cd74a893785659a1644f` |
+
+- **The runners in this repo:** `security/JwtFleetContractTest` (`JwtUtil`),
+  `security/AssertionVerifierFleetContractTest` (`RegistrationAssertionVerifier`,
+  profile `registration`) and `util/SmsTextSanitizerFleetContractTest`. In
+  ticketing-system the same three files run against five `JwtUtil`s (booking,
+  event, seat, user, payment), user-service's `FederationAssertionVerifier`
+  (profile `federation`) and `SupportPortalAssertionVerifier` (profile
+  `support-portal`), three `SmsTextSanitizer`s and the alert-notifier's Python
+  `gsm_safe`.
+- **Drift the first run found, fixed in the same change (2026-12-09):**
+  - `RegistrationAssertionVerifier` never tried its PREVIOUS key while a
+    current one was set (the locator returned the current key alone), so a key
+    rotation was a cliff: every assertion the partner still signed with the old
+    key was refused the moment the new one was configured. It now tries
+    current, then previous; only a signature mismatch moves on, as in
+    user-service's `FederationAssertionVerifier`.
+  - It accepted an assertion whose `exp` was at or before its `iat`; the
+    support-portal verifier refused it. All three now refuse it ("exp is not
+    after iat").
+  - `JwtUtil.isTokenValid` let jjwt's `IllegalArgumentException` escape for an
+    empty token (as four ticketing copies did; payment's answered false). The
+    `JwtFilter` already answered that `Bearer ` with 401 `INVALID_TOKEN` through
+    its catch-all (and a WARN line); it now answers the same without the WARN.
+  - In ticketing: `gsm_safe` kept enclosing and spacing marks that Java's
+    `\p{M}` strips.
+- **How a run works.** Each copy's test (`*FleetContractTest`) finds the file
+  by walking up from the module directory to `fleet-contracts/`, fails unless its
+  hash equals the test's `CONTRACT_SHA256` constant, then runs every case
+  against that copy. JWT and assertion cases describe a token (algorithm, which
+  key signs it, claims left out, times in seconds from now); the test builds it
+  with keys generated at run time, so no key is committed. `accept` / `refuse`
+  are exact: a refusal must be the copy's own clean "no" (`isTokenValid` false,
+  the verifier's opaque refusal exception), and anything else escaping is a
+  failure (`error <type>`). Only the small adapter at the top of each runner
+  (how to build that copy) differs between runners; keep the rest identical.
+- **Changing a rule** (a new check, a changed skew, a new accepted character):
+  1. change EVERY copy in both repos;
+  2. change the contract file: add or edit the case, bump `version`;
+  3. put the new hash in every `CONTRACT_SHA256` of this repo (the failing
+     test prints it), and open the same change in the other repo with the
+     same file and the same hash;
+  4. `diff -r` the two `fleet-contracts/` directories before merging either.
+  A build here cannot see the other repo's file (both repos are private, and CI
+  holds no token for the other), so the hash does not fail the other build by
+  itself: it makes an edit deliberate (no silent change to a case), and makes
+  "are both repos on the same contract" one grep for the hash. A CI job that
+  checks out the other repo with a read-only token and diffs the directory would
+  close that gap; it needs a secret, so it is not built.
+- **Never change an expected outcome to match a copy.** A copy that fails a
+  case is drift: fix the copy (or, if the case is wrong for the whole fleet,
+  change it everywhere in the same pair of PRs, and say why).
+- **Not in a contract, on purpose:** `jti` single use (each caller's own store),
+  claims a single verifier adds (the support note's `name`, `role`, `email`).
+  **Not yet pinned:** `SingleFlightTokenCache`, `PooledHttpClient` /
+  `OutboundHttp`, `ClientIpResolver` / `ClientAddress` IP parsing (next
+  candidates), and every copy in market-place and innbucks-loans, which hold
+  their own `JwtUtil`, `SmsTextSanitizer` and `SingleFlightTokenCache` and need
+  the same runner and the same files.
+- **Keep contract files ASCII**: write a non-ASCII character as a `\uXXXX`
+  escape, so an invisible no-break space or dash can never sit in a case
+  unseen.
+
 ## Swagger response examples
 
 Every endpoint MUST have meaningful `@ApiResponses` with `@ExampleObject`

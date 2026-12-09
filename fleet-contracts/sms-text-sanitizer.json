@@ -1,0 +1,48 @@
+{
+  "family": "sms-text-sanitizer",
+  "version": 1,
+  "_about": [
+    "FLEET CONTRACT, identical in ticketing-system and InnRewards (same path, same bytes).",
+    "Pins every copy of SmsTextSanitizer.toGsmSafe and its Python twin gsm_safe (prometheus/alert-notifier).",
+    "The InnBucks notification API refuses ! : / ? \" * ; and anything outside printable ASCII with 400 'Invalid message'",
+    "(probed one character at a time on 2026-07-29). A copy that lets one through makes every message carrying it fail.",
+    "Each repo's test records the SHA-256 of this file (CR bytes removed) in a constant and runs every case against its",
+    "own copies. Change a rule: change it in every copy, change this file, update the hash in BOTH repos (see CLAUDE.md,",
+    "'Copied code is pinned by a shared contract'). input null means a null argument."
+  ],
+  "copies": [
+    "ticketing-system booking-service com.innbucks.bookingservice.util.SmsTextSanitizer",
+    "ticketing-system user-service com.innbucks.userservice.util.SmsTextSanitizer",
+    "ticketing-system payment-service innbucks.paymentservice.util.SmsTextSanitizer",
+    "ticketing-system prometheus/alert-notifier/alert_notifier.py gsm_safe",
+    "innrewards com.innbucks.loyaltyservice.util.SmsTextSanitizer",
+    "not yet pinned: market-place and innbucks-loans copies"
+  ],
+  "cases": [
+    { "id": "null-passes-through", "input": null, "expect": null },
+    { "id": "empty-passes-through", "input": "", "expect": "" },
+    { "id": "plain-ascii-unchanged", "input": "Your code is 482913. Ref. INN-20261030-ABC123", "expect": "Your code is 482913. Ref. INN-20261030-ABC123" },
+    { "id": "every-accepted-punctuation-mark-unchanged", "input": "a .,()-%@&#'+ b", "expect": "a .,()-%@&#'+ b" },
+    { "id": "line-breaks-and-tabs-kept", "input": "line one\nline two\r\nthree\tfour", "expect": "line one\nline two\r\nthree\tfour" },
+    { "id": "spaces-are-not-trimmed", "input": " padded ", "expect": " padded " },
+    { "id": "dashes-become-hyphens", "input": "a\u2013b\u2014c\u2012d\u2015e", "expect": "a-b-c-d-e" },
+    { "id": "curly-single-quotes-become-apostrophes", "input": "\u2018it\u2019s\u201a\u201b", "expect": "'it's''" },
+    { "id": "curly-double-quotes-become-apostrophes", "input": "\u201cyes\u201d \u201ehere", "expect": "'yes' 'here" },
+    { "id": "ellipsis-becomes-three-dots", "input": "wait\u2026", "expect": "wait..." },
+    { "id": "non-breaking-space-becomes-a-space", "input": "USD\u00a025.00", "expect": "USD 25.00" },
+    { "id": "bullet-and-middle-dot", "input": "\u2022 one\u00b7two", "expect": "- one.two" },
+    { "id": "diacritics-are-stripped", "input": "Caf\u00e9 Z\u00fcrich na\u00efve \u00c5ngstr\u00f6m", "expect": "Cafe Zurich naive Angstrom" },
+    { "id": "enclosing-mark-is-stripped-with-the-other-marks", "input": "co\u20ddop", "expect": "coop" },
+    { "id": "compatibility-forms-decompose", "input": "\ufb01le \uff21\uff22 Brand\u2122", "expect": "file AB BrandTM" },
+    { "id": "sentence-enders-become-full-stops", "input": "Hi! Ready? Yes; go", "expect": "Hi. Ready. Yes. go" },
+    { "id": "colon-slash-star-become-spaces", "input": "Time: 19.00 a/b *note*", "expect": "Time 19.00 a b note " },
+    { "id": "double-quote-becomes-an-apostrophe", "input": "say \"hi\"", "expect": "say 'hi'" },
+    { "id": "anything-else-outside-the-whitelist-becomes-a-space", "input": "Price $5 [x] {y} <z> ~^`|=_\\", "expect": "Price 5 x y z " },
+    { "id": "control-character-becomes-a-space", "input": "bell\u0007here", "expect": "bell here" },
+    { "id": "emoji-is-one-space-not-one-per-surrogate", "input": "Hi \ud83d\ude00 there", "expect": "Hi there" },
+    { "id": "lone-emoji-becomes-a-space", "input": "\ud83c\udf89", "expect": " " },
+    { "id": "non-latin-script-becomes-spaces", "input": "Salaam \u0633\u0644\u0627\u0645 ok", "expect": "Salaam ok" },
+    { "id": "runs-of-spaces-collapse", "input": "a    b", "expect": "a b" },
+    { "id": "a-real-sign-off", "input": "Your booking is confirmed \u2014 The InnBucks Team!", "expect": "Your booking is confirmed - The InnBucks Team." }
+  ]
+}

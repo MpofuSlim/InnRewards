@@ -202,8 +202,11 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
     // but cannot issue, revoke or transfer vouchers, and its list never carries
     // a customer's codes. These pin both sides.
 
+    // A TILL's redeem body: amount, currency and reference are required of a
+    // staff caller (owner decision, 2026-12-09). A CUSTOMER may still send the
+    // code alone — VoucherRedeemLockoutTest pins that half.
     private static final String VALID_REDEEM_BODY = """
-            {"code":"VCH-AB12-CD34-EF56"}
+            {"code":"VCH-AB12-CD34-EF56","amount":5.00,"currency":"USD","reference":"RCPT-1"}
             """;
 
     @Test
@@ -251,7 +254,8 @@ class VoucherControllerSecurityTest extends ControllerSecurityTestBase {
                         .header("X-Tenant-Id", tenant.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"code":"4829137605128368","amount":20.00,"currency":"USD"}
+                                {"code":"4829137605128368","amount":20.00,"currency":"USD",
+                                 "reference":"RCPT-FX-1"}
                                 """))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("CURRENCY_MISMATCH"))

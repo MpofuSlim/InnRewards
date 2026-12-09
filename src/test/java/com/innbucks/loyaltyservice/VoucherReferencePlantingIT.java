@@ -59,7 +59,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class VoucherReferencePlantingIT extends ControllerSecurityTestBase {
 
     // The same overrides as ReferencePlantingIT, TillSplitCheckoutIT and
-    // PosGuideV24ContractIT, so this class shares their application context.
+    // PosGuideV26ContractIT, so this class shares their application context.
     @MockitoBean NotificationGateway notificationGateway;
     @MockitoBean MemberActivityNotifier memberNotifier;
     @MockitoBean GuestCheckoutNotifier guestCheckoutNotifier;

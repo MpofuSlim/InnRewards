@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Pins what the InnBucks Loyalty POS Integration Guide v2.4 (the PDF sent to
+ * Pins what the InnBucks Loyalty POS Integration Guide v2.6 (the PDF sent to
  * partners) promises about every till call, at the level that needs no
  * database: who may call each endpoint, the JSON field names of each request
  * and response, the request limits the guide quotes, how a voucher code is
@@ -49,9 +49,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * that guide. Do not edit this test to make a change pass: either keep the
  * promise, or issue a new guide version first and move this test to it in the
  * same PR, saying so to the owner. Its flow twin, run against Postgres in CI,
- * is {@code PosGuideV24ContractIT}.
+ * is {@code PosGuideV26ContractIT}.
  */
-class PosGuideV24ShapeTest {
+class PosGuideV26ShapeTest {
 
     private static ValidatorFactory factory;
     private static Validator validator;

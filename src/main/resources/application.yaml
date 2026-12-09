@@ -169,15 +169,13 @@ loyalty:
       # cell, so a flag set there turns the endpoint on everywhere. Disabled =
       # 404, indistinguishable from no such route.
       enabled: ${LOYALTY_PARTNER_REGISTRATION_ENABLED:false}
-      # assertion (default) | key | innbucks_validate | veengu | innbucks
+      # assertion (default) | innbucks_validate | veengu | innbucks
+      # (`key` is RETIRED, 2026-12-09: it answers 503 REGISTRATION_UNCONFIGURED.)
       #
       # assertion: the caller sends a short-lived, phone-scoped token signed with
       #   a private key only it holds; loyalty stores only the public key, so
       #   there is no credential here worth stealing and a captured assertion
       #   names one already-registered phone.
-      # key: a shared secret in X-Partner-Key, for a partner that cannot sign.
-      #   Weaker and honestly so — whoever holds the key can register ANY phone.
-      #   Never ship it to a mobile client.
       # innbucks_validate (V44): an ELIGIBILITY mode, not an ownership proof.
       #   The body msisdn is confirmed as a real InnBucks customer against the
       #   app-authorized /auth/client-service/msisdn/{msisdn}/validate directory
@@ -265,10 +263,9 @@ loyalty:
       # which a captured assertion is worth anything; without it a partner could
       # mint one that never expires.
       max-ttl-seconds: ${LOYALTY_PARTNER_REGISTRATION_MAX_TTL_SECONDS:300}
-      # Shared secret for key mode. Blank = the mode is unusable (503), which is
-      # the right failure: a blank string must never compare equal to a missing
-      # header. Real value belongs only in the gitignored per-host env file.
-      key: ${LOYALTY_PARTNER_REGISTRATION_KEY:}
+      # (The shared-secret `key` mode and LOYALTY_PARTNER_REGISTRATION_KEY were
+      # retired on 2026-12-09: whoever held the key could register ANY phone. A
+      # cell still set to auth-mode=key answers 503 and logs a boot ERROR.)
     # The InnBucks customer-directory client behind the innbucks_validate mode
     # and the backlog sweep (V44). Every default chains to the BANK_API_* fleet
     # credentials the cell already provisions for SMS/email, so a cell that

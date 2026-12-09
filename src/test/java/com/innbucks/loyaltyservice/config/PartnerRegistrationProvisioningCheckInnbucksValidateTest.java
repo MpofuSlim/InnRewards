@@ -49,7 +49,7 @@ class PartnerRegistrationProvisioningCheckInnbucksValidateTest {
         when(client.isConfigured()).thenReturn(clientConfigured);
         new PartnerRegistrationProvisioningCheck(
                 enabled, authMode,
-                "", "", "", "", "", "", "", // key/public/veengu/innbucks paths — unused in this mode
+                "", "", "", "", "", "", // public/veengu/innbucks paths — unused in this mode
                 client).checkPartnerRegistrationProvisioning();
     }
 
@@ -87,6 +87,17 @@ class PartnerRegistrationProvisioningCheckInnbucksValidateTest {
             // The bug this guards: falling through to the default arm would name
             // the assertion-mode public key, sending the operator to the wrong var.
             assertThat(e.getFormattedMessage()).doesNotContain("PUBLIC_KEY");
+        });
+    }
+
+    @Test
+    @DisplayName("the retired `key` mode → one ERROR naming it as retired (security hardening batch, 2026-12-09)")
+    void retiredKeyMode_isAnError() {
+        run(true, "key", true);
+
+        assertThat(events()).singleElement().satisfies(e -> {
+            assertThat(e.getLevel()).isEqualTo(Level.ERROR);
+            assertThat(e.getFormattedMessage()).contains("RETIRED").contains("assertion");
         });
     }
 }

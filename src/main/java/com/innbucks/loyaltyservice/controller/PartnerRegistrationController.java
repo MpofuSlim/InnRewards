@@ -23,8 +23,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -39,16 +37,18 @@ import java.util.Map;
  * spend. This endpoint is the missing edge, callable from outside the cluster by
  * the party that actually performed the phone verification.
  *
- * <h2>Four auth modes, and why the default is the signed one</h2>
+ * <h2>The auth modes, and why the default is the signed one</h2>
  * <ul>
  *   <li>{@code assertion} (default) — the caller sends a short-lived,
  *       phone-scoped token signed with a private key it alone holds. Loyalty
  *       stores only the public key, so nothing here is worth stealing, and a
  *       captured assertion names one phone that was already registered.</li>
- *   <li>{@code key} — a shared secret in {@code X-Partner-Key}, for a caller
- *       that cannot sign. Honest about its weakness: whoever holds the key can
- *       register ANY phone, so it is opt-in, never the default, and the key must
- *       never reach a mobile client.</li>
+ *   <li>{@code key} — <b>RETIRED (security hardening batch, 2026-12-09).</b> A
+ *       shared secret in {@code X-Partner-Key}: whoever held it could register
+ *       ANY phone. No cell ever ran it. A cell still configured for it answers
+ *       every call {@code 503 REGISTRATION_UNCONFIGURED} and logs a boot ERROR;
+ *       the header is no longer read. {@code PhoneRegistration.Source.PARTNER_KEY}
+ *       stays, because rows may carry it.</li>
  *   <li>{@code veengu} — <b>DEAD, never enable.</b> The customer's OWN Veengu
  *       session, validated against Veengu's {@code GET /auth/identity}. It was
  *       superseded once the partner's Postman collections showed the app
@@ -83,8 +83,8 @@ import java.util.Map;
  * {@code promoteByPhone}, <b>and — where a cell enables it — the
  * {@code innbucks_validate} mode here</b> (typically called by the app after
  * each middleware login, and by {@code InnbucksValidateBacklogSweeper} for the
- * pre-existing PENDING backlog). {@code assertion} and {@code key} remain
- * available for a partner BACKEND registering on a customer's behalf.
+ * pre-existing PENDING backlog). {@code assertion} remains available for a
+ * partner BACKEND registering on a customer's behalf.
  *
  * <h2>The /validate endpoint: never an OWNERSHIP proof</h2>
  * {@code /auth/client-service/msisdn/{msisdn}/validate} is authorized by the
@@ -121,7 +121,6 @@ public class PartnerRegistrationController {
     private final LoyaltyMetrics metrics;
     private final boolean enabled;
     private final String authMode;
-    private final String partnerKey;
 
     public PartnerRegistrationController(
             UserService userService,
@@ -133,8 +132,7 @@ public class PartnerRegistrationController {
             MemberActivityNotifier memberNotifier,
             LoyaltyMetrics metrics,
             @Value("${loyalty.registration.partner.enabled:false}") boolean enabled,
-            @Value("${loyalty.registration.partner.auth-mode:assertion}") String authMode,
-            @Value("${loyalty.registration.partner.key:}") String partnerKey) {
+            @Value("${loyalty.registration.partner.auth-mode:assertion}") String authMode) {
         this.userService = userService;
         this.verifier = verifier;
         this.veenguClient = veenguClient;
@@ -145,16 +143,15 @@ public class PartnerRegistrationController {
         this.metrics = metrics;
         this.enabled = enabled;
         this.authMode = authMode == null ? "assertion" : authMode.trim().toLowerCase();
-        this.partnerKey = partnerKey;
     }
 
     @PostMapping("/registrations")
     @Operation(summary = "Record that a phone's owner has proven they hold it",
             description = """
                     Records the fact that activates every loyalty projection of a phone, now and in \
-                    future, in one of three live modes: `assertion` (default — a short-lived \
-                    phone-scoped token a partner backend signed), `key` (a shared secret in \
-                    `X-Partner-Key`), or `innbucks_validate` (the body msisdn is confirmed as a \
+                    future, in one of two live modes: `assertion` (default — a short-lived \
+                    phone-scoped token a partner backend signed) or `innbucks_validate` (the body \
+                    msisdn is confirmed as a \
                     real InnBucks customer against the platform's own directory — an ELIGIBILITY \
                     check per the platform-owner decision that every InnBucks customer may spend \
                     points, not an ownership proof).
@@ -166,8 +163,8 @@ public class PartnerRegistrationController {
                     OTP verify instead.
 
                     Idempotent and safe to call on every login: a repeat is a no-op that reports \
-                    `projectionsPromoted: 0`. The body `phoneNumber` is read in `key` and \
-                    `innbucks_validate` modes — in `assertion` mode the phone comes solely from \
+                    `projectionsPromoted: 0`. The body `phoneNumber` is read in \
+                    `innbucks_validate` mode — in `assertion` mode the phone comes solely from \
                     the signed `sub`, so a caller cannot pair a valid assertion for its own \
                     number with someone else's.""")
     @ApiResponses({
@@ -175,7 +172,7 @@ public class PartnerRegistrationController {
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
-                                    @ExampleObject(name = "First registration (assertion / key / innbucks_validate)", value = """
+                                    @ExampleObject(name = "First registration (assertion / innbucks_validate)", value = """
                                             {
                                               "code": "200 OK",
                                               "message": "Phone registration recorded",
@@ -222,7 +219,7 @@ public class PartnerRegistrationController {
                                       "message": "Invalid phone number: 07712345",
                                       "data": null
                                     }"""))),
-            @ApiResponse(responseCode = "401", description = "REGISTRATION_UNAUTHORIZED — the proof was not accepted: an assertion or key rejected, or (in `innbucks_validate` mode) a number the directory does not confirm as an InnBucks customer. Deliberately opaque: the body never says which check failed.",
+            @ApiResponse(responseCode = "401", description = "REGISTRATION_UNAUTHORIZED — the proof was not accepted: an assertion rejected, or (in `innbucks_validate` mode) a number the directory does not confirm as an InnBucks customer. Deliberately opaque: the body never says which check failed.",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(value = """
@@ -240,7 +237,7 @@ public class PartnerRegistrationController {
                                       "message": "Partner registration is not enabled on this deployment not found",
                                       "data": null
                                     }"""))),
-            @ApiResponse(responseCode = "503", description = "REGISTRATION_UNCONFIGURED — enabled but not provisioned (half-provisioned cell); "
+            @ApiResponse(responseCode = "503", description = "REGISTRATION_UNCONFIGURED — enabled but not provisioned (half-provisioned cell), or still set to the retired `key` mode; "
                     + "or REGISTRATION_UPSTREAM_UNAVAILABLE — the upstream could not be reached. RETRYABLE: nothing was registered and the claim was not refused.",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -259,7 +256,6 @@ public class PartnerRegistrationController {
                                             }""")}))
     })
     public ResponseEntity<ApiResult<Map<String, Object>>> register(
-            @RequestHeader(value = "X-Partner-Key", required = false) String presentedKey,
             @RequestHeader(value = "X-Veengu-Access-Token", required = false) String veenguToken,
             @RequestHeader(value = "X-Innbucks-User-Token", required = false) String innbucksUserToken,
             @RequestBody(required = false) PartnerRegistrationRequest body) {
@@ -404,20 +400,12 @@ public class PartnerRegistrationController {
                 }
             }
         } else if ("key".equals(authMode)) {
-            if (partnerKey == null || partnerKey.isBlank()) {
-                metrics.incPartnerRegistrationRejected("unconfigured");
-                throw unconfigured();
-            }
-            if (!keyMatches(presentedKey)) {
-                metrics.incPartnerRegistrationRejected("bad_key");
-                throw unauthorized();
-            }
-            if (body == null || body.phoneNumber() == null || body.phoneNumber().isBlank()) {
-                metrics.incPartnerRegistrationRejected("bad_phone");
-                throw LoyaltyException.badRequest("BAD_PHONE", "Please provide a phone number.");
-            }
-            phone = body.phoneNumber();
-            source = PhoneRegistration.Source.PARTNER_KEY;
+            // RETIRED (2026-12-09): a shared key let whoever held it register ANY
+            // phone. A cell still configured for it refuses every call as
+            // unprovisioned rather than falling through to assertion mode, so the
+            // mis-set mode is loud (the boot ERROR names it) and nothing registers.
+            metrics.incPartnerRegistrationRejected("retired_mode");
+            throw unconfigured();
         } else {
             if (!verifier.isConfigured()) {
                 metrics.incPartnerRegistrationRejected("unconfigured");
@@ -467,7 +455,7 @@ public class PartnerRegistrationController {
         // they could spend, which is the second authentication this whole mode
         // exists to remove.
         //
-        // In `assertion` and `key` the caller is a partner's BACKEND proving a
+        // In `assertion` the caller is a partner's BACKEND proving a
         // phone on someone's behalf. Giving that backend a live customer
         // session would let it act AS every customer it registers — a different
         // and much larger power than the one it was granted. Registering for
@@ -488,23 +476,12 @@ public class PartnerRegistrationController {
     public record PartnerRegistrationRequest(
             @Schema(description = "Signed registration assertion (compact JWS). Required in `assertion` mode.")
             String assertion,
-            @Schema(description = "E.164 phone. Read in `key` mode, in `innbucks_validate` mode as the msisdn checked against the InnBucks customer directory, and in the dead `innbucks` mode as the CLAIM to be proved against the caller's user token. Ignored in `assertion` mode (phone comes from the signed `sub`) and in `veengu` mode (phone comes from Veengu's answer).",
+            @Schema(description = "E.164 phone. Read in `innbucks_validate` mode as the msisdn checked against the InnBucks customer directory, and in the dead `innbucks` mode as the CLAIM to be proved against the caller's user token. Ignored in `assertion` mode (phone comes from the signed `sub`) and in `veengu` mode (phone comes from Veengu's answer).",
                     example = "+263771234567")
             String phoneNumber,
             @Schema(description = "Opaque identifier for the account at the partner, stored for traceability.",
                     example = "veengu-9f2c1b7e")
             String externalUserId) {}
-
-    private boolean keyMatches(String presented) {
-        if (presented == null) {
-            return false;
-        }
-        // Constant-time compare — String.equals exits at the first differing
-        // byte and leaks the key one byte at a time to a patient caller.
-        return MessageDigest.isEqual(
-                partnerKey.getBytes(StandardCharsets.UTF_8),
-                presented.getBytes(StandardCharsets.UTF_8));
-    }
 
     /**
      * True in the modes whose caller is the CUSTOMER'S OWN DEVICE, proving a

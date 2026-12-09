@@ -105,6 +105,95 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Dependency vulnerability scan (OWASP A06/A08) that works on a PRIVATE repo.
+  # dependency-review (below) needs GitHub Advanced Security here and is skipped;
+  # this job takes its place on every PR and push, with no GHAS and no upload.
+  #
+  # What is scanned: the dependency set Maven ACTUALLY resolves, as a CycloneDX
+  # SBOM with test scope included (the pom's CVE overrides applied, exactly as
+  # the build sees them). Not the pom itself: OSV-Scanner's own pom resolver
+  # re-derives the tree from BOM imports, and in ticketing-system it could not
+  # resolve five of eight modules and skipped them with a log line, so a pom
+  # scan can pass with parts of the build unscanned. Same job in both repos.
+  #
+  # What fails it: a HIGH or CRITICAL advisory (OSV-Scanner itself has no
+  # severity threshold, so .github/scripts/osv_gate.py applies one), a severity
+  # it cannot read, a report with too few packages, or an osv-scanner.toml
+  # waiver without an owner, a reason and a review date. Lower findings are
+  # listed in the job summary. Fix with a pom override; waive only by the
+  # rules in osv-scanner.toml.
+  #
+  # Not Google's reusable workflow: it needs security-events:write to upload
+  # SARIF to Code Scanning (GHAS again on a private repo) and fails on every
+  # severity. The scanner action it wraps is used directly, pinned by commit
+  # SHA. Residual, stated: that action runs the image
+  # ghcr.io/google/osv-scanner-action:v2.7.1 by TAG; the job holds only
+  # contents:read and no persisted token, but the image does see the source.
+  osv-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          # The JDK the test job and the image use (see `test` above).
+          java-version: "25"
+          cache: maven
+          # Restore only: this job resolves less than `verify` (no surefire or
+          # failsafe), and setup-java's key is the pom hash alone, so a key
+          # saved from it first would starve the test job of those jars.
+          cache-read-only: true
+
+      - name: Gate script tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Resolve dependencies into a CycloneDX SBOM
+        run: |
+          for attempt in 1 2 3; do
+            ./mvnw -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
+              -DincludeTestScope=true -DoutputFormat=json -DoutputName=bom && exit 0
+            echo "SBOM attempt ${attempt} failed; retrying in $((attempt * 10))s..."
+            sleep $((attempt * 10))
+          done
+          echo "::error::Could not resolve the dependencies into an SBOM after 3 attempts."
+          exit 1
+
+      # Exits non-zero whenever it finds anything, at any severity: the gate
+      # below decides. A scan that fails outright writes no report, and the
+      # gate fails on that.
+      - name: OSV-Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output-file=osv-results.json
+            --config=osv-scanner.toml
+            --all-packages
+            -L
+            target/bom.json
+
+      - name: Fail on HIGH or CRITICAL
+        run: python3 .github/scripts/osv_gate.py osv-results.json osv-scanner.toml
+
+      - name: Upload the OSV report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osv-results
+          path: |
+            osv-results.json
+            target/bom.json
+          if-no-files-found: warn
+          retention-days: 14
+
   # Software-supply-chain SCA gate (OWASP A08). Runs only on PRs and is
   # DIFF-SCOPED: it inspects the dependency manifest changes this PR introduces
   # (via GitHub's dependency graph) and fails only when the PR ADDS a dependency

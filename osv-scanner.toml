@@ -1,0 +1,29 @@
+# OSV-Scanner waiver list — ci.yml's `osv-scan` job passes this file as
+# --config, and .github/scripts/osv_gate.py checks every entry.
+#
+# The job scans the dependency set Maven actually resolves (a CycloneDX SBOM,
+# test scope included) and fails on any HIGH or CRITICAL
+# advisory. Use this file to acknowledge one you have decided is acceptable for
+# now, instead of switching the scan off.
+#
+# RULES for adding an entry (the same as .trivyignore's):
+#   1. One [[IgnoredVulns]] block per advisory id (the GHSA- or CVE- id the
+#      scan printed).
+#   2. EVERY entry carries:
+#         - reason      = "@owner: why it is safe, or why no fix is available"
+#                         (the owner's GitHub handle first, then a colon)
+#         - ignoreUntil = the review date, a TOML date. From that day OSV-Scanner
+#                         reports the advisory again and the build goes red, so
+#                         an entry cannot outlive its review.
+#      osv_gate.py fails the build on an entry without either.
+#   3. Prefer fixing over waiving: raise the version with an override in the
+#      pom's <dependencyManagement> (the "CVE overrides" block), naming the
+#      advisory in the comment above it.
+#
+# Example:
+#   [[IgnoredVulns]]
+#   id = "GHSA-xxxx-xxxx-xxxx"
+#   ignoreUntil = 2027-03-01
+#   reason = "@mpofuslim: test scope only, never in an image; no fixed release yet"
+#
+# (Empty: every HIGH/CRITICAL finding is currently fixed by a pom override.)

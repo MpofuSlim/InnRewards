@@ -5,6 +5,6 @@ import org.springframework.context.annotation.Configuration;
 
 @Configuration
 @EnableConfigurationProperties({LoyaltyProperties.class, VoucherGuardProperties.class, SupportProperties.class,
-        VoucherPartnerProperties.class, TransferProperties.class})
+        VoucherPartnerProperties.class, TransferProperties.class, TillPresenceProperties.class})
 public class LoyaltyConfig {
 }

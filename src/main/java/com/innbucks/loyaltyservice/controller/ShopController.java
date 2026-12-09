@@ -9,6 +9,7 @@ import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.security.TenantContext;
 import com.innbucks.loyaltyservice.service.ShopCheckoutService;
 import com.innbucks.loyaltyservice.service.ShopService;
+import com.innbucks.loyaltyservice.service.TillPresence;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -50,12 +51,26 @@ public class ShopController {
     private final com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral;
     private final com.innbucks.loyaltyservice.service.TillBalanceService tillBalance;
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
+    private final TillPresence tillPresence;
 
+    /** Without the presence code wiring: the phone form only, as before 2026-12-09. */
     public ShopController(ShopService shops, TenantContext tenantContext, ShopCheckoutService shopCheckout,
                           com.innbucks.loyaltyservice.integration.GuestCheckoutNotifier guestCheckoutNotifier,
                           com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral,
                           com.innbucks.loyaltyservice.service.TillBalanceService tillBalance,
                           com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz) {
+        this(shops, tenantContext, shopCheckout, guestCheckoutNotifier, eligibilityDeferral, tillBalance,
+                merchantAuthz, TillPresence.disabled());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ShopController(ShopService shops, TenantContext tenantContext, ShopCheckoutService shopCheckout,
+                          com.innbucks.loyaltyservice.integration.GuestCheckoutNotifier guestCheckoutNotifier,
+                          com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral,
+                          com.innbucks.loyaltyservice.service.TillBalanceService tillBalance,
+                          com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
+                          TillPresence tillPresence) {
+        this.tillPresence = tillPresence;
         this.eligibilityDeferral = eligibilityDeferral;
         this.tillBalance = tillBalance;
         this.merchantAuthz = merchantAuthz;
@@ -665,6 +680,14 @@ public class ShopController {
         return shop;
     }
 
+    /** A till names the customer ONE way: by phone or by presence code, never both. */
+    private static void requireOneCustomer(com.innbucks.loyaltyservice.dto.CustomerAtTill req) {
+        if (req.hasPhoneNumber()) {
+            throw LoyaltyException.badRequest("RECIPIENT_REQUIRED",
+                    "supply exactly one of phoneNumber or presenceCode");
+        }
+    }
+
     @PostMapping("/{shopId}/balance-lookup")
     @Operation(summary = "Till balance lookup: what the customer can pay with points here",
             description = "Call it after the cashier enters the phone and before the checkout. Returns the " +
@@ -673,7 +696,12 @@ public class ShopController {
                           "Send `pointsValue` as the checkout's `pointsValue` to use them all.\n\n" +
                           "Read-only: it never creates an account or registers a phone. A phone with no account " +
                           "is `points: 0`, `accountStatus: NONE`, never a 404. The phone is in the body so it " +
-                          "stays out of URL logs. Same shop rules as the checkout; requires X-Tenant-Id.")
+                          "stays out of URL logs. Same shop rules as the checkout; requires X-Tenant-Id.\n\n" +
+                          "**Presence code (2026-12-09):** instead of `phoneNumber`, send the `presenceCode` the " +
+                          "customer shows in their InnBucks app (the QR payload, or the 6 digits they read out). " +
+                          "It proves the customer is at the till. The lookup does not use the code up: send the " +
+                          "same code with the checkout or burn. Send exactly one of the two. Once a cell turns " +
+                          "presence on, the phone form is 400 PRESENCE_CODE_REQUIRED.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -714,7 +742,8 @@ public class ShopController {
                             })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Bad phone, or the merchant's currency cannot be priced",
+                    description = "Bad phone, the merchant's currency cannot be priced, phone and presence code "
+                            + "both sent, or no presence code once presence is required",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -731,13 +760,28 @@ public class ShopController {
                                               "message": "Invalid phone number: 12345",
                                               "data": null
                                             }
+                                            """),
+                                    @ExampleObject(name = "Phone and presence code both sent", value = """
+                                            {
+                                              "code": "RECIPIENT_REQUIRED",
+                                              "message": "supply exactly one of phoneNumber or presenceCode",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Presence code required (switch on)", value = """
+                                            {
+                                              "code": "PRESENCE_CODE_REQUIRED",
+                                              "message": "Ask the customer to show the presence code from their InnBucks app, and send it as presenceCode.",
+                                              "data": null
+                                            }
                                             """)
                             })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
                     description = "Not this till's shop: another outlet (NOT_SHOP_MEMBER), another merchant's "
                             + "shop for a token naming a merchant (SHOP_NOT_OWNED), or a shop of a merchant a "
-                            + "MERCHANT_ADMIN's business does not own (NOT_MERCHANT_OWNER)",
+                            + "MERCHANT_ADMIN's business does not own (NOT_MERCHANT_OWNER); or a presence code "
+                            + "that is wrong, expired, used or another till's (PRESENCE_CODE_INVALID)",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -761,8 +805,40 @@ public class ShopController {
                                               "message": "You can only act on merchants you administer.",
                                               "data": null
                                             }
+                                            """),
+                                    @ExampleObject(name = "Wrong, expired or used presence code", value = """
+                                            {
+                                              "code": "PRESENCE_CODE_INVALID",
+                                              "message": "This presence code is not valid. Ask the customer to show a new one.",
+                                              "data": null
+                                            }
                                             """)
                             })),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Too many wrong presence codes from this till or at this shop: presence codes "
+                            + "are locked there for a while (the phone form still works while presence is off)",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Presence codes locked", value = """
+                                    {
+                                      "code": "PRESENCE_ATTEMPTS_LOCKED",
+                                      "message": "Too many incorrect presence codes were tried. Please wait and try again later.",
+                                      "data": { "retryAfterSeconds": 1800 }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "503",
+                    description = "A presence code was sent and could not be checked (Redis unavailable)",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Presence codes unavailable", value = """
+                                    {
+                                      "code": "PRESENCE_UNAVAILABLE",
+                                      "message": "Presence codes are unavailable right now. Please try again shortly.",
+                                      "data": null
+                                    }
+                                    """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
                     description = "Unknown shop",
@@ -782,7 +858,18 @@ public class ShopController {
             @Valid @RequestBody Dtos.TillBalanceRequest req) {
         UUID tenantId = tenantContext.requireTenantId();
         Dtos.ShopResponse shop = requireTillShop(tenantId, shopId);
-        Dtos.TillBalanceResponse data = tillBalance.lookup(tenantId, shop.merchantId(), req.phoneNumber());
+        // The customer: the phone the till typed (POS guide v2.6, unchanged), or
+        // the presence code they showed, resolved AFTER the shop checks so a till
+        // that may not use this shop never touches (or binds) a code.
+        String phone;
+        if (req.hasPresenceCode()) {
+            requireOneCustomer(req);
+            phone = tillPresence.lookup(tenantId, req.presenceCode(), TillPresence.shop(shopId));
+        } else {
+            tillPresence.phoneForm(com.innbucks.loyaltyservice.config.LoyaltyMetrics.TILL_BALANCE_LOOKUP);
+            phone = req.phoneNumber();
+        }
+        Dtos.TillBalanceResponse data = tillBalance.lookup(tenantId, shop.merchantId(), phone);
         return ResponseEntity.ok()
                 .cacheControl(org.springframework.http.CacheControl.noStore())
                 .body(ApiResult.ok("Balance retrieved", data));
@@ -811,7 +898,13 @@ public class ShopController {
                           "JWT, and when their JWT names a shop it must be THIS shop; a MERCHANT_ADMIN only " +
                           "at shops of merchants its business owns (NOT_MERCHANT_OWNER); SUPER_ADMIN at any " +
                           "shop in the tenant. The phone is staff-typed, so a staff " +
-                          "member cannot earn to their own phone (SELF_EARN) or a colleague's (STAFF_RECIPIENT).")
+                          "member cannot earn to their own phone (SELF_EARN) or a colleague's (STAFF_RECIPIENT).\n\n" +
+                          "**Presence code (2026-12-09):** instead of `phoneNumber`, send the `presenceCode` the " +
+                          "customer shows in their InnBucks app (or the one this till just used for the balance " +
+                          "lookup). It is used up when the checkout succeeds; a refused checkout leaves it with " +
+                          "this till for a retry, and resending the same `reference` after success replays as " +
+                          "above. Send exactly one of the two. Once a cell turns presence on, a points part with " +
+                          "only a phone is 400 PRESENCE_CODE_REQUIRED (a cash-only checkout is unaffected).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "201",
@@ -891,6 +984,20 @@ public class ShopController {
                                               "message": "transactionType must be PURCHASE or CARD_PAYMENT.",
                                               "data": null
                                             }
+                                            """),
+                                    @ExampleObject(name = "Phone and presence code both sent", value = """
+                                            {
+                                              "code": "RECIPIENT_REQUIRED",
+                                              "message": "supply exactly one of phoneNumber or presenceCode",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Presence code required (switch on)", value = """
+                                            {
+                                              "code": "PRESENCE_CODE_REQUIRED",
+                                              "message": "Ask the customer to show the presence code from their InnBucks app, and send it as presenceCode.",
+                                              "data": null
+                                            }
                                             """)
                             })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
@@ -901,7 +1008,8 @@ public class ShopController {
                             + "isn't one a MERCHANT_ADMIN's business owns (NOT_MERCHANT_OWNER), the phone "
                             + "is the caller's own (SELF_EARN) or a staff member's of this merchant "
                             + "(STAFF_RECIPIENT), or — for a points part — the customer can't spend yet "
-                            + "(USER_PENDING) or is blocked (USER_BLOCKED).",
+                            + "(USER_PENDING) or is blocked (USER_BLOCKED); or a presence code that is wrong, "
+                            + "expired, used or another till's (PRESENCE_CODE_INVALID).",
                     content = @Content(mediaType = "application/json",
                             examples = {
                                     @ExampleObject(name = "Not your shop", value = """
@@ -945,6 +1053,13 @@ public class ShopController {
                                               "message": "Your rewards account is still being set up, so these points can't be spent yet. You'll keep earning in the meantime.",
                                               "data": null
                                             }
+                                            """),
+                                    @ExampleObject(name = "Wrong, expired or used presence code", value = """
+                                            {
+                                              "code": "PRESENCE_CODE_INVALID",
+                                              "message": "This presence code is not valid. Ask the customer to show a new one.",
+                                              "data": null
+                                            }
                                             """)
                             })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
@@ -969,6 +1084,31 @@ public class ShopController {
                                       "message": "transaction with this merchant reference already exists",
                                       "data": null
                                     }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Too many wrong presence codes from this till or at this shop: presence codes "
+                            + "are locked there for a while (the phone form still works while presence is off)",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Presence codes locked", value = """
+                                    {
+                                      "code": "PRESENCE_ATTEMPTS_LOCKED",
+                                      "message": "Too many incorrect presence codes were tried. Please wait and try again later.",
+                                      "data": { "retryAfterSeconds": 1800 }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "503",
+                    description = "A presence code was sent and could not be checked (Redis unavailable)",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Presence codes unavailable", value = """
+                                    {
+                                      "code": "PRESENCE_UNAVAILABLE",
+                                      "message": "Presence codes are unavailable right now. Please try again shortly.",
+                                      "data": null
+                                    }
                                     """)))
     })
     @PreAuthorize("hasAnyRole('SHOP_USER','SHOP_ADMIN','MERCHANT_ADMIN','SUPER_ADMIN')")
@@ -984,9 +1124,27 @@ public class ShopController {
         // POS that sends none gets a server-generated one (the old behaviour),
         // so its resend is a new sale. Mirrors /payments/shop-checkout's
         // "SHOP-" + UUID convention.
-        String reference = req.reference() == null || req.reference().isBlank()
+        boolean tillReference = req.reference() != null && !req.reference().isBlank();
+        String reference = !tillReference
                 ? "SHOP-" + UUID.randomUUID()
                 : req.reference().trim();
+        // The customer: the phone the till typed (POS guide v2.6, unchanged), or
+        // the presence code they showed (2026-12-09). A code is held for this sale
+        // and used up only when the checkout succeeds; the same till resending the
+        // same reference afterwards gets the same customer (a replay).
+        TillPresence.Claim claim = null;
+        String phone;
+        if (req.hasPresenceCode()) {
+            requireOneCustomer(req);
+            claim = tillPresence.claimForSpend(tenantId, req.presenceCode(), TillPresence.shop(shopId),
+                    tillReference ? reference : null);
+            phone = claim.phone();
+        } else {
+            if (req.pointsValue() != null && req.pointsValue().signum() > 0) {
+                tillPresence.phoneForm(com.innbucks.loyaltyservice.config.LoyaltyMetrics.TILL_GUEST_CHECKOUT);
+            }
+            phone = req.phoneNumber();
+        }
         // Load the STAFF_RECIPIENT snapshot before the checkout's transaction
         // opens, so the guard inside it never waits on user-service. Never refuses.
         shopCheckout.prewarmStaffRecipientGuard(tenantId, shop.merchantId());
@@ -995,9 +1153,16 @@ public class ShopController {
         // V44 eligibility check runs outside the checkout's transaction.
         // A refused earn's evidence (SELF_EARN, STAFF_RECIPIENT) is written after
         // the checkout's transaction has ended (FC-96).
-        ShopCheckoutService.TillResult t = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> eligibilityDeferral.run(() -> shopCheckout.tillCheckout(
-                tenantId, shopId, req.phoneNumber(), req.cashAmount(), req.pointsValue(), req.currency(),
-                req.transactionType(), reference)));
+        ShopCheckoutService.TillResult t;
+        try {
+            t = com.innbucks.loyaltyservice.service.FraudEvidence.run(() -> eligibilityDeferral.run(() -> shopCheckout.tillCheckout(
+                    tenantId, shopId, phone, req.cashAmount(), req.pointsValue(), req.currency(),
+                    req.transactionType(), reference)));
+        } catch (RuntimeException refused) {
+            tillPresence.release(claim);
+            throw refused;
+        }
+        tillPresence.spent(claim);
         ShopCheckoutService.Result r = t.result();
         Dtos.GuestShopCheckoutResponse data = new Dtos.GuestShopCheckoutResponse(
                 r.shopId(), r.merchantId(), r.loyaltyUserId(),
@@ -1010,7 +1175,7 @@ public class ShopController {
         if (!t.replayed()) {
             try {
                 guestCheckoutNotifier.notifyPointsEarned(
-                        shop.name(), req.phoneNumber(), r.pointsEarned(), r.walletBalanceAfter());
+                        shop.name(), phone, r.pointsEarned(), r.walletBalanceAfter());
             } catch (RuntimeException e) {
                 log.warn("Failed to dispatch guest-checkout notification: {}", e.getMessage());
             }

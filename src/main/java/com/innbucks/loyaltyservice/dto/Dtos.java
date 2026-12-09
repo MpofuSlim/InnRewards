@@ -356,11 +356,13 @@ public class Dtos {
     // points leg needs a registered customer with the balance. The merchant is
     // derived from the shop, so it is NOT part of the request — the controller
     // enforces ownership from the caller's JWT merchant scope instead.
+    @CustomerAtTill.PhoneOrPresenceCode
     public record GuestShopCheckoutRequest(
-            @Schema(example = "+263771234567",
+            @Schema(example = "+263771234567", nullable = true,
                     description = "Customer's phone number (E.164). Points accrue against this phone; " +
-                                  "no registration required to earn.")
-            @NotBlank String phoneNumber,
+                                  "no registration required to earn. Required unless `presenceCode` is sent; " +
+                                  "send exactly one of the two.")
+            String phoneNumber,
             @Schema(example = "7.00", nullable = true,
                     description = "Part of the bill paid in cash or by card. Points are earned on this per " +
                                   "the merchant's loyalty rules. Omit or 0 when the whole bill is paid with points.")
@@ -382,11 +384,24 @@ public class Dtos {
                     description = "The till's receipt reference, unique per sale. A retry with the same " +
                                   "reference and phone returns the original checkout (replayed: true) and moves " +
                                   "nothing. Omitted = the server generates one, and a retry is a new sale.")
-            @Size(max = 64) String reference
-    ) {
+            @Size(max = 64) String reference,
+            @Schema(example = "IBPC1.q2Vx0bT7kH4mN9pR1sW3yA", nullable = true,
+                    description = "The customer presence code, in place of `phoneNumber` (2026-12-09): what the " +
+                                  "till scans from the customer's InnBucks app (`IBPC1.` + 22 characters), or the " +
+                                  "6 digits the customer reads out. Proves the customer is at the till. Send " +
+                                  "exactly one of `phoneNumber` and `presenceCode`. Required for a points part " +
+                                  "once the cell turns presence on (400 PRESENCE_CODE_REQUIRED).")
+            @Size(max = 64) String presenceCode
+    ) implements CustomerAtTill {
         /** Back-compat constructor for the cash-only shape. */
         public GuestShopCheckoutRequest(String phoneNumber, BigDecimal cashAmount) {
-            this(phoneNumber, cashAmount, null, null, null, null);
+            this(phoneNumber, cashAmount, null, null, null, null, null);
+        }
+
+        /** The POS guide v2.6 shape: the customer named by phone. */
+        public GuestShopCheckoutRequest(String phoneNumber, BigDecimal cashAmount, BigDecimal pointsValue,
+                                        String currency, TransactionType transactionType, String reference) {
+            this(phoneNumber, cashAmount, pointsValue, currency, transactionType, reference, null);
         }
     }
 
@@ -433,10 +448,24 @@ public class Dtos {
     // The till's balance lookup: what a customer can pay with points at this
     // shop, before the checkout. The phone rides the body so it stays out of
     // URL logs, as in the support lookup.
+    @CustomerAtTill.PhoneOrPresenceCode
     public record TillBalanceRequest(
-            @Schema(example = "+263771234567", description = "Customer's phone number, any spelling the earn accepts.")
-            @NotBlank String phoneNumber
-    ) {}
+            @Schema(example = "+263771234567", nullable = true,
+                    description = "Customer's phone number, any spelling the earn accepts. Required unless " +
+                                  "`presenceCode` is sent; send exactly one of the two.")
+            String phoneNumber,
+            @Schema(example = "482913", nullable = true,
+                    description = "The customer presence code, in place of `phoneNumber` (2026-12-09): the QR " +
+                                  "payload scanned from the customer's InnBucks app, or the 6 digits they read " +
+                                  "out. The lookup does not use the code up: the same till then sends it with " +
+                                  "the checkout or burn. Required once the cell turns presence on.")
+            @Size(max = 64) String presenceCode
+    ) implements CustomerAtTill {
+        /** The POS guide v2.6 shape: the customer named by phone. */
+        public TillBalanceRequest(String phoneNumber) {
+            this(phoneNumber, null);
+        }
+    }
 
     public record TillBalanceResponse(
             @Schema(example = "****4567", description = "The phone, last four digits only.")
@@ -716,8 +745,34 @@ public class Dtos {
                                   "+263771234567). An unknown phone is 404 — a burn NEVER creates an " +
                                   "account — and an unparseable one is 400 BAD_PHONE. A CUSTOMER may only " +
                                   "name their own phone (403 NOT_WALLET_OWNER otherwise).")
-            String assigneePhone
+            String assigneePhone,
+            @Schema(example = "IBPC1.q2Vx0bT7kH4mN9pR1sW3yA", nullable = true,
+                    description = "The customer presence code, in place of `userId` / `assigneePhone` " +
+                                  "(2026-12-09): the QR payload scanned from the customer's InnBucks app, or " +
+                                  "the 6 digits they read out. Till staff only (a CUSTOMER is 403 " +
+                                  "PRESENCE_CODE_TILL_ONLY). Exactly one of the three must be set. Required for " +
+                                  "a till once the cell turns presence on (400 PRESENCE_CODE_REQUIRED).")
+            @Size(max = 64) String presenceCode
     ) {
+        /**
+         * The POS guide v2.6 canonical shape (account by {@code userId} or
+         * {@code assigneePhone}, no presence code).
+         */
+        public RedemptionRequest(UUID merchantId, UUID userId, BigDecimal points, String reason,
+                                 String reference, BigDecimal amount, String currency, String assigneePhone) {
+            this(merchantId, userId, points, reason, reference, amount, currency, assigneePhone, null);
+        }
+
+        /** True when a presence code was sent. */
+        public boolean hasPresenceCode() {
+            return presenceCode != null && !presenceCode.isBlank();
+        }
+
+        /** This request with the customer named by phone and no presence code: what a code resolved to. */
+        public RedemptionRequest withResolvedPhone(String phone) {
+            return new RedemptionRequest(merchantId, null, points, reason, reference, amount, currency, phone, null);
+        }
+
         /**
          * Back-compat constructor for callers built against the pre-rate,
          * points-only shape. New callers should prefer the full constructor and
@@ -725,7 +780,7 @@ public class Dtos {
          */
         public RedemptionRequest(UUID merchantId, UUID userId, BigDecimal points,
                                  String reason, String reference) {
-            this(merchantId, userId, points, reason, reference, null, null, null);
+            this(merchantId, userId, points, reason, reference, null, null, null, null);
         }
 
         /**
@@ -735,7 +790,7 @@ public class Dtos {
          */
         public RedemptionRequest(UUID merchantId, UUID userId, BigDecimal points,
                                  String reason, String reference, BigDecimal amount) {
-            this(merchantId, userId, points, reason, reference, amount, null, null);
+            this(merchantId, userId, points, reason, reference, amount, null, null, null);
         }
 
         /**
@@ -746,7 +801,7 @@ public class Dtos {
          */
         public RedemptionRequest(UUID merchantId, UUID userId, BigDecimal points,
                                  String reason, String reference, BigDecimal amount, String currency) {
-            this(merchantId, userId, points, reason, reference, amount, currency, null);
+            this(merchantId, userId, points, reason, reference, amount, currency, null, null);
         }
     }
 

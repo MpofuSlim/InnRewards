@@ -47,13 +47,16 @@ public class TransactionController {
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
     private final com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral;
     private final com.innbucks.loyaltyservice.service.TillReversalGuard reversalGuard;
+    private final com.innbucks.loyaltyservice.service.TillPresence tillPresence;
 
     public TransactionController(TransactionService transactions, TransferService transferService,
                                  RedemptionService redemptionService, TenantContext tenantContext,
                                  com.innbucks.loyaltyservice.service.UserService users,
                                  com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
                                  com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral,
-                                 com.innbucks.loyaltyservice.service.TillReversalGuard reversalGuard) {
+                                 com.innbucks.loyaltyservice.service.TillReversalGuard reversalGuard,
+                                 com.innbucks.loyaltyservice.service.TillPresence tillPresence) {
+        this.tillPresence = tillPresence;
         this.eligibilityDeferral = eligibilityDeferral;
         this.reversalGuard = reversalGuard;
         this.transactions = transactions;
@@ -719,7 +722,17 @@ public class TransactionController {
                           "**A CUSTOMER's own `reference` is theirs, never the merchant's.** It is stored as " +
                           "`C:<their loyalty user id>:<reference>` (a value over 61 characters as `C:<id>:#` and " +
                           "its SHA-256), and so is `reason` when it is stored in place of a missing reference. " +
-                          "The customer's own retry still replays; a till's receipt number is never claimed.")
+                          "The customer's own retry still replays; a till's receipt number is never claimed.\n\n" +
+                          "**Presence code (2026-12-09), tills only.** Instead of `userId` / `assigneePhone`, a " +
+                          "till sends the `presenceCode` the customer shows in their InnBucks app (the QR payload " +
+                          "or the 6 digits they read out): it proves the customer is at the counter. Exactly one " +
+                          "of the three. The code is used up when the burn succeeds; a refused burn leaves it with " +
+                          "this till for a retry, and the same till resending the same `reference` afterwards " +
+                          "replays as above. A wrong, expired, used or another till's code is 403 " +
+                          "PRESENCE_CODE_INVALID; too many of them lock this till (or its shop) out of codes with " +
+                          "429 PRESENCE_ATTEMPTS_LOCKED. A CUSTOMER cannot send one (403 PRESENCE_CODE_TILL_ONLY). " +
+                          "Once a cell turns presence on, a till's burn by `userId` or `assigneePhone` is 400 " +
+                          "PRESENCE_CODE_REQUIRED; a customer's own burn is unaffected.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -755,7 +768,9 @@ public class TransactionController {
                             + "less than one point, which would debit nothing), MERCHANT_REQUIRED "
                             + "(no `merchantId` in the body and none on the token), UNSUPPORTED_CURRENCY, "
                             + "NO_FX_RATE (a non-USD currency with no in-force exchange rate), RATE_MISMATCH, "
-                            + "WALLET_LOCKED, or INSUFFICIENT_FUNDS when the wallet cannot cover the debit. "
+                            + "WALLET_LOCKED, INSUFFICIENT_FUNDS when the wallet cannot cover the debit, or "
+                            + "PRESENCE_CODE_REQUIRED (a till's burn without a presence code, once presence is "
+                            + "required on the cell). "
                             + "Branch on `code`.",
                     content = @Content(
                             mediaType = "application/json",
@@ -772,6 +787,20 @@ public class TransactionController {
                                     {
                                       "code": "RECIPIENT_REQUIRED",
                                       "message": "supply exactly one of userId or assigneePhone",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Presence code sent with userId or assigneePhone", value = """
+                                    {
+                                      "code": "RECIPIENT_REQUIRED",
+                                      "message": "supply exactly one of userId, assigneePhone or presenceCode",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Presence code required (switch on)", value = """
+                                    {
+                                      "code": "PRESENCE_CODE_REQUIRED",
+                                      "message": "Ask the customer to show the presence code from their InnBucks app, and send it as presenceCode.",
                                       "data": null
                                     }
                                     """),
@@ -811,7 +840,9 @@ public class TransactionController {
                             + "BEFORE the spend gate, so a refused staff caller never learns the holder's "
                             + "state. `message` on the USER_* codes is customer-safe — render it verbatim. "
                             + "USER_PENDING is the one a customer app meets most: branch on it rather than "
-                            + "on the 403 alone.",
+                            + "on the 403 alone. A till's presence code that is wrong, expired, used or "
+                            + "another till's is PRESENCE_CODE_INVALID; a CUSTOMER sending one is "
+                            + "PRESENCE_CODE_TILL_ONLY.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -841,6 +872,20 @@ public class TransactionController {
                                     {
                                       "code": "USER_BLOCKED",
                                       "message": "Your account is currently suspended. Please contact support.",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Wrong, expired or used presence code", value = """
+                                    {
+                                      "code": "PRESENCE_CODE_INVALID",
+                                      "message": "This presence code is not valid. Ask the customer to show a new one.",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "A customer sent a presence code", value = """
+                                    {
+                                      "code": "PRESENCE_CODE_TILL_ONLY",
+                                      "message": "A presence code is presented at a till, not by the customer.",
                                       "data": null
                                     }
                                     """)}
@@ -908,6 +953,37 @@ public class TransactionController {
                                     }
                                     """)}
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Too many wrong presence codes from this till, or at its shop (or merchant): "
+                            + "presence codes are locked there for a while",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Presence codes locked", value = """
+                                    {
+                                      "code": "PRESENCE_ATTEMPTS_LOCKED",
+                                      "message": "Too many incorrect presence codes were tried. Please wait and try again later.",
+                                      "data": { "retryAfterSeconds": 1800 }
+                                    }
+                                    """)
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "503",
+                    description = "A presence code was sent and could not be checked (Redis unavailable)",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Presence codes unavailable", value = """
+                                    {
+                                      "code": "PRESENCE_UNAVAILABLE",
+                                      "message": "Presence codes are unavailable right now. Please try again shortly.",
+                                      "data": null
+                                    }
+                                    """)
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('CUSTOMER','SHOP_USER','SHOP_ADMIN','MERCHANT_ADMIN','SUPER_ADMIN')")
@@ -923,8 +999,36 @@ public class TransactionController {
         // (EligibilityDeferral), so the gate never holds a connection across it.
         UUID tenantId = tenantContext.requireTenantId();
         UUID merchantId = CallerDetails.resolveMerchantId(req.merchantId());
-        var result = eligibilityDeferral.run(() ->
-                redemptionService.redeemPointsIdempotent(tenantId, merchantId, req, true));
+        // The customer: userId / assigneePhone (POS guide v2.6, unchanged), or
+        // the presence code a till's customer showed (2026-12-09), resolved to
+        // their phone and held for this burn. The code is used up only when the
+        // burn succeeds; every check below runs on the resolved phone exactly as
+        // on assigneePhone.
+        com.innbucks.loyaltyservice.service.TillPresence.Claim claim = null;
+        Dtos.RedemptionRequest named = req;
+        if (req.hasPresenceCode()) {
+            if (req.userId() != null || (req.assigneePhone() != null && !req.assigneePhone().isBlank())) {
+                throw com.innbucks.loyaltyservice.exception.LoyaltyException.badRequest("RECIPIENT_REQUIRED",
+                        "supply exactly one of userId, assigneePhone or presenceCode");
+            }
+            claim = tillPresence.claimForSpend(tenantId, req.presenceCode(),
+                    com.innbucks.loyaltyservice.service.TillPresence.outletOf(merchantId), req.reference());
+            named = req.withResolvedPhone(claim.phone());
+        } else if (com.innbucks.loyaltyservice.security.AccessPolicy.mayPresentPresenceCode()) {
+            // A till naming the customer by id or phone: counted, and refused
+            // once the cell requires presence. A customer's own burn is not.
+            tillPresence.phoneForm(com.innbucks.loyaltyservice.config.LoyaltyMetrics.TILL_REDEEM);
+        }
+        Dtos.RedemptionRequest effective = named;
+        RedemptionService.RedemptionResult result;
+        try {
+            result = eligibilityDeferral.run(() ->
+                    redemptionService.redeemPointsIdempotent(tenantId, merchantId, effective, true));
+        } catch (RuntimeException refused) {
+            tillPresence.release(claim);
+            throw refused;
+        }
+        tillPresence.spent(claim);
         Map<String, Object> data = Map.of(
                 "status", "OK",
                 "transactionId", result.transactionId(),

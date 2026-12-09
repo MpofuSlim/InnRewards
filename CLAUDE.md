@@ -4147,9 +4147,10 @@ SUPER_ADMIN and would 403 a TENANT_ADMIN in their own tenant. Pinned by
   any program can burn a customer's points earned in every program: earn (or
   guest-checkout) a cent to the phone to create the local projection, then burn.
   The only controls are attribution (`posted_by`, the till's `shop_id` on the
-  row) and the customer's after-commit burn SMS. A presence factor (an OTP, a
-  customer-scanned confirmation) or a per-cashier burn ceiling like the
-  adjustment ceilings is an owner decision, not built.
+  row) and the customer's after-commit burn SMS. **The presence factor is built
+  (2026-12-09, "The customer must be present at the till" below) and enforced
+  only once a cell turns `LOYALTY_TILL_REQUIRE_PRESENCE` on**; until then this
+  stays open. A per-cashier burn ceiling is still an owner decision, not built.
 
 ## Till flows: cashier burn, shop-staff membership, QR shop + status (V58)
 
@@ -4439,6 +4440,139 @@ merchant check. Owner's go, 2026-12-08.
   shape), `ShopControllerSecurityTest` (`merchant_admin_*`, the real chain) and
   `TillMerchantShopScopeIT` (real JWTs and Postgres; fails on the old code with
   a 201 at the other business's shop).
+
+## The customer must be present at the till: presence codes (2026-12-09)
+
+**A signed-in Super app customer asks for a short-lived presence code
+(`POST /loyalty/users/me/presence-code`); a till sends it as `presenceCode` in
+place of the phone on the balance lookup, the points burn and the checkout.**
+Security item #14, owner's go 2026-12-09 ("implement", no Jira ticket). Before
+it, any till (a POS key, a cashier) read any number's balance and burned its
+points by TYPING the phone: the burn needed no proof the customer was there
+(the "Still open" bullet under "A cashier can serve a customer").
+
+- **The code** (`service/PresenceCodeService`): two spellings of one code, the
+  QR payload `IBPC1.` + 128 random bits (base64url, 22 characters) and a 6-digit
+  number the customer reads out. Lives `LOYALTY_TILL_PRESENCE_CODE_TTL` (PT2M;
+  30 s to 10 min, refused at boot outside). **One live code per customer**: a new
+  one deletes the old record and its two indexes in the same script.
+  Optional `X-Tenant-Id` / `X-Tenant-Code` on issue limits it to that brand;
+  without one it works at any brand's till (`TenantContext.optionalTenantId`: a
+  header that is sent is resolved and checked, never ignored).
+- **Only keyed HMACs in Redis**, under a SUB-KEY of `loyalty.qr.secret`
+  (`HMAC(qrSecret, "innbucks-loyalty:presence-code:v1")`): never a bare hash,
+  which a million guesses reverse for 6 digits. Keys
+  `loyalty:presence:c:<hmac(phone)>` (hash: phone, tenant, num, qr, state,
+  till, ref, token), `:n:<hmac(number)>` and `:q:<hmac(qr)>` (both → the phone's
+  HMAC). The record holds the phone (what a code resolves to) and the HMAC of the
+  till that used it, never the code. **All three are written by ONE Lua script
+  with the same `PX`**; every later write is an `HSET` on an existing record
+  (keeps its TTL), and every writing script checks the record exists first, so
+  no script can create a key without a TTL (`noeviction` rule). No new secret.
+- **Life of a code** (`RESOLVE_SCRIPT`, `FINISH_SCRIPT`):
+  - **LIVE**: the FIRST till that presents it (lookup or spend) is BOUND to it:
+    no other till can use it. The till is the caller's account (a POS key's
+    id, a cashier's login; else the token subject), never a request field.
+  - **A balance lookup does not use it up**, so a till looks up and then charges
+    on one scan. It answers only a LIVE code for its bound till.
+  - **SPENDING**: a burn or checkout holds it. A concurrent spend of the same
+    code is a miss, unless it carries the same reference (a retry of the same
+    sale, which the reference itself dedups). **Single use under concurrency** is
+    the script's state change, pinned with 24 threads.
+  - **SPENT** when the spend succeeds; a spend that FAILED (insufficient funds,
+    USER_PENDING, another merchant) puts it back to LIVE, and **unbinds it if
+    that spend bound it**, so a till then refused cannot hold the customer's code.
+  - **A spent code replays only for the same till with the same reference**: a
+    till that lost the response retries exactly as with a phone (the reference
+    idempotency answers it). A server-generated checkout reference never replays.
+  - Wrong, expired, used, another tenant's or another till's: **one opaque
+    `403 PRESENCE_CODE_INVALID`** "This presence code is not valid. Ask the
+    customer to show a new one."
+- **Wrong codes are locked out per TILL and per OUTLET**
+  (`service/PresenceCodeGuard`): 5 wrong codes from one till
+  (`LOYALTY_TILL_PRESENCE_TILL_MAX_FAILURES`) or 20 at one shop
+  (`..._OUTLET_MAX_FAILURES`; a burn whose till names no shop counts under its
+  merchant) within 15 minutes (`..._GUARD_WINDOW`) lock presence codes there for
+  30 (`..._GUARD_LOCK_DURATION`): `429 PRESENCE_ATTEMPTS_LOCKED` with
+  `Retry-After` and `data.retryAfterSeconds` (its own `GlobalExceptionHandler`
+  method). **The voucher guard's machinery, reused, not copied**: its
+  `ADMIT_SCRIPT` / `MISS_SCRIPT` (reservation before the lookup, every key with a
+  TTL) and its in-memory `FallbackStore` when Redis is down, under the prefix
+  `loyalty:presence-guard:{<sha256 ref>}:*`. Manual unlock as in the voucher
+  runbook (`printf 'till:<account id>' | sha256sum | cut -c1-32`, or
+  `shop:<uuid>`). The outlet lock is a deliberate DoS trade: one bad cashier can
+  stop a shop's codes for 30 minutes; with the switch off the phone form still
+  works.
+- **Who may present one: `AccessPolicy.mayPresentPresenceCode()`** (new
+  `@Decision`): SUPER_ADMIN, MERCHANT_ADMIN, SHOP_ADMIN, SHOP_USER, never a plain
+  customer (`403 PRESENCE_CODE_TILL_ONLY` on `/loyalty/redeem`). The issue
+  endpoint reaches `AccessPolicy.ownedPhone()`: a staff, business or gate token
+  is `400 NO_PHONE_CLAIM` whatever phone it carries (FC-77).
+- **Where the code is resolved, and in what order:**
+  - balance lookup and checkout: AFTER `requireTillShop`, so a till that may not
+    use the shop never touches (or binds) a code; the resolved phone replaces the
+    typed one for everything after it (earn guards, burn, notifier);
+  - burn: in the controller, before `EligibilityDeferral` (whose replay re-runs
+    the request, which then carries the resolved phone as `assigneePhone`), and
+    the service then runs every check exactly as on `assigneePhone`;
+  - **exactly one way to name the customer**: phone and code together is
+    `400 RECIPIENT_REQUIRED` ("supply exactly one of phoneNumber or presenceCode";
+    on the burn "supply exactly one of userId, assigneePhone or presenceCode").
+- **Additive, byte for byte, until the switch.** `phoneNumber` lost its
+  `@NotBlank` (it is optional when a code is sent); `CustomerAtTill.PhoneOrPresenceCode`,
+  a class-level constraint, reports a missing phone on `phoneNumber` with
+  `@NotBlank`'s own message, so `{}` still answers
+  `data.phoneNumber = "must not be blank"`. The records gained `presenceCode` as
+  their LAST component and keep their old constructors. `PosGuideV26ShapeTest`
+  and `PosGuideV26ContractIT` pass untouched. Redis unavailable: a code is
+  `503 PRESENCE_UNAVAILABLE` (no in-memory fallback for a credential); the phone
+  form never touches Redis.
+- **The switch, `LOYALTY_TILL_REQUIRE_PRESENCE` (default false, enabled
+  NOWHERE): the POS guide v3.0 cut-over.** On, a till's balance lookup by phone,
+  its burn by `userId` or `assigneePhone`, and a checkout with a points part by
+  phone are `400 PRESENCE_CODE_REQUIRED`. A cash-only checkout and a customer's
+  own burn are unaffected. **Turn it on per cell only once
+  `loyalty.till.phone_form{outcome=allowed}` has read 0 there for a while**
+  (every till moved to codes), after a v3.0 guide has gone to every integrator
+  (GAAP). It is not a deploy setting to flip for a test.
+- **Metrics** (registered at 0): `loyalty.presence.code{outcome=issued|looked_up|spent|replayed|refused|locked|unavailable}`
+  and `loyalty.till.phone_form{endpoint=balance_lookup|guest_checkout|redeem, outcome=allowed|refused}`.
+  A run of `refused` or any `locked` from one till is someone guessing.
+- **Residuals, stated:** a cash-only checkout by phone still returns
+  `walletBalanceAfter` for any typed number (disclosure, open since V58), even
+  with the switch on; the 6-digit spelling is guessable by design (the lockout is
+  its bound: an outlet tries at most 20 in 15 minutes against however many codes
+  are live); a SPENT that cannot be written (Redis down after the sale) leaves the
+  code usable by the same till until its TTL (logged); the gateway route is
+  unchanged (`/loyalty/**` already covers the new path).
+- **Rules not to break:** never store or log a code or its bare hash; every new
+  presence key is written by a script that sets its TTL, or is an `HSET` on an
+  existing record; a code is resolved only after the endpoint's own shop and
+  merchant checks; a new till endpoint that takes a customer's phone accepts
+  `presenceCode` the same way and counts its phone form.
+- **Deploy:** loyalty-service alone. No migration, no new secret, no config
+  required (every key has a default; the switch defaults off). The Super app
+  needs the new endpoint before any till can use codes; tills need nothing until
+  v3.0. Rollback is a clean `set image`: the old image ignores `presenceCode`
+  (Jackson drops unknown fields), so a till sending only a code would then get
+  the old `400 data.phoneNumber` — roll back before integrators depend on it, or
+  not at all. Redis keys expire on their own within minutes.
+- Pinned by `PresenceCodeServiceTest` (keyed hashes, TTL handed to the script,
+  clash retry, 503s, no Redis call for a malformed code), `TillPresenceTest` (who,
+  the opaque refusal, the per-till and per-shop locks, the switch, finishing,
+  metrics at 0), `PresenceCodeRedisIT` (real Redis: TTLs on every key, nothing in
+  the keyspace names a phone or code, replace, bind, single use under 24 threads,
+  replay, release and unbind, expiry, the guard's keys), `TillPresenceEndpointsTest`
+  (both forms on all three till endpoints and the issue endpoint),
+  `TillPresenceSecurityTest` (the real chain with the test profile's no-Redis: the
+  unchanged validation answer, five wrong codes then the 429 on the in-memory
+  lockout, the issue endpoint per token and its 503) and
+  `AccessPolicyPresenceCodeTest`. `TillPresenceSecurityTest` declares exactly
+  `ShopControllerSecurityTest`'s `@MockitoBean`s on purpose: a new mock set is a
+  new cached Spring context with its own pool, and one more context took the
+  shared test Postgres past `max_connections` ("too many clients already" in
+  `VoucherControllerSecurityTest`). A new `@SpringBootTest` reuses an existing
+  mock set where it can.
 
 ## A till's reference is the till's own: no customer can plant one (FC-78, 2026-12-08)
 

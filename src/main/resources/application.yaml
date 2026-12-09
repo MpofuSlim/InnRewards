@@ -399,6 +399,22 @@ loyalty:
     # How long a POS API key may refund (reverse) a sale it posted itself.
     # Older sales, and anything another key or person posted, need a supervisor.
     reversal-window-days: ${LOYALTY_POS_REVERSAL_WINDOW_DAYS:30}
+  till:
+    # Customer presence codes (2026-12-09): the Super app shows a short-lived code,
+    # the till presents it instead of typing the phone (TillPresence).
+    presence:
+      # The POS guide v3.0 cut-over. OFF everywhere: when true, the till balance
+      # lookup, the till burn and a checkout with a points part refuse the
+      # phone-only form (400 PRESENCE_CODE_REQUIRED). Turn on only once
+      # loyalty.till.phone_form{outcome=allowed} reads 0 on that cell.
+      require-presence: ${LOYALTY_TILL_REQUIRE_PRESENCE:false}
+      code-ttl: ${LOYALTY_TILL_PRESENCE_CODE_TTL:PT2M}
+      guard-enabled: ${LOYALTY_TILL_PRESENCE_GUARD_ENABLED:true}
+      guard-window: ${LOYALTY_TILL_PRESENCE_GUARD_WINDOW:PT15M}
+      till-max-failures: ${LOYALTY_TILL_PRESENCE_TILL_MAX_FAILURES:5}
+      outlet-max-failures: ${LOYALTY_TILL_PRESENCE_OUTLET_MAX_FAILURES:20}
+      guard-lock-duration: ${LOYALTY_TILL_PRESENCE_GUARD_LOCK_DURATION:PT30M}
+      fallback-max-entries: ${LOYALTY_TILL_PRESENCE_FALLBACK_MAX_ENTRIES:100000}
   http:
     # FC-81: the largest request body this service reads, in bytes, for anything
     # that is not multipart/* (the CSV uploads keep the multipart limits). Over

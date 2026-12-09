@@ -78,6 +78,23 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
+    /**
+     * The customer presence-code lockout (2026-12-09): the voucher lockout's
+     * shape, its own code. More specific than the {@link LoyaltyException}
+     * handler, so Spring picks this one and keeps the header and the data.
+     */
+    @ExceptionHandler(PresenceAttemptsLockedException.class)
+    public ResponseEntity<ApiResult<RetryAfterDetail>> handle(PresenceAttemptsLockedException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(ex.getRetryAfterSeconds()))
+                .cacheControl(CacheControl.noStore())
+                .body(ApiResult.<RetryAfterDetail>builder()
+                        .code(ex.getCode())
+                        .message(ex.getMessage())
+                        .data(new RetryAfterDetail(ex.getRetryAfterSeconds()))
+                        .build());
+    }
+
     /** {@code data} of a 429: how long until the caller may try again. */
     public record RetryAfterDetail(long retryAfterSeconds) {
     }

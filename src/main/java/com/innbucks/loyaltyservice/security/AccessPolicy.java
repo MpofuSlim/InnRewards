@@ -371,6 +371,19 @@ public final class AccessPolicy {
         throw notWalletOwner();
     }
 
+    /**
+     * May the caller present a customer's PRESENCE CODE (2026-12-09, security
+     * item #14)? Staff serving a customer at a till (SUPER_ADMIN, MERCHANT_ADMIN,
+     * SHOP_ADMIN, SHOP_USER, so a POS key), never a plain customer: the code is
+     * what the customer SHOWS a till, and a customer who held another customer's
+     * code would otherwise spend that customer's points as if present. The till is
+     * still pinned to its merchant and shop by the endpoint's own checks.
+     */
+    @Decision
+    public static boolean mayPresentPresenceCode() {
+        return !CallerDetails.isPlainCustomer() && CallerDetails.hasAnyRole(REDEEM_ON_BEHALF_ROLES);
+    }
+
     /** What a phone-keyed voucher list may show the caller. */
     public enum PhoneVoucherAccess { WITH_CODES, WITHOUT_CODES }
 

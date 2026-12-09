@@ -70,6 +70,21 @@ public class TenantContext {
     }
 
     /**
+     * The tenant when the caller sent a tenant header, else {@code null}, for an
+     * endpoint where naming one is optional (the Super app's presence code). A
+     * header that is sent is resolved and checked exactly as by
+     * {@link #requireTenantId()}: a bad one is never silently ignored.
+     */
+    public UUID optionalTenantId() {
+        String id = request.getHeader("X-Tenant-Id");
+        String code = request.getHeader("X-Tenant-Code");
+        if ((id == null || id.isBlank()) && (code == null || code.isBlank())) {
+            return null;
+        }
+        return requireTenantId();
+    }
+
+    /**
      * The tenant for an invoice WRITE ({@code POST /loyalty/invoices/generate}
      * and {@code /{id}/pay}, FC-80). Those admit only fee authority (SUPER_ADMIN
      * or {@code loyalty-fees:manage}): InnBucks finance staff who bill every

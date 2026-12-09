@@ -112,6 +112,72 @@ public class LoyaltyMetrics {
         for (String outcome : PARTNER_RECONCILIATION_OUTCOMES) {
             partnerReconciliation(outcome);
         }
+        for (String outcome : PRESENCE_CODE_OUTCOMES) {
+            presenceCode(outcome);
+        }
+        for (String endpoint : TILL_PHONE_FORM_ENDPOINTS) {
+            for (String outcome : List.of(PHONE_FORM_ALLOWED, PHONE_FORM_REFUSED)) {
+                tillPhoneForm(endpoint, outcome);
+            }
+        }
+    }
+
+    // ---- customer presence codes (2026-12-09) ----------------------------
+
+    public static final String PRESENCE_ISSUED = "issued";
+    public static final String PRESENCE_LOOKED_UP = "looked_up";
+    public static final String PRESENCE_SPENT = "spent";
+    public static final String PRESENCE_REPLAYED = "replayed";
+    public static final String PRESENCE_REFUSED = "refused";
+    public static final String PRESENCE_LOCKED = "locked";
+    public static final String PRESENCE_UNAVAILABLE = "unavailable";
+
+    /** Every outcome of {@code loyalty.presence.code}, registered at 0. */
+    public static final List<String> PRESENCE_CODE_OUTCOMES = List.of(PRESENCE_ISSUED, PRESENCE_LOOKED_UP,
+            PRESENCE_SPENT, PRESENCE_REPLAYED, PRESENCE_REFUSED, PRESENCE_LOCKED, PRESENCE_UNAVAILABLE);
+
+    private Counter presenceCode(String outcome) {
+        return Counter.builder("loyalty.presence.code")
+                .description("Customer presence codes: issued in the Super app, used at a till, refused")
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    /**
+     * A customer presence code event: {@code issued} (Super app), {@code looked_up}
+     * (a till's balance lookup), {@code spent} (a burn or checkout), {@code replayed}
+     * (the same till retrying a spent code with the same reference), {@code refused}
+     * (wrong, expired, used or another till's), {@code locked} (the wrong-code
+     * lockout refused the till), {@code unavailable} (Redis could not answer).
+     */
+    public void incPresenceCode(String outcome) {
+        presenceCode(outcome).increment();
+    }
+
+    public static final String PHONE_FORM_ALLOWED = "allowed";
+    public static final String PHONE_FORM_REFUSED = "refused";
+    public static final String TILL_BALANCE_LOOKUP = "balance_lookup";
+    public static final String TILL_GUEST_CHECKOUT = "guest_checkout";
+    public static final String TILL_REDEEM = "redeem";
+    public static final List<String> TILL_PHONE_FORM_ENDPOINTS =
+            List.of(TILL_BALANCE_LOOKUP, TILL_GUEST_CHECKOUT, TILL_REDEEM);
+
+    private Counter tillPhoneForm(String endpoint, String outcome) {
+        return Counter.builder("loyalty.till.phone_form")
+                .description("Till requests naming the customer by phone (or account id) instead of a "
+                        + "presence code, by endpoint; refused once LOYALTY_TILL_REQUIRE_PRESENCE is on")
+                .tag("endpoint", endpoint)
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    /**
+     * A till naming the customer without a presence code. While the switch is off,
+     * {@code allowed} is the count of integrations still on the phone form: the v3.0
+     * cut-over is safe when it reads 0.
+     */
+    public void incTillPhoneForm(String endpoint, String outcome) {
+        tillPhoneForm(endpoint, outcome).increment();
     }
 
     public static final String TILL_LOOKUP_FOUND = "found";

@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.PartnershipDtos;
 import com.innbucks.loyaltyservice.security.TenantContext;
@@ -203,6 +204,7 @@ public class VoucherPartnershipController {
             @ApiResponse(responseCode = "200", description = "The partnerships",
                     content = @Content(examples = @ExampleObject(name = "One pending invitation", value = LIST_200)))
     })
+    @NoResourceCheck("Lists the partnerships involving the X-Tenant-Id tenant, whose membership TenantContext checks. Tenant-level, no merchant acted on.")
     public ResponseEntity<ApiResult<List<PartnershipDtos.PartnershipView>>> list() {
         return ResponseEntity.ok(ApiResult.ok("Partnerships", service.list(tenantContext.requireTenantId())));
     }
@@ -216,6 +218,7 @@ public class VoucherPartnershipController {
             @ApiResponse(responseCode = "200", description = "Every partnership",
                     content = @Content(examples = @ExampleObject(name = "All", value = LIST_200)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<List<PartnershipDtos.PartnershipView>>> listAll() {
         return ResponseEntity.ok(ApiResult.ok("Partnerships", service.listAll()));
     }
@@ -291,6 +294,7 @@ public class VoucherPartnershipController {
             @ApiResponse(responseCode = "409", description = "Already answered",
                     content = @Content(examples = @ExampleObject(name = "Answered", value = NOT_PENDING_409)))
     })
+    @NoResourceCheck("Partnerships are between tenants: one is found only among those involving the X-Tenant-Id tenant (lockInvolving), whose membership TenantContext checks. Tenant-level, no merchant acted on.")
     public ResponseEntity<ApiResult<PartnershipDtos.PartnershipView>> decline(@PathVariable UUID id) {
         return ResponseEntity.ok(ApiResult.ok("Partnership declined",
                 service.decline(tenantContext.requireTenantId(), id)));
@@ -335,6 +339,7 @@ public class VoucherPartnershipController {
             @ApiResponse(responseCode = "409", description = "Already over",
                     content = @Content(examples = @ExampleObject(name = "Ended", value = NOT_LIVE_409)))
     })
+    @NoResourceCheck("Partnerships are between tenants: one is found only among those involving the X-Tenant-Id tenant (lockInvolving), whose membership TenantContext checks. Tenant-level, no merchant acted on.")
     public ResponseEntity<ApiResult<PartnershipDtos.PartnershipView>> end(@PathVariable UUID id) {
         return ResponseEntity.ok(ApiResult.ok("Partnership ended", service.end(tenantContext.requireTenantId(), id)));
     }
@@ -359,6 +364,7 @@ public class VoucherPartnershipController {
             @ApiResponse(responseCode = "409", description = "Not active",
                     content = @Content(examples = @ExampleObject(name = "Not active", value = NOT_ACTIVE_409)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<PartnershipDtos.PartnershipView>> suspend(
             @PathVariable UUID id, @Valid @RequestBody PartnershipDtos.SuspendRequest req) {
         return ResponseEntity.ok(ApiResult.ok("Partnership suspended", service.suspend(id, req)));
@@ -375,6 +381,7 @@ public class VoucherPartnershipController {
             @ApiResponse(responseCode = "409", description = "Not suspended",
                     content = @Content(examples = @ExampleObject(name = "Not suspended", value = NOT_SUSPENDED_409)))
     })
+    @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public ResponseEntity<ApiResult<PartnershipDtos.PartnershipView>> reinstate(@PathVariable UUID id) {
         return ResponseEntity.ok(ApiResult.ok("Partnership reinstated", service.reinstate(id)));
     }

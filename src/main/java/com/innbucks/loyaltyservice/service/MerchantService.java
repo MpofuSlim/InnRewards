@@ -247,21 +247,7 @@ public class MerchantService {
      * a colleague in, and it made one column the ownership key for two products.
      */
     private static UUID resolveOrganization(UUID requested) {
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
-            return requested;
-        }
-        UUID callerOrganization = CallerDetails.currentOrganizationId();
-        if (callerOrganization == null) {
-            throw LoyaltyException.forbidden("ORGANIZATION_SCOPE_MISSING",
-                    "Your session isn't acting for a business with loyalty. "
-                            + "Choose your organization and try again.");
-        }
-        if (requested != null && !requested.equals(callerOrganization)) {
-            throw LoyaltyException.forbidden("ORGANIZATION_NOT_PERMITTED",
-                    "Only a platform admin can onboard a merchant for another business. "
-                            + "Omit organizationId to onboard it for your own.");
-        }
-        return callerOrganization;
+        return com.innbucks.loyaltyservice.security.AccessPolicy.organizationForNewMerchant(requested);
     }
 
     @Transactional(readOnly = true)

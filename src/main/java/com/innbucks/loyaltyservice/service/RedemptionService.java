@@ -174,7 +174,7 @@ public class RedemptionService {
         // eligibility directory or learn the holder's state from USER_PENDING.
         // A plain customer is already bound to their own wallet above and
         // administers no merchant, so the check would refuse every self-redeem.
-        if (enforceCallerOwnership && !CallerDetails.isPlainCustomer()) {
+        if (enforceCallerOwnership && com.innbucks.loyaltyservice.security.AccessPolicy.burnIsMerchantPinned()) {
             merchantAuthz.requireCallerAdministersMerchant(tenantId, m.getId());
         }
         // PENDING (not yet registered) users may accrue but not spend.

@@ -6,7 +6,6 @@ import com.innbucks.loyaltyservice.config.SupportProperties;
 import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.dto.SupportDtos;
 import com.innbucks.loyaltyservice.entity.SupportActivity;
-import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.SupportActivityRepository;
 import com.innbucks.loyaltyservice.security.SupportAgent;
 import com.innbucks.loyaltyservice.util.MsisdnMasking;
@@ -16,7 +15,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -87,10 +85,10 @@ public class SupportActivityService {
      */
     @Transactional(readOnly = true)
     public SupportActivity requireLiveLookup(SupportAgent agent, UUID lookupId) {
-        return activities.findLiveLookup(lookupId, SupportActivity.Action.CUSTOMER_LOOKUP.name(),
-                        agent.uuid(), Instant.now().minus(props.lookupTtl()))
-                .orElseThrow(() -> new LoyaltyException(HttpStatus.NOT_FOUND, "lookup_not_found",
-                        "This lookup has expired or does not exist. Look the customer up again."));
+        // AccessPolicy: the agent's own lookup, while live; anything else is 404.
+        return com.innbucks.loyaltyservice.security.AccessPolicy.requireOwnLiveSupportLookup(() ->
+                activities.findLiveLookup(lookupId, SupportActivity.Action.CUSTOMER_LOOKUP.name(),
+                        agent.uuid(), Instant.now().minus(props.lookupTtl())));
     }
 
     public Instant expiresAt(SupportActivity lookup) {

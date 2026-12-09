@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.config.LoyaltyMetrics;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.entity.PhoneRegistration;
@@ -255,6 +256,7 @@ public class PartnerRegistrationController {
                                               "data": null
                                             }""")}))
     })
+    @NoResourceCheck("Registers the phone the verified proof names (a signed assertion, or the InnBucks directory for an eligibility check), never one of the caller's choosing; mints no session for a partner backend.")
     public ResponseEntity<ApiResult<Map<String, Object>>> register(
             @RequestHeader(value = "X-Veengu-Access-Token", required = false) String veenguToken,
             @RequestHeader(value = "X-Innbucks-User-Token", required = false) String innbucksUserToken,

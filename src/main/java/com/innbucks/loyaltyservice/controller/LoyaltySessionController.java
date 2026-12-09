@@ -1,8 +1,8 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
-import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.LoyaltySessionIssuer;
 import com.innbucks.loyaltyservice.security.PhoneProof;
 import com.innbucks.loyaltyservice.service.LoyaltySessionService;
@@ -191,7 +191,7 @@ public class LoyaltySessionController {
     public ResponseEntity<ApiResult<Map<String, Object>>> exchange() {
         // The PROVEN phone (FC-77): a chain is a long-lived credential for this
         // phone, so a token carrying the scope marker beside any role is refused.
-        String phone = CallerDetails.currentProvenPhone();
+        String phone = com.innbucks.loyaltyservice.security.AccessPolicy.ownedPhone();
         if (phone == null || phone.isBlank()) {
             // Belt-and-braces: JwtFilter only grants ROLE_CUSTOMER for a
             // phone-carrying token, but the scope marker alone does not imply a
@@ -258,6 +258,7 @@ public class LoyaltySessionController {
                                       "data": null
                                     }""")))
     })
+    @NoResourceCheck("The credential is the refresh token in the body (only its SHA-256 is stored); the chain it names is the resource. No other id to check.")
     public ResponseEntity<ApiResult<Map<String, Object>>> refresh(
             @RequestBody(required = false) RefreshRequest body) {
         String presented = requireToken(body);
@@ -302,6 +303,7 @@ public class LoyaltySessionController {
                                       "data": null
                                     }""")))
     })
+    @NoResourceCheck("The credential is the refresh token in the body (only its SHA-256 is stored); the chain it names is the resource. No other id to check.")
     public ResponseEntity<ApiResult<Void>> logout(@RequestBody(required = false) RefreshRequest body) {
         sessions.signOut(requireToken(body));
         return ResponseEntity.ok(ApiResult.ok("Session ended", null));

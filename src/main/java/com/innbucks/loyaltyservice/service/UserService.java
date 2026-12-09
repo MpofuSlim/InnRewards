@@ -436,24 +436,7 @@ public class UserService {
      * number typed in by someone else owns nothing here.
      */
     public void requireCallerOwnsOrIsAdmin(LoyaltyUser target) {
-        org.springframework.security.core.Authentication auth =
-                org.springframework.security.core.context.SecurityContextHolder
-                        .getContext().getAuthentication();
-        if (auth != null) {
-            for (var ga : auth.getAuthorities()) {
-                String role = ga.getAuthority();
-                if ("ROLE_SUPER_ADMIN".equals(role)
-                        || "ROLE_MERCHANT_ADMIN".equals(role)
-                        || "ROLE_SHOP_ADMIN".equals(role)) {
-                    return; // admin acting on behalf is allowed
-                }
-            }
-        }
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
-        if (callerPhone == null || !callerPhone.equals(target.getPhoneNumber())) {
-            throw LoyaltyException.forbidden("NOT_WALLET_OWNER",
-                    "you can only act on your own loyalty account");
-        }
+        com.innbucks.loyaltyservice.security.AccessPolicy.requireOwnsWalletOrIsAdmin(target);
     }
 
     /**
@@ -490,20 +473,8 @@ public class UserService {
      * owner of the number its account was given.
      */
     public void requireCallerMayRedeemForPhone(String e164Phone) {
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
-        if (callerPhone != null && callerPhone.equals(e164Phone)) {
-            return; // the wallet's own holder
-        }
-        if (com.innbucks.loyaltyservice.security.CallerDetails.hasAnyRole(REDEEM_ON_BEHALF_ROLES)) {
-            return; // staff serving a customer — merchant-pinned by the caller
-        }
-        throw LoyaltyException.forbidden("NOT_WALLET_OWNER",
-                "you can only act on your own loyalty account");
+        com.innbucks.loyaltyservice.security.AccessPolicy.requireMayRedeemForPhone(e164Phone);
     }
-
-    /** Roles that may burn a customer's points on their behalf — see {@link #requireCallerMayRedeemForPhone}. */
-    private static final String[] REDEEM_ON_BEHALF_ROLES = {
-            "ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER"};
 
     /**
      * Strict owner check: the caller must be acting on their OWN loyalty account.
@@ -521,11 +492,7 @@ public class UserService {
      * this check on that customer's wallet.
      */
     public void requireCallerOwns(LoyaltyUser target) {
-        String callerPhone = com.innbucks.loyaltyservice.security.CallerDetails.currentProvenPhone();
-        if (callerPhone == null || !callerPhone.equals(target.getPhoneNumber())) {
-            throw LoyaltyException.forbidden("NOT_WALLET_OWNER",
-                    "you can only act on your own loyalty account");
-        }
+        com.innbucks.loyaltyservice.security.AccessPolicy.requireOwnsWallet(target);
     }
 
     // Internal lifecycle hooks used by FraudService and admin flows. These

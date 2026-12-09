@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.PartnerAdminDtos;
 import com.innbucks.loyaltyservice.service.partner.VoucherPartnerAdminService;
@@ -30,6 +31,7 @@ import java.util.UUID;
  * systems), their public keys, and the merchants each may act for. No
  * {@code X-Tenant-Id}: a partner spans tenants.
  */
+@NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
 @RestController
 @RequestMapping("/loyalty/admin/voucher-partners")
 @PreAuthorize("hasRole('SUPER_ADMIN')")

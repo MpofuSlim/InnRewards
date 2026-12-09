@@ -5,7 +5,6 @@ import com.innbucks.loyaltyservice.entity.Merchant;
 import com.innbucks.loyaltyservice.entity.Shop;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.ShopRepository;
-import com.innbucks.loyaltyservice.security.CallerDetails;
 import com.innbucks.loyaltyservice.security.MerchantAuthz;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
 import org.springframework.data.domain.Page;
@@ -37,16 +36,6 @@ public class ShopService {
      * batch but still cheap to reject the pathological case.
      */
     private static final int MAX_BULK_ROWS = 5000;
-
-    /**
-     * Roles that oversee a whole tenant and may manage any merchant's shops in
-     * it. Everyone else is a single-merchant principal and goes through
-     * {@link MerchantAuthz}. Same tier as {@code RuleAdminService}: MerchantAuthz
-     * exempts only SUPER_ADMIN, so delegating to it wholesale would 403 a
-     * TENANT_ADMIN managing a shop in their own tenant.
-     */
-    private static final String[] TENANT_LEVEL_ROLES =
-            {"ROLE_SUPER_ADMIN", "ROLE_PLATFORM_ADMIN", "ROLE_TENANT_ADMIN"};
 
     private final ShopRepository shops;
     private final MerchantService merchants;
@@ -206,11 +195,11 @@ public class ShopService {
     /** The shop the caller's token pins them to, or null. SUPER_ADMIN is never
      *  pinned, matching MerchantAuthz. */
     private static UUID callerShopScope() {
-        return CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN") ? null : CallerDetails.currentShopId();
+        return com.innbucks.loyaltyservice.security.AccessPolicy.shopPin();
     }
 
     private static UUID callerMerchantScope() {
-        return CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN") ? null : CallerDetails.currentMerchantId();
+        return com.innbucks.loyaltyservice.security.AccessPolicy.merchantPin();
     }
 
     private static LoyaltyException notMerchantOwner() {
@@ -252,7 +241,7 @@ public class ShopService {
      * MERCHANT_ADMIN by organization ownership).
      */
     private Merchant requireMerchantWrite(UUID tenantId, UUID merchantId) {
-        if (CallerDetails.hasAnyRole(TENANT_LEVEL_ROLES)) {
+        if (com.innbucks.loyaltyservice.security.AccessPolicy.actsOnEveryMerchantOfTheTenant()) {
             return merchants.requireMerchant(tenantId, merchantId);
         }
         return merchantAuthz.requireCallerAdministersMerchant(tenantId, merchantId);
@@ -266,7 +255,7 @@ public class ShopService {
      * guest checkout there.
      */
     private Shop requireShopWrite(UUID tenantId, UUID shopId) {
-        if (CallerDetails.hasAnyRole(TENANT_LEVEL_ROLES)) {
+        if (com.innbucks.loyaltyservice.security.AccessPolicy.actsOnEveryMerchantOfTheTenant()) {
             return requireShop(tenantId, shopId);
         }
         return merchantAuthz.requireCallerAccessesShop(tenantId, shopId);

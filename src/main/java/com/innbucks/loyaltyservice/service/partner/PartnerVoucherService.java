@@ -454,7 +454,7 @@ public class PartnerVoucherService {
             case "PARTNER_REFERENCE" -> {
                 String ref = required("partnerReference", req.partnerReference());
                 VoucherPurchaseOrder o = readTx.execute(s -> orders.findByMerchantIdAndPartnerReference(merchantId, ref)
-                        .filter(found -> partner.getId().equals(found.getPartnerId()))
+                        .filter(found -> com.innbucks.loyaltyservice.security.AccessPolicy.partnerOwns(partner.getId(), found.getPartnerId()))
                         .orElse(null));
                 if (o == null) {
                     throw LoyaltyException.notFound("order");
@@ -493,7 +493,7 @@ public class PartnerVoucherService {
                 if (r == null) {
                     // A payment at the redeem (V69) that has not become a use yet.
                     VoucherRedeemPayment p = readTx.execute(s -> payments.findByMerchantIdAndReference(merchantId, ref)
-                                    .filter(found -> partner.getId().equals(found.getPartnerId())))
+                                    .filter(found -> com.innbucks.loyaltyservice.security.AccessPolicy.partnerOwns(partner.getId(), found.getPartnerId())))
                             .orElseThrow(() -> LoyaltyException.notFound("redemption"));
                     resolvePayment(p.getId());
                     VoucherRedeemPayment now = readTx.execute(s -> payments.findById(p.getId()).orElseThrow());
@@ -546,7 +546,7 @@ public class PartnerVoucherService {
 
         // A re-sent payment at the redeem answers with that payment as it now stands.
         Optional<VoucherRedeemPayment> prior = readTx.execute(s -> payments.findByMerchantIdAndReference(merchantId,
-                reference).filter(p -> partner.getId().equals(p.getPartnerId())));
+                reference).filter(p -> com.innbucks.loyaltyservice.security.AccessPolicy.partnerOwns(partner.getId(), p.getPartnerId())));
         if (prior.isPresent()) {
             return replayPayment(prior.get(), req, currency);
         }
@@ -625,7 +625,7 @@ public class PartnerVoucherService {
         }
         Optional<VoucherPurchaseOrder> unpaid = readTx.execute(s -> orders.findByReservedCode(code)
                 .filter(found -> found.isPayAtRedeem() && found.getVoucherId() == null)
-                .filter(found -> partner.getId().equals(found.getPartnerId())));
+                .filter(found -> com.innbucks.loyaltyservice.security.AccessPolicy.partnerOwns(partner.getId(), found.getPartnerId())));
         if (unpaid.isEmpty()) {
             return null;
         }
@@ -966,9 +966,7 @@ public class PartnerVoucherService {
         String code = merchantCode == null ? "" : merchantCode.strip().toUpperCase(Locale.ROOT);
         VoucherPartnerMerchant link = readTx.execute(s ->
                 links.findByPartnerIdAndMerchantCode(partner.getId(), code).orElse(null));
-        if (link == null || link.getStatus() != VoucherPartner.Status.ACTIVE) {
-            throw LoyaltyException.forbidden("MERCHANT_NOT_PERMITTED", "This merchant is not set up for you.");
-        }
+        com.innbucks.loyaltyservice.security.AccessPolicy.requireActivePartnerLink(link);
         Merchant merchant = readTx.execute(s -> merchants.findById(link.getMerchantId()).orElse(null));
         if (merchant == null || !merchant.isEscrowMode()) {
             throw new LoyaltyException(HttpStatus.SERVICE_UNAVAILABLE, "MERCHANT_NOT_READY",
@@ -1577,7 +1575,7 @@ public class PartnerVoucherService {
     private VoucherRedemption findRedemption(VoucherPartner partner, UUID merchantId, String reference) {
         return readTx.execute(s -> redemptions.findFirstByMerchantIdAndReferenceAndResult(
                         merchantId, reference, VoucherRedemption.Result.SUCCESS)
-                .filter(found -> partner.getId().equals(found.getPartnerId()))
+                .filter(found -> com.innbucks.loyaltyservice.security.AccessPolicy.partnerOwns(partner.getId(), found.getPartnerId()))
                 .orElse(null));
     }
 

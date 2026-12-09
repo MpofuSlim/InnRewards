@@ -392,9 +392,7 @@ public class VoucherPurchaseService {
      */
     private void requireCallerMayActOn(UUID tenantId, VoucherPurchaseOrder order) {
         merchantAuthz.requireCallerAdministersMerchant(tenantId, order.getMerchantId());
-        UUID callerShop = CallerDetails.currentShopId();
-        if (callerShop != null && order.getShopId() != null && !callerShop.equals(order.getShopId())
-                && !CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+        if (com.innbucks.loyaltyservice.security.AccessPolicy.orderIsOutsideCallersShop(order.getShopId())) {
             throw LoyaltyException.notFound("purchase order");
         }
     }
@@ -448,8 +446,7 @@ public class VoucherPurchaseService {
      *  callers {@link #requireShopStaffNotConfirmingForStaff} applies to. One
      *  definition, shared with {@link #prewarmStaffGuard}, so they cannot drift. */
     private static boolean isShopStaffOnly() {
-        return CallerDetails.hasAnyRole("ROLE_SHOP_USER", "ROLE_SHOP_ADMIN")
-                && !CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN");
+        return com.innbucks.loyaltyservice.security.AccessPolicy.isShopStaffOnly();
     }
 
     /** The order's assignee phone and its assigned account's phone, de-duplicated. */

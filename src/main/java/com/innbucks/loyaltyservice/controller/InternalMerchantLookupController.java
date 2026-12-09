@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.Merchant;
 import com.innbucks.loyaltyservice.entity.Shop;
@@ -93,6 +94,7 @@ public class InternalMerchantLookupController {
             description = "Returns {organizationId, merchantIds} — the ids of ALL merchants whose "
                           + "organizationId matches, oldest first. Used by user-service to authorize a "
                           + "merchant admin over shop-staff endpoints. Empty list when it owns none.")
+    @NoResourceCheck(NoResourceCheck.INTERNAL)
     public ResponseEntity<?> idsByOrganization(
             @RequestHeader(value = "X-Internal-Token", required = false) String token,
             @RequestParam(value = "organizationId", required = false) UUID organizationId) {
@@ -118,6 +120,7 @@ public class InternalMerchantLookupController {
             description = "Returns the shop's tenantId + merchantId + status. Used by user-service " +
                           "when promoting a shop-staff user — needs the parent tenant to grant the " +
                           "right scope without trusting a client-supplied tenant claim.")
+    @NoResourceCheck(NoResourceCheck.INTERNAL)
     public ResponseEntity<?> getShop(@RequestHeader(value = "X-Internal-Token", required = false) String token,
                                      @PathVariable UUID id) {
         if (!authorized(token)) {
@@ -149,6 +152,7 @@ public class InternalMerchantLookupController {
             description = "Webhook from user-service: when a phone completes signup, every " +
                           "PENDING LoyaltyUser row matching that phone (across all tenants) flips " +
                           "to ACTIVE. Idempotent — replays report how many rows actually changed.")
+    @NoResourceCheck(NoResourceCheck.INTERNAL)
     public ResponseEntity<?> promote(@RequestHeader(value = "X-Internal-Token", required = false) String token,
                                      @org.springframework.web.bind.annotation.RequestBody Map<String, String> body) {
         if (!authorized(token)) {
@@ -224,6 +228,7 @@ public class InternalMerchantLookupController {
 
     @GetMapping("/ticketing/rule")
     @Operation(summary = "(S2S) Ticketing earn/redeem rates for an event organizer")
+    @NoResourceCheck(NoResourceCheck.INTERNAL)
     public ResponseEntity<?> ticketingRule(@RequestHeader(value = "X-Internal-Token", required = false) String token,
                                            @RequestParam(value = "organizerUuid", required = false) String organizerUuid) {
         if (!authorized(token)) {
@@ -248,6 +253,7 @@ public class InternalMerchantLookupController {
 
     @PostMapping("/ticketing/earn")
     @Operation(summary = "(S2S) Earn points on a ticket purchase (idempotent on reference)")
+    @NoResourceCheck(NoResourceCheck.INTERNAL)
     public ResponseEntity<?> ticketingEarn(@RequestHeader(value = "X-Internal-Token", required = false) String token,
                                            @RequestBody Dtos.TicketingEarnRequestDTO body) {
         if (!authorized(token)) {

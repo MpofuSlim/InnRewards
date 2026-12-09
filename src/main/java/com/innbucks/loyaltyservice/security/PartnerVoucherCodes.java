@@ -1,6 +1,5 @@
 package com.innbucks.loyaltyservice.security;
 
-import com.innbucks.loyaltyservice.util.PhoneSpellings;
 
 import java.util.UUID;
 
@@ -29,6 +28,9 @@ import java.util.UUID;
  * from the caller's token: SUPER_ADMIN, or a plain customer whose PROVEN phone
  * ({@link CallerDetails#currentProvenPhone()}, FC-77) is the holder's. A staff
  * token's phone claim proves nothing and unlocks nothing.
+ *
+ * <p>The rules themselves live in {@link AccessPolicy}; this class keeps their
+ * Swagger sentences and {@link #last4}.
  *
  * <p>The partner's own surfaces (generate, inquire, redeem) read the code from
  * the entity and never come through here.
@@ -64,21 +66,12 @@ public final class PartnerVoucherCodes {
      * ordinary voucher.
      */
     public static boolean withheld(UUID partnerId, String holderPhone) {
-        return partnerId != null && !callerMaySee(holderPhone);
+        return AccessPolicy.partnerCodeWithheld(partnerId, holderPhone);
     }
 
     /** SUPER_ADMIN, or the holder on their proven phone. */
     static boolean callerMaySee(String holderPhone) {
-        if (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
-            return true;
-        }
-        String proven = CallerDetails.currentProvenPhone();
-        if (proven == null || holderPhone == null || holderPhone.isBlank()) {
-            return false;
-        }
-        // The holder's phone is stored canonical (E.164); the spellings cover
-        // a row written as typed. An unparseable proven phone matches exactly.
-        return PhoneSpellings.of(proven).contains(holderPhone);
+        return AccessPolicy.seesPartnerCode(holderPhone);
     }
 
     /**
@@ -89,7 +82,7 @@ public final class PartnerVoucherCodes {
      * anyway, TENANT_ADMIN, PLATFORM_ADMIN, read-only access) is no.
      */
     public static boolean last4Shown(java.util.Set<UUID> readable, UUID merchantId) {
-        return readable != null && merchantId != null && readable.contains(merchantId);
+        return AccessPolicy.partnerLast4Shown(readable, merchantId);
     }
 
     /**

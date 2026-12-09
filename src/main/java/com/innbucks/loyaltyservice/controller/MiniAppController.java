@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -88,6 +89,7 @@ public class MiniAppController {
             )
     })
     @PreAuthorize("hasAnyRole('CUSTOMER','MERCHANT_ADMIN','SHOP_ADMIN','EVENT_ORGANIZER','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
+    @NoResourceCheck("The tenant's mini-app catalogue: storefront content, the same for every caller of the tenant (TenantContext resolves it).")
     public ResponseEntity<ApiResult<PageResponse<Dtos.MiniAppManifest>>> manifest(
             @RequestParam(required = false) UUID merchantId,
             @ParameterObject Pageable pageable) {

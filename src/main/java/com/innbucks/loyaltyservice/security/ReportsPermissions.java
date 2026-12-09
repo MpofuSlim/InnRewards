@@ -90,7 +90,7 @@ public final class ReportsPermissions {
      * no business), so failing closed costs nothing real.
      */
     public static boolean codesWithheld() {
-        return holdsRead() && !CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN");
+        return AccessPolicy.codesWithheldFromReader();
     }
 
     /**

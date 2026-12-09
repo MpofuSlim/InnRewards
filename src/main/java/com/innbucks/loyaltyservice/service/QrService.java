@@ -403,8 +403,7 @@ public class QrService {
             }
             LoyaltyUser sender = userService.require(tenantId, q.getSourceId());
             // The PROVEN phone, like requireCallerOwns (FC-77).
-            String callerPhone = CallerDetails.currentProvenPhone();
-            return callerPhone != null && callerPhone.equals(sender.getPhoneNumber());
+            return com.innbucks.loyaltyservice.security.AccessPolicy.ownsPhone(sender.getPhoneNumber());
         } catch (LoyaltyException refused) {
             // Not theirs (or the source is gone): indistinguishable from unknown.
             return false;

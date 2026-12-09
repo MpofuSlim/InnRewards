@@ -280,7 +280,7 @@ public class VoucherPartnershipService {
      * merchants it administers (its organization's).
      */
     private List<Merchant> requireOwnMerchants(UUID tenantId, List<UUID> ids) {
-        boolean tenantLevel = CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN", "ROLE_TENANT_ADMIN", "ROLE_PLATFORM_ADMIN");
+        boolean tenantLevel = com.innbucks.loyaltyservice.security.AccessPolicy.actsOnEveryMerchantOfTheTenant();
         List<Merchant> out = new ArrayList<>();
         for (UUID id : new LinkedHashSet<>(ids)) {
             Merchant m = tenantLevel

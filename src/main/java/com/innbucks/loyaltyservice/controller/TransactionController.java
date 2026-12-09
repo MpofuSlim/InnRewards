@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.dto.PageResponse;
@@ -567,7 +568,7 @@ public class TransactionController {
         // Read-only platform access names one the same way.
         UUID shopId = CallerDetails.currentShopId();
         if (shopId == null && requestedShopId != null
-                && (CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN") || ReportsPermissions.readsOnThisRequest())) {
+                && com.innbucks.loyaltyservice.security.AccessPolicy.namesAnyShop()) {
             merchantAuthz.requireCallerMayReadShop(tenantId, requestedShopId);
             shopId = requestedShopId;
         }
@@ -957,6 +958,7 @@ public class TransactionController {
             )
     })
     @PreAuthorize("hasAnyRole('CUSTOMER','MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
+    @NoResourceCheck("Stub: answers NOT_ENABLED to everyone and reads or changes nothing.")
     public ResponseEntity<ApiResult<Map<String, Object>>> convertToAirtime() {
         Map<String, Object> data = Map.of(
                 "status", "NOT_ENABLED",

@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.dto.SupportDtos;
@@ -115,6 +116,7 @@ public class SupportOversightController {
             @ApiResponse(responseCode = "403", description = "Token lacks loyalty-support:supervise",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = FORBIDDEN)))
     })
+    @NoResourceCheck("Supervisor feed of every agent's activity on loyalty-support:supervise: platform-wide by design.")
     public ResponseEntity<ApiResult<PageResponse<SupportDtos.ActivityResponse>>> activity(
             @Parameter(description = "Only this agent (their userUuid)") @RequestParam(required = false) String agentUuid,
             @Parameter(description = "Only this action") @RequestParam(required = false) SupportActivity.Action action,
@@ -168,6 +170,7 @@ public class SupportOversightController {
             @ApiResponse(responseCode = "403", description = "Token lacks loyalty-support:supervise",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = FORBIDDEN)))
     })
+    @NoResourceCheck("Supervisor feed of every agent's messages on loyalty-support:supervise: platform-wide by design.")
     public ResponseEntity<ApiResult<PageResponse<SupportDtos.MessageResponse>>> messages(
             @Parameter(description = "Only this agent (their userUuid)") @RequestParam(required = false) String agentUuid,
             @Parameter(description = "ISO-8601 instant, inclusive") @RequestParam(required = false) Instant from,

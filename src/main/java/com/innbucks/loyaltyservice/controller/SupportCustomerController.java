@@ -1,5 +1,6 @@
 package com.innbucks.loyaltyservice.controller;
 
+import com.innbucks.loyaltyservice.security.NoResourceCheck;
 import com.innbucks.loyaltyservice.dto.ApiResult;
 import com.innbucks.loyaltyservice.dto.PageResponse;
 import com.innbucks.loyaltyservice.dto.SupportDtos;
@@ -129,6 +130,7 @@ public class SupportCustomerController {
                                       "data": null
                                     }""")))
     })
+    @NoResourceCheck("Support search across every tenant on loyalty-support:read: it CREATES the lookup that binds every later support read and action to this agent (AccessPolicy.requireOwnLiveSupportLookup), and is logged.")
     public ResponseEntity<ApiResult<SupportDtos.LookupResponse>> lookup(
             @Valid @RequestBody SupportDtos.LookupRequest body) {
         SupportDtos.LookupResponse data = customers.lookup(SupportAgent.current(), body.phone());

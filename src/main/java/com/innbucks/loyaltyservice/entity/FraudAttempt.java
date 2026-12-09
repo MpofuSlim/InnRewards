@@ -41,6 +41,15 @@ public class FraudAttempt {
     @Column(name = "ip_address", length = 64)
     private String ipAddress;
 
+    /**
+     * The PROVEN phone of the plain customer whose request was refused
+     * ({@code CallerDetails.currentProvenPhone()}), or null for staff, POS keys,
+     * S2S and rows before V79. Unlike {@link #userId} this is never taken from a
+     * request: it is what the fraud auto-block counts by.
+     */
+    @Column(name = "caller_phone", length = 32)
+    private String callerPhone;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private Reason reason;

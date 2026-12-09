@@ -24,6 +24,26 @@ public class FraudService {
     private final LoyaltyProperties props;
     private final com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics;
 
+    /**
+     * The refusals the velocity auto-block counts: those of a VOUCHER REDEEM,
+     * the code-guessing surface it was built for (security hardening batch,
+     * 2026-12-09). They used to be selected by "a device fingerprint was sent",
+     * which only the redeem sends; naming them keeps the same set without
+     * letting a caller opt out by leaving the fingerprint off. The QR reasons
+     * stay out (a customer's refused QR consume never blocked, and still does
+     * not), and the staff-only reasons can never name a plain customer anyway.
+     */
+    static final java.util.Set<FraudAttempt.Reason> VELOCITY_REASONS = java.util.EnumSet.of(
+            FraudAttempt.Reason.INVALID_CODE,
+            FraudAttempt.Reason.BAD_SIGNATURE,
+            FraudAttempt.Reason.EXPIRED,
+            FraudAttempt.Reason.ALREADY_REDEEMED,
+            FraudAttempt.Reason.USAGE_EXCEEDED,
+            FraudAttempt.Reason.WRONG_MERCHANT,
+            FraudAttempt.Reason.NOT_ASSIGNEE,
+            FraudAttempt.Reason.BLOCKED_DEVICE,
+            FraudAttempt.Reason.BLOCKED_USER);
+
     public FraudService(FraudAttemptRepository fraud,
                         LoyaltyUserRepository users,
                         LoyaltyProperties props,
@@ -45,7 +65,7 @@ public class FraudService {
     // for its duration.
     /**
      * Records a rejected attempt as evidence, and applies the velocity auto-block
-     * where it can be aimed correctly (see {@link #blockCallerIfSelfService}).
+     * where it can be aimed correctly (see {@link #blockCaller}).
      *
      * <p><b>{@code userId} is what the request CLAIMED, not an attribution.</b>
      * Several callers pass a raw body field, so the stored value may name someone
@@ -59,6 +79,16 @@ public class FraudService {
     public FraudAttempt record(UUID tenantId, UUID userId, UUID merchantId, String voucherCode,
                                FraudAttempt.Reason reason, String detail,
                                String deviceFingerprint, String ipAddress) {
+        // PROVEN (FC-77): only a plain customer's token names who presented the
+        // attempt. Staff, POS keys, mixed tokens and S2S read null here.
+        String callerPhone = CallerDetails.currentProvenPhone();
+        boolean counted = callerPhone != null && VELOCITY_REASONS.contains(reason);
+        if (counted) {
+            // Before the write and the count, so a burst from one phone queues
+            // and each attempt sees the ones before it.
+            fraud.lockCallerPhone(callerPhone);
+        }
+
         FraudAttempt fa = new FraudAttempt();
         fa.setTenantId(tenantId);
         fa.setUserId(userId);
@@ -68,78 +98,61 @@ public class FraudService {
         fa.setDetail(detail);
         fa.setDeviceFingerprint(deviceFingerprint);
         fa.setIpAddress(ipAddress);
+        fa.setCallerPhone(callerPhone);
         fraud.save(fa);
         metrics.incFraudRejected(reason.name());
 
-        if (deviceFingerprint != null) {
+        // Security hardening batch (2026-12-09): counted by the caller's PROVEN
+        // phone, never by the device fingerprint. That field is the caller's
+        // to choose: everyone sending the same value counted toward one
+        // customer's threshold, and a caller who rotated it, or left it off,
+        // was never counted at all. The fingerprint is still stored as evidence.
+        if (counted) {
             Instant since = Instant.now().minusSeconds(props.voucher().fraudWindowSeconds());
-            long count = fraud.countByDeviceFingerprintAndCreatedAtAfter(deviceFingerprint, since);
+            long count = fraud.countByCallerPhoneAndReasonInAndCreatedAtAfter(callerPhone, VELOCITY_REASONS, since);
             if (count >= props.voucher().fraudVelocityThreshold()) {
-                blockCallerIfSelfService(tenantId, count, deviceFingerprint);
+                blockCaller(tenantId, callerPhone, count);
             }
         }
         return fa;
     }
 
     /**
-     * Blocks the AUTHENTICATED CALLER's own loyalty account — and nobody else's.
+     * Blocks the AUTHENTICATED CALLER's own loyalty account in the attempt's
+     * tenant, and nobody else's.
      *
      * <p><b>This used to block {@code userId}, the parameter above.</b> On the
      * voucher-redeem path that value is {@code req.userId()}: a raw body field,
-     * passed into {@code record()} on the very first branch of
-     * {@code VoucherService.doRedeem}, before the voucher is known to exist and
-     * before any ownership, assignee or merchant check runs. The lookup carried
-     * no tenant check either. So five malformed redeem calls naming a victim's
-     * UUID, from one device fingerprint the attacker also chooses, flipped that
-     * victim to BLOCKED — across any tenant, unspendable, and with no code path
-     * anywhere in this service that transitions a row back out of BLOCKED.
+     * passed into {@code record()} before the voucher is known to exist and
+     * before any ownership check. Five malformed redeems naming a victim's UUID
+     * flipped that victim to BLOCKED. The rule now is the one that should always
+     * have applied to a punitive action: <b>act only on an identity the request
+     * has PROVEN</b> — the plain customer's proven phone (FC-77), looked up in
+     * the attempt's tenant (FC-84), and since 2026-12-09 also the key the
+     * attempts are COUNTED by, so nothing the caller chooses can steer either
+     * the count or the block.
      *
-     * <p>The rule now is the one that should always have applied to a punitive
-     * action: <b>act only on an identity the request has PROVEN</b>. The subject
-     * is resolved from the security context, never from the request body: the
-     * plain customer's PROVEN phone, looked up in the attempt's tenant (FC-84) —
-     * the same identity the ownership guards elsewhere rely on — so neither a
-     * body field nor a token's userId claim can name someone else.
-     *
-     * <p><b>Deliberate narrowing: a staff-operated till now blocks nobody.</b>
-     * The velocity signal is keyed by DEVICE, and at a till the device belongs to
-     * the shop while the person presenting bad codes is a customer. Blocking the
-     * cashier's loyalty account for that was never right, and it handed any
-     * customer a way to disable a member of staff. Same for the S2S paths, which
-     * carry no customer principal at all. Those attempts are still recorded and
-     * still counted — {@code fraud_attempts} and
-     * {@code loyalty.fraud.rejected} are how an operator sees an attack — but the
-     * automatic punishment is withheld where it cannot be aimed correctly.
+     * <p><b>A staff-operated till blocks nobody</b> (it has no proven phone): at
+     * a till the device is the shop's while the person presenting bad codes is a
+     * customer, and blocking the cashier would let any customer disable a member
+     * of staff. Same for the S2S paths. Those attempts are still recorded and
+     * still counted on {@code loyalty.fraud.rejected}; only the automatic
+     * punishment is withheld where it cannot be aimed.
      */
-    private void blockCallerIfSelfService(UUID tenantId, long count, String deviceFingerprint) {
-        // PROVEN (FC-77): only a plain customer's token says who they are, so
-        // only a plain customer can ever be blocked, and only themselves. Staff,
-        // POS keys, mixed tokens and the S2S paths answer null here.
-        String callerPhone = CallerDetails.currentProvenPhone();
-        if (callerPhone == null) {
-            log.warn("Velocity threshold hit ({} attempts from device {}) but the caller is not a "
-                    + "self-service customer — recording only, blocking nobody", count, deviceFingerprint);
-            return;
-        }
+    private void blockCaller(UUID tenantId, String callerPhone, long count) {
+        String masked = com.innbucks.loyaltyservice.util.MsisdnMasking.mask(callerPhone);
         if (tenantId == null) {
-            log.warn("Velocity threshold hit ({} attempts from device {}) with no tenant — recording "
-                    + "only, blocking nobody", count, deviceFingerprint);
+            log.warn("Velocity threshold hit ({} refused attempts from caller {}) with no tenant — "
+                    + "recording only, blocking nobody", count, masked);
             return;
         }
-        // FC-84 (2026-12-08): the caller's account is found by their PROVEN
-        // phone in this tenant. It used to be users.findById(the token's userId
-        // claim), but that claim is user-service's account uuid (loyalty's own
-        // session tokens carry none), never a loyalty_users.id, so the lookup
-        // found nothing and the auto-block never fired for anyone. The phone is
-        // the identity every other "your own account" check here compares
-        // (UserService.requireCallerOwns), and a row found by it IS the caller's.
         users.findByTenantIdAndPhoneNumber(tenantId, callerPhone).ifPresentOrElse(u -> {
             if (u.getStatus() != LoyaltyUser.Status.BLOCKED) {
                 u.setStatus(LoyaltyUser.Status.BLOCKED);
-                log.warn("Auto-blocking caller's loyalty account {} after {} attempts from device {}",
-                        u.getId(), count, deviceFingerprint);
+                log.warn("Auto-blocking caller's loyalty account {} after {} refused attempts from caller {}",
+                        u.getId(), count, masked);
             }
-        }, () -> log.warn("Velocity threshold hit ({} attempts from device {}) but the caller has no "
-                + "account in tenant {} — recording only, blocking nobody", count, deviceFingerprint, tenantId));
+        }, () -> log.warn("Velocity threshold hit ({} refused attempts from caller {}) but the caller has no "
+                + "account in tenant {} — recording only, blocking nobody", count, masked, tenantId));
     }
 }

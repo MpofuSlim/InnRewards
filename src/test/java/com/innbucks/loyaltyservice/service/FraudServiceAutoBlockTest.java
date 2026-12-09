@@ -69,7 +69,7 @@ class FraudServiceAutoBlockTest {
 
         // Every call in this class is at or over the velocity threshold, so the
         // block branch is always reached; what differs is who it may act on.
-        when(fraud.countByDeviceFingerprintAndCreatedAtAfter(any(), any())).thenReturn(5L);
+        when(fraud.countByCallerPhoneAndReasonInAndCreatedAtAfter(any(), any(), any())).thenReturn(5L);
         when(fraud.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -179,8 +179,8 @@ class FraudServiceAutoBlockTest {
     @Test
     @DisplayName("a staff-operated till never blocks anyone")
     void staffCaller_blocksNobody() {
-        // The velocity signal is keyed by DEVICE. At a till the device is the
-        // shop's, and the person presenting bad codes is a customer — so the
+        // At a till the token is the shop's (no proven phone), and the person
+        // presenting bad codes is a customer — so the
         // cashier is not the fraudster, and blocking their loyalty account would
         // let any customer disable a member of staff. The evidence row is still
         // written; only the punitive action is withheld.
@@ -272,7 +272,7 @@ class FraudServiceAutoBlockTest {
     @Test
     @DisplayName("below the threshold nobody is blocked")
     void belowThreshold_blocksNobody() {
-        when(fraud.countByDeviceFingerprintAndCreatedAtAfter(any(), any())).thenReturn(4L);
+        when(fraud.countByCallerPhoneAndReasonInAndCreatedAtAfter(any(), any(), any())).thenReturn(4L);
         authenticateAsCustomer(attacker);
 
         recordAttempt(attacker.getId());
@@ -309,14 +309,45 @@ class FraudServiceAutoBlockTest {
     }
 
     @Test
-    @DisplayName("a null device fingerprint never blocks — the velocity signal needs one")
-    void nullDevice_blocksNobody() {
+    @DisplayName("2026-12-09: leaving the device fingerprint off no longer escapes the count")
+    void nullDevice_stillCountsByTheProvenPhone() {
+        // It used to: "no fingerprint" meant "not counted", so a caller who
+        // simply omitted the optional field was never blocked.
         authenticateAsCustomer(attacker);
 
         service.record(TENANT, attacker.getId(), null, "VCH-CODE",
                 FraudAttempt.Reason.INVALID_CODE, "voucher not found", null, "10.0.0.1");
 
+        assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+    }
+
+    @Test
+    @DisplayName("2026-12-09: a QR refusal is recorded with the caller's phone but never counted or blocked")
+    void aQrRefusal_isNotCounted() {
+        authenticateAsCustomer(attacker);
+
+        FraudAttempt saved = service.record(TENANT, attacker.getId(), null, null,
+                FraudAttempt.Reason.QR_REUSED, "qr reused", null, null);
+
+        assertThat(saved.getCallerPhone()).isEqualTo(ATTACKER_PHONE);
         assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        org.mockito.Mockito.verify(fraud, org.mockito.Mockito.never())
+                .countByCallerPhoneAndReasonInAndCreatedAtAfter(any(), any(), any());
+        org.mockito.Mockito.verify(fraud, org.mockito.Mockito.never()).lockCallerPhone(any());
+    }
+
+    @Test
+    @DisplayName("2026-12-09: the caller's count is locked before the row is written")
+    void theCallersCountIsLockedBeforeTheWrite() {
+        authenticateAsCustomer(attacker);
+
+        recordAttempt(attacker.getId());
+
+        var order = org.mockito.Mockito.inOrder(fraud);
+        order.verify(fraud).lockCallerPhone(ATTACKER_PHONE);
+        order.verify(fraud).save(any(FraudAttempt.class));
+        order.verify(fraud).countByCallerPhoneAndReasonInAndCreatedAtAfter(
+                org.mockito.ArgumentMatchers.eq(ATTACKER_PHONE), any(), any());
     }
 
     @Test
@@ -327,8 +358,9 @@ class FraudServiceAutoBlockTest {
 
         recordAttempt(attacker.getId());
 
-        org.mockito.Mockito.verify(fraud)
-                .countByDeviceFingerprintAndCreatedAtAfter(org.mockito.ArgumentMatchers.eq(DEVICE), since.capture());
+        org.mockito.Mockito.verify(fraud).countByCallerPhoneAndReasonInAndCreatedAtAfter(
+                org.mockito.ArgumentMatchers.eq(ATTACKER_PHONE),
+                org.mockito.ArgumentMatchers.eq(FraudService.VELOCITY_REASONS), since.capture());
         assertThat(since.getValue()).isBefore(Instant.now());
     }
 }

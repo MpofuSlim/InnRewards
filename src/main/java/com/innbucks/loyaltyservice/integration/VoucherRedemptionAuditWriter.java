@@ -5,12 +5,14 @@ import com.innbucks.loyaltyservice.repository.VoucherRedemptionRepository;
 import com.innbucks.loyaltyservice.repository.VoucherRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.NoTransactionException;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import com.innbucks.loyaltyservice.service.FraudEvidence;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Persists the evidence of a REFUSED voucher redemption after the refusal's
@@ -26,6 +28,19 @@ import org.springframework.transaction.event.TransactionalEventListener;
  * <p>Deliberately NOT {@code @Async}. This is the error path, not the hot path,
  * and an audit row that may or may not have been written by the time the
  * response leaves is worth less than one that certainly has.
+ *
+ * <p><b>Written after the refused redeem's connection is released</b> (security
+ * hardening batch, 2026-12-09). Spring runs an {@code AFTER_ROLLBACK} listener in
+ * the transaction's after-completion, before it releases the connection, so the
+ * old {@code @Transactional(REQUIRES_NEW)} listener took a second pooled
+ * connection while the first was still held: a burst of refused redeems, as
+ * many as the pool, each held one and waited for another (FC-96 left this as a
+ * stated residual). The listener now hands the write to
+ * {@link FraudEvidence#afterWork}: inside the scope every redeem entry point
+ * opens ({@code VoucherService.redeemIdempotent},
+ * {@code redeemForPartnerIdempotent}) it runs once the redeem has ended, in its
+ * own {@code REQUIRES_NEW} transaction, one connection at a time. With no scope
+ * open it runs at once, as before.
  */
 @Component
 @Slf4j
@@ -33,16 +48,55 @@ public class VoucherRedemptionAuditWriter {
 
     private final VoucherRedemptionRepository redemptions;
     private final VoucherRepository vouchers;
+    /** REQUIRES_NEW; null only in a unit test, which then writes with no transaction. */
+    private final TransactionTemplate writeTransaction;
 
+    @Autowired
     public VoucherRedemptionAuditWriter(VoucherRedemptionRepository redemptions,
-                                        VoucherRepository vouchers) {
+                                        VoucherRepository vouchers,
+                                        PlatformTransactionManager transactionManager) {
         this.redemptions = redemptions;
         this.vouchers = vouchers;
+        if (transactionManager == null) {
+            this.writeTransaction = null;
+        } else {
+            TransactionTemplate t = new TransactionTemplate(transactionManager);
+            t.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.writeTransaction = t;
+        }
+    }
+
+    /** Propagation of the audit write's own transaction ({@code REQUIRES_NEW}); for tests. */
+    int writePropagation() {
+        return writeTransaction == null ? -1 : writeTransaction.getPropagationBehavior();
     }
 
     /**
-     * {@code REQUIRES_NEW} because AFTER_ROLLBACK runs with no transaction in
-     * scope — there is nothing left to join.
+     * Hands the write to {@link FraudEvidence#afterWork}, so it runs once the
+     * refused redeem has released its connection (inside a scope), or now.
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_ROLLBACK)
+    public void onRedemptionRejected(VoucherRedemptionRejectedEvent e) {
+        FraudEvidence.afterWork(() -> write(e));
+    }
+
+    /** The write, in its own {@code REQUIRES_NEW} transaction. Never throws. */
+    void write(VoucherRedemptionRejectedEvent e) {
+        if (writeTransaction == null) {
+            writeRow(e, null);
+            return;
+        }
+        try {
+            writeTransaction.executeWithoutResult(status -> writeRow(e, status));
+        } catch (RuntimeException ex) {
+            log.warn("Could not record the rejected redemption of voucher {} (reason={})",
+                    e.voucherId(), e.reason(), ex);
+        }
+    }
+
+    /**
+     * {@code REQUIRES_NEW} because the write runs with no transaction in scope —
+     * there is nothing left to join.
      *
      * <p>Nothing in here is allowed to escape. Spring already swallows an
      * exception thrown from a completion-phase listener, but relying on that
@@ -75,9 +129,7 @@ public class VoucherRedemptionAuditWriter {
      * customer's answer changing, and that never depended on either write —
      * the refusal was returned before this listener ran.
      */
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_ROLLBACK)
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void onRedemptionRejected(VoucherRedemptionRejectedEvent e) {
+    private void writeRow(VoucherRedemptionRejectedEvent e, TransactionStatus status) {
         try {
             VoucherRedemption r = new VoucherRedemption();
             r.setTenantId(e.tenantId());
@@ -108,26 +160,10 @@ public class VoucherRedemptionAuditWriter {
         } catch (RuntimeException ex) {
             log.warn("Could not record the rejected redemption of voucher {} (reason={})",
                     e.voucherId(), e.reason(), ex);
-            rollBackQuietly();
-        }
-    }
-
-    /**
-     * Abandon the audit transaction without letting anything out. A failed
-     * flush leaves the persistence context in an undefined state, so the only
-     * safe next step is to discard it — and doing that explicitly is what stops
-     * the interceptor attempting a commit that would throw on the way out,
-     * past the catch above.
-     *
-     * <p>Tolerates having no transaction in scope so a unit test can call the
-     * listener directly, which is the only way to test it without Docker.
-     */
-    private void rollBackQuietly() {
-        try {
-            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-        } catch (NoTransactionException ignored) {
-            // Called outside a transaction (a unit test): there is nothing to
-            // roll back, and the WARN above has already been emitted.
+            if (status != null) {
+                // A LOCAL rollback of this transaction's own status: quiet.
+                status.setRollbackOnly();
+            }
         }
     }
 }

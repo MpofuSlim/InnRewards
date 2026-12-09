@@ -42,12 +42,20 @@ import java.util.function.Supplier;
  * runs the work inline and leaves the write to the outer scope, or to now.
  * {@code FraudEvidenceWiringTest} fails the build on a controller call that
  * reaches {@link #record} without a scope around it.
+ *
+ * <h2>Other evidence written after the work: {@link #afterWork}</h2>
+ * A refused redeem's REJECTED {@code voucher_redemptions} row is written by an
+ * {@code AFTER_ROLLBACK} listener, and Spring runs that listener in the
+ * transaction's after-completion, BEFORE it releases the connection: a
+ * {@code REQUIRES_NEW} write there still held two (security hardening batch,
+ * 2026-12-09). {@link #afterWork} hands such a write to the same scope, so it
+ * runs in order with the collected fraud evidence once the work has ended.
  */
 public final class FraudEvidence {
 
     private static final Logger log = LoggerFactory.getLogger(FraudEvidence.class);
 
-    private static final ThreadLocal<List<Attempt>> SCOPE = new ThreadLocal<>();
+    private static final ThreadLocal<List<Runnable>> SCOPE = new ThreadLocal<>();
 
     private FraudEvidence() {
     }
@@ -73,14 +81,14 @@ public final class FraudEvidence {
         if (SCOPE.get() != null || TransactionSynchronizationManager.isActualTransactionActive()) {
             return work.get();
         }
-        List<Attempt> collected = new ArrayList<>();
+        List<Runnable> collected = new ArrayList<>();
         SCOPE.set(collected);
         try {
             return work.get();
         } finally {
             SCOPE.remove();
-            for (Attempt a : collected) {
-                write(a);
+            for (Runnable write : collected) {
+                runQuietly(write);
             }
         }
     }
@@ -94,12 +102,32 @@ public final class FraudEvidence {
                               String deviceFingerprint, String ipAddress) {
         Attempt a = new Attempt(fraud, tenantId, userId, merchantId, voucherCode, reason, detail,
                 deviceFingerprint, ipAddress);
-        List<Attempt> collected = SCOPE.get();
+        afterWork(() -> write(a));
+    }
+
+    /**
+     * Run {@code write} once the scope's work has ended (every transaction it
+     * started has released its connection), in order with the fraud evidence the
+     * scope collected; with no scope open, run it now. Never throws: a failed
+     * write is logged by the caller's own handling or here, and the work's
+     * outcome stands. {@code write} must open its own transaction if it needs one.
+     */
+    public static void afterWork(Runnable write) {
+        List<Runnable> collected = SCOPE.get();
         if (collected != null) {
-            collected.add(a);
+            collected.add(write);
             return;
         }
-        write(a);
+        runQuietly(write);
+    }
+
+    private static void runQuietly(Runnable write) {
+        try {
+            write.run();
+        } catch (RuntimeException e) {
+            log.warn("A write deferred until after the refused work failed; the refusal stands: {}",
+                    e.toString());
+        }
     }
 
     private static void write(Attempt a) {

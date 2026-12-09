@@ -505,9 +505,9 @@ public class PublicTestController {
                 voucherId, MsisdnMasking.mask(body.toPhone()));
 
         LoyaltyUser holder = holderOf(v);
-        Dtos.VoucherResponse data = asCustomer(holder, () -> voucherService.transfer(
-                v.getTenantId(), voucherId,
-                new Dtos.VoucherTransferRequest(null, body.toPhone(), body.note())));
+        Dtos.VoucherResponse data = asCustomer(holder, () -> com.innbucks.loyaltyservice.service.FraudEvidence.run(
+                () -> voucherService.transfer(v.getTenantId(), voucherId,
+                        new Dtos.VoucherTransferRequest(null, body.toPhone(), body.note()))));
         return ResponseEntity.ok(ApiResult.ok("Voucher transferred successfully", data));
     }
 

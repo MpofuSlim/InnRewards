@@ -57,7 +57,7 @@ class VoucherRedemptionAuditWriterTest {
         vouchers = mock(VoucherRepository.class);
         when(redemptions.saveAndFlush(any(VoucherRedemption.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
-        writer = new VoucherRedemptionAuditWriter(redemptions, vouchers);
+        writer = new VoucherRedemptionAuditWriter(redemptions, vouchers, null);
     }
 
     private static VoucherRedemptionRejectedEvent event(String reason, boolean markExpired) {
@@ -167,14 +167,18 @@ class VoucherRedemptionAuditWriterTest {
                         + "runs and runs after the voucher row's write lock is released")
                 .isEqualTo(TransactionPhase.AFTER_ROLLBACK);
 
-        Transactional tx = m.getAnnotation(Transactional.class);
-        assertThat(tx)
-                .as("AFTER_ROLLBACK runs with no transaction in scope, so without one of its own "
-                        + "the insert has nothing to commit in")
-                .isNotNull();
-        assertThat(tx.propagation())
+        // 2026-12-09: the listener itself opens no transaction (one opened in
+        // the after-completion would hold a second connection beside the
+        // refused redeem's); the write it hands to FraudEvidence.afterWork
+        // opens its own REQUIRES_NEW one, after the redeem's is released.
+        assertThat(m.getAnnotation(Transactional.class))
+                .as("no transaction on the listener: it runs before the first connection is released")
+                .isNull();
+        var writer = new VoucherRedemptionAuditWriter(redemptions, vouchers,
+                mock(org.springframework.transaction.PlatformTransactionManager.class));
+        assertThat(writer.writePropagation())
                 .as("REQUIRES_NEW, not REQUIRED: there is no transaction left to join")
-                .isEqualTo(Propagation.REQUIRES_NEW);
+                .isEqualTo(Propagation.REQUIRES_NEW.value());
     }
 
     @Test

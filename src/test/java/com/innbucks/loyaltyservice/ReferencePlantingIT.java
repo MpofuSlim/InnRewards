@@ -67,7 +67,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class ReferencePlantingIT extends ControllerSecurityTestBase {
 
-    // The same overrides as TillSplitCheckoutIT and PosGuideV24ContractIT, so this
+    // The same overrides as TillSplitCheckoutIT and PosGuideV26ContractIT, so this
     // class shares their application context instead of opening another pool.
     @MockitoBean NotificationGateway notificationGateway;
     @MockitoBean MemberActivityNotifier memberNotifier;

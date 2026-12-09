@@ -4540,8 +4540,10 @@ voucher: a $50 voucher can be spent $20 now and $30 later.
 - **After EVERY successful use the holder is messaged** (WhatsApp, SMS
   fallback), with what was used and what is left — never the code.
 - Defaults the owner accepted: a use is FINAL (no undo endpoint); the balance
-  expires with the voucher; `reference` is an optional idempotency key.
+  expires with the voucher.
 - MULTI_USE stays retired and `usageLimit` must be 1 (section above).
+- **Superseded 2026-12-09: a TILL must send `amount`, `currency` and
+  `reference`** — see the section below.
 
 **Schema (V61).**
 - `vouchers.remaining_balance` NUMERIC(19,4); CHECK
@@ -4688,6 +4690,62 @@ voucher sum to its face value and its base value with exactly one first use; a
 double submit replays; one reference on two vouchers is one success and one
 `DUPLICATE_REFERENCE`; the index and the CHECK; an invoice over two uses) and
 `VoucherBalanceMigrationIT`.
+
+## A till must send amount, currency and reference on a voucher redeem
+
+**Owner decision, 2026-12-09.** `POST /loyalty/vouchers/redeem` refuses a TILL
+that leaves any of `amount`, `currency` or `reference` out or blank. It is
+`VoucherController.requireTillFields`, not an annotation on
+`Dtos.RedeemVoucherRequest` — see "why not an annotation" below.
+
+- **Each one closes a hole an integrator hit in testing**, found when Touch
+  Africa's POS sent the code alone on all five of its redemptions:
+  - **no `reference`** makes every call a NEW use, so a retry after a timeout
+    spends the voucher a SECOND time. Full-voucher use hid it (the retry met
+    `ALREADY_REDEEMED`); partial use does not, and nothing in the data tells a
+    double spend from a genuine second visit. **This is the one with money at
+    stake**, and it only became reachable when partial redemption shipped
+    (V61);
+  - **no `amount`** meant "spend the whole voucher", which consumed a USD 50
+    voucher on a USD 20 bill, the POS booking the remaining 30 as
+    tips/overtender;
+  - **no `currency`** leaves nothing for `requireBillCurrency` to compare, so a
+    ZWG voucher was spent against a USD bill (the till's own system then
+    converted it at its own rate). It is the ONLY input that check has.
+- **A CUSTOMER redeeming their own voucher in the app still sends none of
+  them** (`CallerDetails.isPlainCustomer()`, the same test `TenantContext` and
+  `requireCallerMayRedeemFor` use, so a mixed CUSTOMER+staff token is a till).
+  The app has no bill, no receipt number and nothing to name a currency from;
+  requiring them there would break the one caller that cannot comply.
+- **Why not a bean-validation annotation on the record.** The same
+  `RedeemVoucherRequest` is built in process by the partner API
+  (`PartnerVoucherService`), the staging public surface (`PublicTestController`)
+  and the purchase-order path (`VoucherService`), where validation never runs,
+  and is bound from a body by the customer app too. An annotation is
+  caller-agnostic: it would either refuse the app or do nothing for the three
+  in-process callers. Only `VoucherController.redeem` gained the requirement.
+- **It runs BEFORE `guessGuard.attempt`**, so a malformed request reserves no
+  guessing slot: a till that keeps forgetting a field must not spend its own
+  lockout budget, and the refusal says nothing about whether the code exists.
+- **The envelope is byte-identical to a bean-validation failure** — `400
+  BAD_REQUEST` / "Validation failed" / a field-to-message map — so a client has
+  one render path for "your request is missing fields". Every missing field is
+  named in one answer, not the first one found.
+- **Blast radius, measured before the decision, not assumed:** of the
+  integrations that redeem vouchers, only Touch Africa (5 uses, `reference`
+  never sent) and the partner rail MWOS (6 uses, all three always sent, 2
+  partials) exist; **GAAP has never redeemed a voucher**. So the only client
+  this can 400 is the one mid-integration that has to change anyway.
+- **The guide moved with it.** `PosGuideV24ContractIT` / `PosGuideV24ShapeTest`
+  became `PosGuideV26*`, under that suite's own rule — a promise already in
+  partners' hands is not edited to make a change pass; a new guide version is
+  issued and the test moves to it in the same PR. The version skips v2.5, which
+  changed no behaviour (it added guidance about calling the token exchange
+  server-side and about a bodyless 403 from a blocked origin).
+- Pinned by the four `aTill*` / `aCustomerRedeeming*` cases in
+  `VoucherRedeemLockoutTest` (including that a refused request spends no
+  guessing attempt) and `s66_aTillMustSendAmountCurrencyAndReference` in
+  `PosGuideV26ContractIT`.
 
 ## Partner vouchers: a merchant sold through the InnBucks middleware (V62)
 

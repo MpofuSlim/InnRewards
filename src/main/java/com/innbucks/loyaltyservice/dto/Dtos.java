@@ -1297,34 +1297,41 @@ public class Dtos {
             String ipAddress,
             // V61 — every voucher is a balance voucher.
             @Schema(example = "20.00", nullable = true,
-                    description = "How much of the bill to pay with the voucher, in the voucher's currency, at "
-                            + "most two decimal places. Omit it to spend the whole remaining balance (a voucher "
-                            + "spent in one go behaves exactly as before). More than the voucher has left is "
-                            + "never refused: what is left is applied, and the response says how much "
-                            + "(`value`) and that nothing remains. Send `currency` too, so an amount in the "
-                            + "wrong currency is refused instead of spent.")
+                    description = "REQUIRED of a till (a POS key, shop staff or a merchant admin); optional "
+                            + "only for a CUSTOMER redeeming their own voucher in the app. How much of the "
+                            + "bill to pay with the voucher, in the voucher's currency, at most two decimal "
+                            + "places. To spend a voucher in one go, send the bill total: more than the "
+                            + "voucher has left is never refused — what is left is applied, and the response "
+                            + "says how much (`value`) and that nothing remains. Omitting it used to mean "
+                            + "'spend the whole balance', which consumed a USD 50 voucher on a USD 20 sale.")
             @Positive(message = "amount must be greater than zero")
             BigDecimal amount,
             // Bounded by voucher_redemptions.reference VARCHAR(100); keep in lock-step.
             @Schema(example = "TILL3-RCPT-88412", nullable = true, maxLength = 100,
-                    description = "Optional idempotency key for this use, unique per merchant — e.g. the till's "
-                            + "receipt number. A retry with the same reference for the same voucher, from the till "
+                    description = "REQUIRED of a till (a POS key, shop staff or a merchant admin); optional "
+                            + "only for a CUSTOMER redeeming their own voucher in the app. Idempotency key "
+                            + "for this use, unique per merchant — e.g. the till's "
+                            + "receipt number. Without one every call is a NEW use, so a retry after a "
+                            + "timeout spends the voucher twice. "
+                            + "A retry with the same reference for the same voucher, from the till "
                             + "that made the use (the same key or login, or another of the same shop), returns the "
                             + "ORIGINAL result with `replayed: true` and spends nothing again, even after the "
                             + "voucher is fully used; the same reference on a different voucher, or on a use a "
                             + "customer or another shop made, is 409 DUPLICATE_REFERENCE. A CUSTOMER's reference "
-                            + "is kept as their own (`C:<loyalty account id>:<reference>`), never the merchant's. "
-                            + "Without one, every call is a new use.")
+                            + "is kept as their own (`C:<loyalty account id>:<reference>`), never the merchant's.")
             @Size(max = 100, message = "reference must be at most 100 characters")
             String reference,
             // Checked against the voucher, never stored: the use is recorded in
             // the voucher's own currency, which is the only one it can be in.
             @Schema(example = "USD", nullable = true, pattern = "^[A-Za-z]{3}$",
-                    description = "Optional. The currency of the bill, as a 3-letter code (any letter case). "
+                    description = "REQUIRED of a till (a POS key, shop staff or a merchant admin); optional "
+                            + "only for a CUSTOMER redeeming their own voucher in the app. The currency of "
+                            + "the bill, as a 3-letter code (any letter case). "
                             + "When it differs from the voucher's currency the redemption is refused with "
                             + "400 CURRENCY_MISMATCH (`data.currency` is the voucher's) and nothing is spent. "
-                            + "Omitted or blank: not checked, as before. Not checked on a replayed "
-                            + "`reference` either: a replay only reports a use that already happened.")
+                            + "It is the ONLY thing that check can compare against: omitted, a ZWG voucher "
+                            + "is spent against a USD bill. Not checked on a replayed "
+                            + "`reference`: a replay only reports a use that already happened.")
             @Pattern(regexp = "^\\s*$|^\\s*[A-Za-z]{3}\\s*$",
                     message = "must be a 3-letter currency code, e.g. USD")
             String currency

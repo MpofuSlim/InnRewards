@@ -21,13 +21,16 @@ import jakarta.validation.Valid;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import com.innbucks.loyaltyservice.exception.LoyaltyDataException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -351,10 +354,19 @@ public class VoucherController {
     @Operation(summary = "Redeem a voucher at a merchant — all of it, or part of its balance",
             description = "Validates the code's signature, expiry, status, and merchant scope; checks the " +
                           "device fingerprint / IP against velocity limits; and spends the voucher's balance.\n\n" +
+                          "**A till must send `amount`, `currency` and `reference`** (owner decision, " +
+                          "2026-12-09) — a POS key, shop staff or a merchant admin. Any of the three missing " +
+                          "or blank is 400 `Validation failed` naming the fields, before the code is looked " +
+                          "at, so it never costs a guessing-lockout attempt. They stay optional for a " +
+                          "CUSTOMER redeeming their own voucher in the app, which has no bill, no receipt " +
+                          "number and nothing to name a currency from. Each closes a hole found in " +
+                          "integration testing: no `reference` makes a timed-out retry a second use; no " +
+                          "`amount` spent a USD 50 voucher on a USD 20 bill; no `currency` spent a ZWG " +
+                          "voucher against a USD bill.\n\n" +
                           "**Every voucher holds a BALANCE.** Send `amount` to pay part of a bill with it: the " +
                           "voucher comes back `PARTIALLY_USED` with the rest in `remainingBalance`, and can be " +
-                          "used again until that reaches zero. Omit `amount` to spend everything that is left " +
-                          "(a voucher spent in one go behaves exactly as it always did). An `amount` bigger than " +
+                          "used again until that reaches zero. An `amount` at or above what is left spends " +
+                          "everything that is left. An `amount` bigger than " +
                           "the balance is never refused: what is left is applied, the voucher becomes `REDEEMED`, " +
                           "and `value` says how much was actually taken off the bill — read it, never assume the " +
                           "amount you sent. `amount` is in the VOUCHER's currency (`currency` in the response): " +
@@ -370,7 +382,7 @@ public class VoucherController {
                           "named none, a merchant admin), any till or staff member of the merchant. The same " +
                           "reference for a different voucher, or for a use a customer or another shop made, is " +
                           "409 `DUPLICATE_REFERENCE`: nothing is spent; use a new reference. Without a " +
-                          "reference every call is a new use.\n\n" +
+                          "reference every call is a new use — which is why a till must send one.\n\n" +
                           "**A CUSTOMER's `reference` is their own.** It is stored as `C:<their loyalty account " +
                           "id>:<reference>` (a value over 61 characters as `C:<id>:#` and its SHA-256), so it " +
                           "never claims a till's receipt number. Their own retry still replays, and the response " +
@@ -485,6 +497,17 @@ public class VoucherController {
                                               "code": "400 BAD_REQUEST",
                                               "message": "Validation failed",
                                               "data": { "code": "must not be blank" }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A till left out amount, currency or reference", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": {
+                                                "amount": "amount is required",
+                                                "currency": "currency is required",
+                                                "reference": "reference is required"
+                                              }
                                             }
                                             """),
                                     @ExampleObject(name = "Amount with fractions of a cent", value = """
@@ -631,12 +654,68 @@ public class VoucherController {
         // row lock released, and is replayed — all within this ONE reserved
         // slot, settled once. The deferral itself is never a miss (it is not a
         // VoucherCodeGuessException), so only the replay's outcome counts.
+        requireTillFields(req);
         Dtos.RedemptionResponse data = guessGuard.attempt(() -> {
             UUID tenantId = tenantContext.requireTenantId();
             UUID merchantId = CallerDetails.resolveMerchantId(req.merchantId());
             return eligibilityDeferral.run(() -> voucherService.redeemIdempotent(tenantId, merchantId, req));
         });
         return ResponseEntity.ok(ApiResult.ok("Voucher redeemed successfully", data));
+    }
+
+    /**
+     * {@code amount}, {@code currency} and {@code reference} are REQUIRED of a
+     * TILL — a POS key, shop staff or a merchant admin — and stay optional for
+     * a CUSTOMER redeeming their own voucher in the app (owner decision,
+     * 2026-12-09). Each one closes a hole that an integrator hit in testing:
+     *
+     * <ul>
+     *   <li>no {@code reference} means every call is a new use, so a retry
+     *       after a timeout spends the voucher a SECOND time. Full-voucher use
+     *       hid that (the retry met ALREADY_REDEEMED); partial use does not,
+     *       and nothing in the data tells a double spend from a genuine second
+     *       visit;</li>
+     *   <li>no {@code amount} means "spend the whole voucher", which a till did
+     *       on a smaller bill: a USD 50 voucher consumed by a USD 20 sale, the
+     *       customer losing the difference;</li>
+     *   <li>no {@code currency} leaves nothing for the mismatch check to
+     *       compare, so a ZWG voucher was spent against a USD bill.</li>
+     * </ul>
+     *
+     * <p>It is NOT a bean-validation annotation on the record, because the same
+     * record serves the customer app, the partner API, the staging public
+     * surface and the purchase-order path. An annotation is caller-agnostic and
+     * would refuse a customer who has no bill, no receipt number and nothing to
+     * name a currency from. {@code CallerDetails.isPlainCustomer()} is the same
+     * test {@code TenantContext} and {@code requireCallerMayRedeemFor} use, so
+     * a mixed CUSTOMER+staff token counts as a till.
+     *
+     * <p>It runs BEFORE {@code guessGuard.attempt}, so a malformed request
+     * never reserves a guess slot: a till that forgets a field must not be able
+     * to spend its own lockout budget, and the refusal says nothing about
+     * whether the code exists. The envelope is byte-identical to a bean
+     * validation failure ({@code 400 BAD_REQUEST} / "Validation failed" /
+     * field-to-message map), so a client has one render path for "your request
+     * is missing fields".
+     */
+    private static void requireTillFields(Dtos.RedeemVoucherRequest req) {
+        if (CallerDetails.isPlainCustomer()) {
+            return;
+        }
+        Map<String, String> missing = new LinkedHashMap<>();
+        if (req.amount() == null) {
+            missing.put("amount", "amount is required");
+        }
+        if (req.currency() == null || req.currency().isBlank()) {
+            missing.put("currency", "currency is required");
+        }
+        if (req.reference() == null || req.reference().isBlank()) {
+            missing.put("reference", "reference is required");
+        }
+        if (!missing.isEmpty()) {
+            throw new LoyaltyDataException(HttpStatus.BAD_REQUEST, "400 BAD_REQUEST",
+                    "Validation failed", missing);
+        }
     }
 
     @PostMapping("/{id}/transfer")

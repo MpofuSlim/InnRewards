@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -197,12 +198,77 @@ class VoucherRedeemLockoutTest {
 
         asStaff(UUID.randomUUID(), shop);
         for (int i = 0; i < 5; i++) {
-            redeem("7183502649174053").andExpect(status().isNotFound());
+            redeemAsTill("7183502649174053").andExpect(status().isNotFound());
         }
-        redeem("7183502649174053").andExpect(status().isTooManyRequests());
+        redeemAsTill("7183502649174053").andExpect(status().isTooManyRequests());
 
         asStaff(UUID.randomUUID(), shop);
+        redeemAsTill("7183502649174053").andExpect(status().isNotFound());
+    }
+
+    // ------------------------------- a till must send amount, currency, ref
+
+    @Test
+    void aTill_mustSendAmountCurrencyAndReference_andTheRefusalNamesAllThree() throws Exception {
+        // Owner decision, 2026-12-09. Each field closes a hole an integrator
+        // hit: no reference makes a timed-out retry a second use, no amount
+        // spent a USD 50 voucher on a USD 20 bill, no currency spent a ZWG
+        // voucher against a USD bill.
+        asStaff(UUID.randomUUID(), UUID.randomUUID());
+
+        redeem("7183502649174053")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("400 BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Validation failed"))
+                .andExpect(jsonPath("$.data.amount").value("amount is required"))
+                .andExpect(jsonPath("$.data.currency").value("currency is required"))
+                .andExpect(jsonPath("$.data.reference").value("reference is required"));
+
+        verify(service, never()).redeemIdempotent(any(), any(), any());
+    }
+
+    @Test
+    void aTillMissingAField_doesNotSpendAGuessingAttempt() throws Exception {
+        // The refusal runs BEFORE the guard reserves a slot: a till that keeps
+        // forgetting a field must not lock itself out of redemption, and the
+        // refusal must say nothing about whether the code exists.
+        when(service.redeemIdempotent(any(), any(), any())).thenThrow(VoucherCodeGuessException.unknownCode());
+        asStaff(UUID.randomUUID(), UUID.randomUUID());
+
+        for (int i = 0; i < 10; i++) {
+            redeem("7183502649174053").andExpect(status().isBadRequest());
+        }
+        // The budget is untouched, so a complete request still reaches the
+        // service and gets the service's own answer, not a 429.
+        redeemAsTill("7183502649174053").andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aBlankReferenceOrCurrency_isRefusedLikeAMissingOne() throws Exception {
+        asStaff(UUID.randomUUID(), UUID.randomUUID());
+        mvc.perform(post("/loyalty/vouchers/redeem").contentType(MediaType.APPLICATION_JSON)
+                        .content(("{\"merchantId\":\"%s\",\"code\":\"7183502649174053\","
+                                + "\"amount\":5.00,\"currency\":\"   \",\"reference\":\"\"}")
+                                .formatted(MERCHANT)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Validation failed"))
+                .andExpect(jsonPath("$.data.currency").value("currency is required"))
+                .andExpect(jsonPath("$.data.reference").value("reference is required"));
+
+        verify(service, never()).redeemIdempotent(any(), any(), any());
+    }
+
+    @Test
+    void aCustomerRedeemingTheirOwnVoucher_stillNeedsNoneOfThem() throws Exception {
+        // The app has no bill, no receipt number and nothing to name a
+        // currency from, so the requirement is a TILL contract only. This is
+        // why it is not a bean-validation annotation on the shared record.
+        when(service.redeemIdempotent(any(), any(), any())).thenThrow(VoucherCodeGuessException.unknownCode());
+        asCustomer(CUSTOMER_PHONE);
+
         redeem("7183502649174053").andExpect(status().isNotFound());
+
+        verify(service, times(1)).redeemIdempotent(any(), any(), any());
     }
 
     @Test
@@ -292,6 +358,18 @@ class VoucherRedeemLockoutTest {
     private ResultActions redeem(String code) throws Exception {
         return mvc.perform(post("/loyalty/vouchers/redeem").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"merchantId\":\"" + MERCHANT + "\",\"code\":\"" + code + "\"}"));
+    }
+
+    /**
+     * What a TILL must now send: amount, currency and reference are required of
+     * a staff caller (owner decision, 2026-12-09). A CUSTOMER may still send
+     * the code alone, which is what {@link #redeem(String)} does.
+     */
+    private ResultActions redeemAsTill(String code) throws Exception {
+        return mvc.perform(post("/loyalty/vouchers/redeem").contentType(MediaType.APPLICATION_JSON)
+                .content(("{\"merchantId\":\"%s\",\"code\":\"%s\",\"amount\":5.00,"
+                        + "\"currency\":\"USD\",\"reference\":\"RCPT-%s\"}")
+                        .formatted(MERCHANT, code, UUID.randomUUID())));
     }
 
     private static void asCustomer(String phone) {

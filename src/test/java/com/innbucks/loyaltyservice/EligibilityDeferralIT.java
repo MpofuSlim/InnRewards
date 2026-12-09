@@ -253,9 +253,13 @@ class EligibilityDeferralIT extends ControllerSecurityTestBase {
                 .header("Authorization", bearer(token))
                 .header("X-Tenant-Id", tenantId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
+                // amount, currency and reference are required of a till since
+                // 2026-12-09 and harmless for a customer, so one helper serves
+                // both callers here.
                 .content("""
-                        {"merchantId":"%s","code":"%s"}
-                        """.formatted(merchantId, code)));
+                        {"merchantId":"%s","code":"%s","amount":5.00,"currency":"USD",
+                         "reference":"RCPT-%s"}
+                        """.formatted(merchantId, code, UUID.randomUUID())));
     }
 
     private PhoneRegistration registration() {

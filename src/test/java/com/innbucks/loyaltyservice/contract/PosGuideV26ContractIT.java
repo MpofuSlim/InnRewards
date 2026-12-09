@@ -48,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Pins what the InnBucks Loyalty POS Integration Guide v2.4 (the PDF sent to
+ * Pins what the InnBucks Loyalty POS Integration Guide v2.6 (the PDF sent to
  * partners such as GAAP) promises a till, end to end: a POS API key's till
  * token as user-service mints it, the real security chain, real services and
  * real Postgres. Every call a till makes in a day is driven the way the guide
@@ -60,9 +60,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * that guide. Do not edit this test to make a change pass: either keep the
  * promise, or issue a new guide version first and move this test to it in the
  * same PR, saying so to the owner. Its no-database twin is
- * {@code PosGuideV24ShapeTest}.
+ * {@code PosGuideV26ShapeTest}.
+ *
+ * <p><b>Moved from v2.4 to v2.6 on 2026-12-09</b>, under exactly that rule.
+ * v2.6 makes {@code amount}, {@code currency} and {@code reference} REQUIRED
+ * of a till on {@code POST /loyalty/vouchers/redeem} (owner decision), so the
+ * two v2.4 cases that redeemed with no {@code amount} now send the bill total
+ * instead, and {@link #s66_aTillMustSendAmountCurrencyAndReference()} pins the
+ * refusal. The version skips v2.5, which changed no behaviour: it only added
+ * guidance about calling the token exchange server-side and about a bodyless
+ * 403 from a blocked origin, neither of which this suite can drive.
  */
-class PosGuideV24ContractIT extends ControllerSecurityTestBase {
+class PosGuideV26ContractIT extends ControllerSecurityTestBase {
 
     @MockitoBean NotificationGateway notificationGateway;
     @MockitoBean MemberActivityNotifier memberNotifier;
@@ -286,8 +295,10 @@ class PosGuideV24ContractIT extends ControllerSecurityTestBase {
                 .andExpect(jsonPath("$.data.reference").value(reference))
                 .andExpect(jsonPath("$.data.replayed").value(true));
 
-        // The balance is untouched: 30 is still there to spend.
-        redeem(code, null, "USD", ref())
+        // The balance is untouched: 30 is still there to spend. Since v2.6 a
+        // till names the bill total rather than omitting it; an amount at or
+        // above what is left still spends everything that is left.
+        redeem(code, "30.00", "USD", ref())
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.value").value(30.0));
     }
@@ -300,7 +311,7 @@ class PosGuideV24ContractIT extends ControllerSecurityTestBase {
         redeem(other, "5.00", "USD", reference)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DUPLICATE_REFERENCE"));
-        redeem(other, null, "USD", ref())
+        redeem(other, "10.00", "USD", ref())
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.value").value(10.0));
     }
@@ -340,6 +351,40 @@ class PosGuideV24ContractIT extends ControllerSecurityTestBase {
     }
 
     // ------------------------------------------------------------ §6.2 active vouchers
+
+    @Test
+    void s66_aTillMustSendAmountCurrencyAndReference() throws Exception {
+        // NEW IN v2.6 (owner decision, 2026-12-09). The guide's §6.3 now marks
+        // all three Required for a till. Each closes a hole an integrator hit:
+        // no reference makes a timed-out retry a second use, no amount spent a
+        // USD 50 voucher on a USD 20 bill, no currency spent a ZWG voucher
+        // against a USD bill.
+        String code = issueVoucher("10.00");
+
+        redeem(code, null, null, null)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("400 BAD_REQUEST"))
+                .andExpect(jsonPath("$.message").value("Validation failed"))
+                .andExpect(jsonPath("$.data.amount").value("amount is required"))
+                .andExpect(jsonPath("$.data.currency").value("currency is required"))
+                .andExpect(jsonPath("$.data.reference").value("reference is required"));
+
+        // Each one alone is named, and nothing was spent by any of the refusals.
+        redeem(code, "5.00", "USD", null)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.reference").value("reference is required"));
+        redeem(code, "5.00", null, ref())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.currency").value("currency is required"));
+        redeem(code, null, "USD", ref())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.amount").value("amount is required"));
+
+        redeem(code, "10.00", "USD", ref())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.value").value(10.0))
+                .andExpect(jsonPath("$.data.status").value("REDEEMED"));
+    }
 
     @Test
     void s62_aTillListsTheCustomersVouchers_withoutTheirCodes() throws Exception {

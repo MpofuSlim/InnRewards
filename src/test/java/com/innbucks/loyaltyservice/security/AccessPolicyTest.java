@@ -317,6 +317,33 @@ class AccessPolicyTest {
         assertThat(AccessPolicy.seesFeeAuthors()).isTrue();
     }
 
+    // -------------------------------------------------------------- fraud holds
+
+    @Test
+    void fraudHold_superAdminUnbound_supportSupervisorsBound_nobodyElse() {
+        // SUPER_ADMIN holds every support code through its wildcard and is still SUPER_ADMIN here.
+        as(details(null, null, null, null), "ROLE_SUPER_ADMIN", SupportPermissions.SUPERVISE);
+        assertThat(AccessPolicy.fraudHoldLifter()).isEqualTo(AccessPolicy.FraudHoldLifter.SUPER_ADMIN);
+        as(details(null, null, null, null), "ROLE_CALL_CENTER_SUPERVISOR", SupportPermissions.READ,
+                SupportPermissions.MANAGE, SupportPermissions.SUPERVISE);
+        assertThat(AccessPolicy.fraudHoldLifter()).isEqualTo(AccessPolicy.FraudHoldLifter.SUPPORT);
+
+        // Owner decision 2026-12-09: merchants no longer lift a fraud hold.
+        for (String[] refused : List.of(
+                new String[] {"ROLE_MERCHANT_ADMIN"},
+                new String[] {"ROLE_SHOP_ADMIN"},
+                new String[] {"ROLE_SHOP_USER"},
+                new String[] {"ROLE_CUSTOMER"},
+                new String[] {"ROLE_TENANT_ADMIN"},
+                new String[] {"ROLE_CALL_CENTER_AGENT", SupportPermissions.READ, SupportPermissions.MANAGE},
+                new String[] {ReportsPermissions.READ})) {
+            as(details(UUID.randomUUID(), null, PHONE, ORG), refused);
+            assertThatThrownBy(AccessPolicy::fraudHoldLifter)
+                    .as(String.join(",", refused))
+                    .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        }
+    }
+
     // -------------------------------------------------------- support, partners
 
     @Test

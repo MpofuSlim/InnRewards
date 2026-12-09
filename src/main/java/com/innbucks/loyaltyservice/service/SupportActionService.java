@@ -13,6 +13,7 @@ import com.innbucks.loyaltyservice.repository.LoyaltyRefreshTokenRepository;
 import com.innbucks.loyaltyservice.repository.LoyaltyTransactionRepository;
 import com.innbucks.loyaltyservice.repository.MerchantRepository;
 import com.innbucks.loyaltyservice.repository.TenantRepository;
+import com.innbucks.loyaltyservice.security.AccessPolicy;
 import com.innbucks.loyaltyservice.security.SupportAgent;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
 import lombok.extern.slf4j.Slf4j;
@@ -164,20 +165,76 @@ public class SupportActionService {
      */
     @Transactional
     public SupportDtos.UnblockResponse unblock(SupportAgent agent, UUID lookupId, UUID userId, String rawReason) {
+        Unblocked u = unblockBound(agent, lookupId, userId, rawReason, null);
+        return new SupportDtos.UnblockResponse(SupportCustomerService.toMembership(u.membership(), u.tenantName()),
+                u.noteId());
+    }
+
+    /** A lifted hold: the membership as it now is, its programme's name, and the reason's note (or null). */
+    public record Unblocked(LoyaltyUser membership, String tenantName, UUID noteId) {}
+
+    /**
+     * The support door of {@code POST /loyalty/users/{userId}/unblock}: exactly
+     * the console's unblock (the agent's own live lookup, the membership the
+     * looked-up customer's, the reason as a note, one MEMBERSHIP_UNBLOCKED row),
+     * the row also naming the endpoint it came through.
+     */
+    @Transactional
+    public LoyaltyUser unblockFromAdminEndpoint(SupportAgent agent, UUID lookupId, UUID userId, String rawReason) {
+        return unblockBound(agent, lookupId, userId, rawReason, ADMIN_ENDPOINT).membership();
+    }
+
+    /**
+     * SUPER_ADMIN's door of {@code POST /loyalty/users/{userId}/unblock}:
+     * unbound, in the tenant the request names, and RECORDED like support's
+     * (owner decision, 2026-12-09): one MEMBERSHIP_UNBLOCKED activity row naming
+     * who lifted it, as SUPER_ADMIN, through which endpoint, and a note when a
+     * reason is given. Same transaction as the change, so the row exists iff the
+     * hold was lifted.
+     */
+    @Transactional
+    public LoyaltyUser unblockAsSuperAdmin(SupportAgent actor, UUID tenantId, UUID userId, String rawReason) {
+        LoyaltyUser unblocked = userService.unblock(tenantId, userId);
+        UUID noteId = null;
+        if (rawReason != null) {
+            String reason = cleanReason(rawReason);
+            String tenantName = tenants.findById(tenantId).map(Tenant::getName).orElse(null);
+            noteId = notes.recordActionReason(actor, unblocked.getPhoneNumber(),
+                    liftedText(unblocked, tenantName, reason)).getId();
+        }
+        activity.record(actor, SupportActivity.Action.MEMBERSHIP_UNBLOCKED, SupportActivity.SUBJECT_PHONE,
+                unblocked.getPhoneNumber(), SupportActivityService.detail(
+                        "userId", unblocked.getId(), "tenantId", tenantId, "noteId", noteId,
+                        "authority", "SUPER_ADMIN", "via", ADMIN_ENDPOINT));
+        return unblocked;
+    }
+
+    /** {@code support_activity.detail.via} for a hold lifted through {@code /loyalty/users/{id}/unblock}. */
+    static final String ADMIN_ENDPOINT = "admin_endpoint";
+
+    private Unblocked unblockBound(SupportAgent agent, UUID lookupId, UUID userId, String rawReason, String via) {
+        AccessPolicy.fraudHoldLifter();
         SupportCustomerService.Customer customer = customers.resolve(agent, lookupId);
         LoyaltyUser membership = customers.requireMembership(customer, userId);
         String reason = cleanReason(rawReason);
         LoyaltyUser unblocked = userService.unblock(membership.getTenantId(), membership.getId());
         String tenantName = tenants.findById(membership.getTenantId()).map(Tenant::getName).orElse(null);
         SupportNote note = notes.recordActionReason(agent, customer.phone(),
-                "Lifted the fraud hold on membership " + membership.getId()
-                        + (tenantName == null ? "" : " (" + tenantName + ")") + ". Reason: " + reason);
+                liftedText(membership, tenantName, reason));
         activity.record(agent, SupportActivity.Action.MEMBERSHIP_UNBLOCKED, SupportActivity.SUBJECT_PHONE,
                 customer.phone(), SupportActivityService.detail("lookupId", lookupId,
                         "userId", membership.getId(), "tenantId", membership.getTenantId(),
-                        "noteId", note.getId()));
-        return new SupportDtos.UnblockResponse(SupportCustomerService.toMembership(unblocked, tenantName),
-                note.getId());
+                        "noteId", note.getId(),
+                        // Through the admin endpoint the row also says by what authority and where;
+                        // the console's rows stay as they were.
+                        "authority", via == null ? null : com.innbucks.loyaltyservice.security.SupportPermissions.SUPERVISE,
+                        "via", via));
+        return new Unblocked(unblocked, tenantName, note.getId());
+    }
+
+    private static String liftedText(LoyaltyUser membership, String tenantName, String reason) {
+        return "Lifted the fraud hold on membership " + membership.getId()
+                + (tenantName == null ? "" : " (" + tenantName + ")") + ". Reason: " + reason;
     }
 
     /** What the refresh-token rows record as the revocation reason: who, not why. */

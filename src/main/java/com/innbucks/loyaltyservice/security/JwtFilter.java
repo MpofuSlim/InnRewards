@@ -43,6 +43,10 @@ public class JwtFilter extends OncePerRequestFilter {
      *  organization's merchant-admin hat — see {@link #wearsOrganizationHat}. */
     private final ShopPinOrganizationCheck shopPinOrganizationCheck;
 
+    /** "Signed out everywhere" for phone-scoped sessions (2026-12-09): a token
+     *  issued before the phone's last sign-out is refused like a revoked one. */
+    private final PhoneSessionRevocations phoneSessionRevocations;
+
     /** This cell's country (INNBUCKS_COUNTRY). Compared against the JWT's
      *  {@code homeCountry} claim to spot wrong-cell requests. Non-final so
      *  Lombok's @RequiredArgsConstructor stays untouched — Spring sets it
@@ -299,6 +303,17 @@ public class JwtFilter extends OncePerRequestFilter {
             if (roles.isEmpty()
                     && phoneScopedSession
                     && phoneNumber != null && !phoneNumber.isBlank()) {
+                // Security hardening batch (2026-12-09): a phone-scoped token
+                // issued before its phone was signed out everywhere (logout, the
+                // support sign-out) is refused at once, not at its 12-hour
+                // expiry. Its iat against the phone's cutoff; Redis unable to
+                // answer = allowed (the TTL is the bound), as for tokenVersion.
+                if (phoneSessionRevocations.isRevoked(phoneNumber, jwtUtil.extractIssuedAt(token))) {
+                    log.warn("Rejected a phone-scoped token issued before its phone was signed out path={}",
+                            com.innbucks.loyaltyservice.util.RequestPaths.forLog(request.getRequestURI()));
+                    writeUnauthorized(request, response, "TOKEN_REVOKED", "Token has been revoked");
+                    return;
+                }
                 authorities.add(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
                 // What POST /loyalty/session/exchange checks before it opens a
                 // chain: how fresh the proof is, that it is used once, and that

@@ -53,6 +53,8 @@ class LoyaltySessionServiceTest {
     private LoyaltySessionIssuer issuer;
     private UserService users;
     private LoyaltySessionService service;
+    private final com.innbucks.loyaltyservice.security.PhoneSessionRevocations accessRevocations =
+            mock(com.innbucks.loyaltyservice.security.PhoneSessionRevocations.class);
 
     /** Everything {@code save()} was handed, in order — the persisted rows. */
     private final List<LoyaltyRefreshToken> saved = new ArrayList<>();
@@ -107,7 +109,7 @@ class LoyaltySessionServiceTest {
         when(tokens.existsByOriginJtiHash(anyString())).thenAnswer(inv ->
                 saved.stream().anyMatch(r -> inv.getArgument(0).equals(r.getOriginJtiHash())));
 
-        service = new LoyaltySessionService(tokens, issuer, users, mock(LoyaltyMetrics.class), 90, 600);
+        service = new LoyaltySessionService(tokens, issuer, users, mock(LoyaltyMetrics.class), accessRevocations, 90, 600);
     }
 
     // ---------------------------------------------------------------- start
@@ -437,6 +439,9 @@ class LoyaltySessionServiceTest {
         assertThat(rowFor(otherDevice).getRevokedAt()).isNotNull();
         assertThat(rowFor(someoneElse).getRevokedAt()).isNull();
         assertThatThrownBy(() -> service.refresh(otherDevice)).isInstanceOf(LoyaltyException.class);
+        // 2026-12-09: and the phone's live ACCESS tokens, not the other phone's.
+        verify(accessRevocations).revokeAfterCommit(PHONE);
+        verify(accessRevocations, never()).revokeAfterCommit("+263771111111");
     }
 
     @Test
@@ -447,6 +452,7 @@ class LoyaltySessionServiceTest {
 
         verify(tokens, never()).revokeChain(any(), any(), anyString());
         verify(tokens, never()).revokeAllForPhone(anyString(), any(), anyString());
+        verify(accessRevocations, never()).revokeAfterCommit(any());
     }
 
     @Test
@@ -459,6 +465,16 @@ class LoyaltySessionServiceTest {
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(tokens);
         order.verify(tokens).lockPhone(PHONE);
         order.verify(tokens).revokeAllForPhone(eq(PHONE), any(Instant.class), eq("fraud_hold"));
+        verify(accessRevocations).revokeAfterCommit(PHONE);
+    }
+
+    @Test
+    @DisplayName("2026-12-09: the support sign-out ends a phone's access tokens even when it has no chain")
+    void revokeAllForPhone_withNoChain_stillEndsTheAccessTokens() {
+        // An OTP session the app never exchanged has no refresh chain, and its
+        // 12-hour access token is the whole session.
+        assertThat(service.revokeAllForPhone("+263779999999", "support")).isZero();
+        verify(accessRevocations).revokeAfterCommit("+263779999999");
     }
 
     // --------------------------------------------------------------- helpers

@@ -154,7 +154,8 @@ public class LoyaltySessionController {
                                     }"""))),
             @ApiResponse(responseCode = "401", description = "Missing or expired bearer, or a bearer that may "
                     + "not open a chain: older than 10 minutes, already exchanged once, or handed out by an "
-                    + "exchange or refresh (SESSION_EXCHANGE_REJECTED, deliberately opaque)",
+                    + "exchange or refresh (SESSION_EXCHANGE_REJECTED, deliberately opaque), or a bearer "
+                    + "issued before its phone was signed out everywhere (TOKEN_REVOKED, 2026-12-09)",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
@@ -168,6 +169,12 @@ public class LoyaltySessionController {
                                             {
                                               "code": "SESSION_EXCHANGE_REJECTED",
                                               "message": "This sign-in can no longer start a session. Please verify your phone again.",
+                                              "data": null
+                                            }"""),
+                                    @ExampleObject(name = "Issued before the phone was signed out", value = """
+                                            {
+                                              "code": "TOKEN_REVOKED",
+                                              "message": "Token has been revoked",
                                               "data": null
                                             }""")
                             })),
@@ -271,8 +278,10 @@ public class LoyaltySessionController {
                     Always `200`, even for a token that is unknown or already dead — the outcome \
                     the caller wanted (this credential no longer works) is true either way, and \
                     answering otherwise would turn sign-out into an oracle for whether a token \
-                    exists. The current `loyaltyToken` keeps working until its own TTL elapses; \
-                    discard it client-side.""")
+                    exists. Every `loyaltyToken` of the phone issued before the sign-out (this \
+                    service's and user-service's OTP session alike) is then refused with \
+                    `401 TOKEN_REVOKED`; discard it client-side and verify the phone again. If the \
+                    cell's Redis cannot be reached, those access tokens live out their TTL instead.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Every session of the phone revoked, or the token was unknown",
                     content = @Content(mediaType = "application/json",

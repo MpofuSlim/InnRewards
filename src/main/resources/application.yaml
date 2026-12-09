@@ -140,10 +140,18 @@ loyalty:
     # veengu) — the modes whose caller is the customer's own device. Matches
     # user-service's OTP session so the app sees one lifetime either way.
     #
-    # This TTL IS the revocation story: the token carries no userId, so the
-    # fleet's tokenVersion denylist (keyed by user UUID) cannot reach it.
-    # Shorten to reduce the value of a stolen session; lengthen deliberately.
+    # The token carries no userId, so the fleet's tokenVersion store (keyed by
+    # user UUID) cannot reach it. Since 2026-12-09 a sign-out everywhere (logout,
+    # the support sign-out) ends it at once through a per-phone "revoked before"
+    # cutoff in Redis (PhoneSessionRevocations); with Redis unreachable this TTL
+    # is still the bound. Shorten to reduce the value of a stolen session.
     ttl-seconds: ${LOYALTY_SESSION_TTL_SECONDS:43200}
+    # How long a phone's sign-out cutoff is kept in Redis. Must outlive every
+    # phone-scoped token it can refuse (this service's, and user-service's
+    # loyalty-otp, 12 h each); a shorter value is raised to the longest token
+    # lifetime + 1 h with a boot WARN. The key always carries this TTL (Redis
+    # runs noeviction).
+    access-revocation-retention-seconds: ${LOYALTY_SESSION_ACCESS_REVOCATION_RETENTION_SECONDS:86400}
     # Lifetime of a REFRESH token (V43) — the credential that renews the access
     # token above without a second phone proof.
     #

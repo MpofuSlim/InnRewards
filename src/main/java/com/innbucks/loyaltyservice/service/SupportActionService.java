@@ -80,10 +80,9 @@ public class SupportActionService {
 
     /**
      * Signs the customer out of every loyalty session: revokes every refresh
-     * chain of the phone, so no device can renew. An access token already
-     * issued keeps working until it expires (its TTL is its only end — it
-     * carries no user id for the fleet denylist to reach); what stops now is
-     * renewal.
+     * chain of the phone, so no device can renew, and (2026-12-09) every
+     * phone-scoped access token issued so far ({@code PhoneSessionRevocations},
+     * through {@code LoyaltySessionService.revokeAllForPhone}).
      */
     @Transactional
     public SupportDtos.SignOutResponse signOut(SupportAgent agent, UUID lookupId, String rawReason) {

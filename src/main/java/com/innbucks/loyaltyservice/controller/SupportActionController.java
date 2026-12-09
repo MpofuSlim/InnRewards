@@ -131,8 +131,10 @@ public class SupportActionController {
             description = """
                     Revokes every refresh-token chain of the looked-up phone, so no device can renew its \
                     session: the next renewal fails and the app asks the customer to prove their phone \
-                    again. An access token ALREADY issued keeps working until it expires (at most 12h) — \
-                    it carries no user id the fleet denylist could reach; what ends now is renewal.
+                    again. Every phone-scoped access token issued before the sign-out is refused from \
+                    now on with `401 TOKEN_REVOKED` (since 2026-12-09; with the cell's Redis unreachable \
+                    they live out their TTL, at most 12h). A fleet CUSTOMER token from user-service is \
+                    user-service's to revoke.
 
                     The reason is recorded as an internal note on the customer. Writes a SESSIONS_REVOKED \
                     activity row naming the note.""")

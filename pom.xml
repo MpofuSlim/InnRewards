@@ -115,6 +115,17 @@
                 <artifactId>commons-fileupload</artifactId>
                 <version>1.6.0</version>
             </dependency>
+            <!-- guava 33.6.0-android (transitive via spring-grpc-core / grpc-core,
+                 TEST scope only: it never ships in an image) has
+                 GHSA-xxph-c9ww-hj94 / CVE-2026-102554 (HIGH): deserialising a
+                 CompactHashMap/CompactHashSet/MapMakerInternalMap allocates
+                 memory without bound. 33.7.2-android fixes it. Found by the
+                 OSV dependency scan (ci.yml `osv-scan`). -->
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>33.7.2-android</version>
+            </dependency>
             <!-- httpcore5 5.4.2 arrives transitively through httpclient5 5.6.1 (the
                  Apache HttpClient backing Spring's RestClient/RestTemplate) and so
                  lands in the service image. The Release Trivy gate failed on it

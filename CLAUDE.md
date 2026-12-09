@@ -5655,15 +5655,46 @@ Invariants — weakening any needs a deliberate, called-out reason:
   guarantees the "not supported" error can never red a PR even if the metadata
   is wrong again. **This repo is PRIVATE** (confirmed 2026-11-27), so the gate
   fires and `dependency-review` reports `skipped` on every PR — PR #257
-  included. **There is no PR-time SCA here today.** An earlier revision of this
+  included. **dependency-review gives no PR-time SCA here** (the OSV scan
+  below does, since 2026-12-09). An earlier revision of this
   section claimed the repo had been made public and that the job "runs here
   normally, as it does on `ticketing-system`"; it did not, and a reader was
   being told a control was live that reports `skipped` on every run. If the repo
   is ever made public, or GitHub Advanced Security is licensed for it, the job
   re-enables itself with no edit here — the `if` is evaluated per run. Until
-  then, a PR introducing a High/Critical dependency is caught only by Trivy on
-  Release, i.e. after merge. The gate and `continue-on-error` stay: they cost
+  then, a PR introducing a High/Critical dependency is caught by the OSV scan
+  (next bullet), and by Trivy on Release after merge. The gate and `continue-on-error` stay: they cost
   nothing and are what keeps the "not supported" error off every PR.
+
+- **OSV dependency scan on every PR and push (`ci.yml` `osv-scan`, 2026-12-09,
+  owner decision, no ticket)** is the PR-time SCA this private repo now has,
+  with no GHAS. It scans the dependency set Maven RESOLVES (a CycloneDX SBOM,
+  test scope included, from `cyclonedx-maven-plugin:2.9.3:makeAggregateBom`,
+  run from the command line: no pom change) with OSV-Scanner, and fails on a
+  HIGH or CRITICAL advisory through `.github/scripts/osv_gate.py`
+  (OSV-Scanner has no severity threshold of its own). The gate also fails
+  closed on a severity it cannot read, on a report of fewer than 50 packages
+  (a broken SBOM must never pass as "no findings"), and on an
+  `osv-scanner.toml` waiver without `reason = "@owner: …"` and an
+  `ignoreUntil` review date; its tests run in the same job. **Waivers live in
+  `osv-scanner.toml`, governed like `.trivyignore`**; a fix is a pom override
+  in the "CVE overrides" block. Lower findings are listed in the job summary
+  (on 2026-12-09: `opentelemetry-api` 1.62.0, GHSA-ccrj-gw8r-854m, MODERATE,
+  fixed in 1.67.0, Boot's BOM version). The same job, script and file are in
+  ticketing-system; change them together.
+  - **Why not OSV-Scanner on the pom directly:** its resolver re-derives the
+    tree from BOM imports, and in ticketing-system it could not resolve five of
+    eight modules and skipped them with a log line, so a pom scan can pass with
+    parts of the build unscanned.
+  - **Why not Google's reusable workflow:** it needs `security-events: write`
+    to upload SARIF to Code Scanning (GHAS on a private repo) and fails on
+    every severity. The scanner action it wraps is used directly, pinned by
+    commit SHA, in a `contents: read` job.
+  - **Residual, stated:** that action runs `ghcr.io/google/osv-scanner-action`
+    by TAG (`v2.7.1`), so the image is not pinned the way Trivy's tarball is.
+    The job holds no write scope and no persisted token, but the image sees the
+    source. Swapping it for the release binary pinned by SHA-256 closes it, at
+    the cost of Dependabot no longer bumping it.
 
   **Fixture hygiene does not depend on the repo being private.** Read access is
   always wider than whoever is in the room — collaborators, future org members,

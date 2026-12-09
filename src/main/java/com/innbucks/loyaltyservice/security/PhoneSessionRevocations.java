@@ -105,13 +105,14 @@ public class PhoneSessionRevocations {
         // The key must outlive every token it can refuse: this service's own
         // sessions, and user-service's loyalty-otp (12 h by default there too).
         long floor = Math.max(loyaltySessionTtlSeconds, 43200L) + 3600L;
-        if (retentionSeconds < floor) {
+        long retention = retentionSeconds;
+        if (retention < floor) {
             log.warn("loyalty.session.access-revocation-retention-seconds={} is shorter than the longest "
                     + "phone-scoped token lifetime; using {} so a revocation outlives every token it refuses",
-                    retentionSeconds, floor);
-            retentionSeconds = floor;
+                    retention, floor);
+            retention = floor;
         }
-        this.retentionMillis = retentionSeconds * 1000L;
+        this.retentionMillis = retention * 1000L;
         if (this.meters != null) {
             for (String outcome : List.of("recorded", "failed", "unavailable")) {
                 counter(outcome);

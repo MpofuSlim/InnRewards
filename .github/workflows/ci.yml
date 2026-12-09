@@ -151,18 +151,32 @@ jobs:
           # saved from it first would starve the test job of those jars.
           cache-read-only: true
 
+      # The scan's own cache of Maven downloads. setup-java's cache above is
+      # saved by the test job, which never runs the CycloneDX plugin, so without
+      # this every scan fetched the plugin and its dependencies from Maven
+      # Central, which answers GitHub's runners 429 (it failed the scan on the
+      # master runs of 2026-12-09). A separate key, so the test job's cache is
+      # never written from here; actions/cache saves it after a passing job.
+      - name: Cache the SBOM plugin's Maven downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: osv-sbom-m2-${{ runner.os }}-cyclonedx-2.9.3-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            osv-sbom-m2-${{ runner.os }}-cyclonedx-2.9.3-
+
       - name: Gate script tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: Resolve dependencies into a CycloneDX SBOM
         run: |
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4; do
             ./mvnw -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
               -DincludeTestScope=true -DoutputFormat=json -DoutputName=bom && exit 0
-            echo "SBOM attempt ${attempt} failed; retrying in $((attempt * 10))s..."
-            sleep $((attempt * 10))
+            echo "SBOM attempt ${attempt} failed; retrying in $((attempt * 30))s..."
+            sleep $((attempt * 30))
           done
-          echo "::error::Could not resolve the dependencies into an SBOM after 3 attempts."
+          echo "::error::Could not resolve the dependencies into an SBOM after 4 attempts."
           exit 1
 
       # Exits non-zero whenever it finds anything, at any severity: the gate

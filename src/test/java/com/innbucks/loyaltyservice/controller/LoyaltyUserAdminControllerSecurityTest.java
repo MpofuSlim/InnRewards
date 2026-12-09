@@ -55,21 +55,32 @@ class LoyaltyUserAdminControllerSecurityTest extends ControllerSecurityTestBase 
     }
 
     @Test
-    @DisplayName("an admin without the tenant header is 400, not a silent cross-tenant write")
-    void admin_withoutTenantHeader_isBadRequest() throws Exception {
-        mockMvc.perform(post(path(UUID.randomUUID()))
-                        .header("Authorization", bearer(jwt("admin@test.local", "MERCHANT_ADMIN"))))
-                .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    @DisplayName("an admin unblocking an unknown user is 404 — proof the role check passed")
-    void admin_unknownUser_isNotFound() throws Exception {
-        UUID tenantId = newTenant("unblock-admin");
+    @DisplayName("a MERCHANT_ADMIN member of the tenant is refused (owner decision 2026-12-09)")
+    void merchantAdmin_isForbidden() throws Exception {
+        UUID tenantId = newTenant("unblock-ma");
         joinTenant(tenantId, "admin@test.local");
 
         mockMvc.perform(post(path(UUID.randomUUID()))
                         .header("Authorization", bearer(jwt("admin@test.local", "MERCHANT_ADMIN")))
+                        .header("X-Tenant-Id", tenantId.toString()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("SUPER_ADMIN without the tenant header is 400, not a silent cross-tenant write")
+    void superAdmin_withoutTenantHeader_isBadRequest() throws Exception {
+        mockMvc.perform(post(path(UUID.randomUUID()))
+                        .header("Authorization", bearer(jwt("super@test.local", "SUPER_ADMIN"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("SUPER_ADMIN unblocking an unknown user is 404 — proof the role check passed")
+    void superAdmin_unknownUser_isNotFound() throws Exception {
+        UUID tenantId = newTenant("unblock-admin");
+
+        mockMvc.perform(post(path(UUID.randomUUID()))
+                        .header("Authorization", bearer(jwt("super@test.local", "SUPER_ADMIN")))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isNotFound());
     }

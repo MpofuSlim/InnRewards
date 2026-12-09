@@ -507,6 +507,43 @@ public final class AccessPolicy {
     }
 
     // =====================================================================
+    // Fraud holds
+    // =====================================================================
+
+    /** How a caller lifts a fraud hold: see {@link #fraudHoldLifter()}. */
+    public enum FraudHoldLifter {
+        /** Unbound, in the tenant the request names. */
+        SUPER_ADMIN,
+        /** Bound to the agent's own live support lookup of the account's phone. */
+        SUPPORT
+    }
+
+    /**
+     * Who may lift a fraud hold (owner decision, 2026-12-09): SUPER_ADMIN, and
+     * the InnBucks support team holding {@link SupportPermissions#SUPERVISE},
+     * the permission the support console's unblock has required since V55. A
+     * support caller must also name its own live lookup of the account's phone
+     * (the caller checks that). Nobody else: not a MERCHANT_ADMIN, whose
+     * business never owned the account (a loyalty account belongs to the
+     * tenant, not a merchant), and not shop staff. Refused with
+     * {@link org.springframework.security.access.AccessDeniedException}, so the
+     * body is the same 403 as an {@code @PreAuthorize} refusal. A SUPER_ADMIN
+     * holds every support permission through its wildcard, and is SUPER_ADMIN
+     * here.
+     */
+    @Decision
+    public static FraudHoldLifter fraudHoldLifter() {
+        if (CallerDetails.hasAnyRole(SUPER_ADMIN)) {
+            return FraudHoldLifter.SUPER_ADMIN;
+        }
+        if (CallerDetails.hasAnyRole(SupportPermissions.SUPERVISE)) {
+            return FraudHoldLifter.SUPPORT;
+        }
+        throw new org.springframework.security.access.AccessDeniedException(
+                "Lifting a fraud hold needs SUPER_ADMIN or " + SupportPermissions.SUPERVISE);
+    }
+
+    // =====================================================================
     // Partners (the InnBucks middleware selling a merchant's vouchers, V62)
     // =====================================================================
 

@@ -685,12 +685,18 @@ differently from its neighbours. The rules lived in `MerchantAuthz`,
   (self-scoped reads, the support search that creates the lookup, tenant
   partnerships, a stub, a static template).
 - **`knownGap = true` marks a TEMPORARY exemption**: a handler that reads or acts
-  tenant-wide where it should narrow to the caller's merchants. Seven, all
+  tenant-wide where it should narrow to the caller's merchants. Six, all
   pre-existing and documented: `GET /merchants`, `GET /merchants/fee-audit`,
   `GET /rules`, `GET /rules/campaigns` (the un-narrowed lists, 2026-09-30),
-  `GET /reports/points/user/{userId}` and `/phone/{phone}` (customer-level
-  reads), and `POST /users/{userId}/unblock` (any MERCHANT_ADMIN member of the
-  tenant lifts any account's fraud hold). The set may only shrink.
+  and `GET /reports/points/user/{userId}` and `/phone/{phone}` (customer-level
+  reads). The set may only shrink.
+- **2026-12-09: `POST /users/{userId}/unblock` left the known gaps** (owner
+  decision, 2026-12-09: lifting a fraud hold is SUPER_ADMIN's and the InnBucks
+  support team's, never a merchant admin's). The rule is
+  `AccessPolicy.fraudHoldLifter()`: SUPER_ADMIN (unbound, in the tenant
+  `X-Tenant-Id` names), or `loyalty-support:supervise` (bound to the agent's own
+  live lookup, with a reason); anyone else the `@PreAuthorize` 403. See "The
+  fraud auto-block may only ever act on the CALLER".
 
 **Rule for a new endpoint:** decide the resource through an `AccessPolicy`
 `@Decision` (directly, or through a helper that delegates to it). A new rule is
@@ -897,10 +903,46 @@ too ("Security hardening batch" below), never by the device fingerprint. Attempt
 still counted (`fraud_attempts`, `loyalty.fraud.rejected`); only the automatic
 punishment is withheld where it cannot be aimed.
 
-`POST /loyalty/users/{userId}/unblock` (SUPER_ADMIN / MERCHANT_ADMIN,
-tenant-scoped) is the **only** way out of BLOCKED — nothing else in the service
+Unblock is the **only** way out of BLOCKED — nothing else in the service
 clears it. It refuses a non-BLOCKED account rather than becoming a general
 make-it-active lever that bypasses PENDING/INACTIVE.
+
+**Who lifts a fraud hold (owner decision, 2026-12-09): SUPER_ADMIN and the
+InnBucks support team, never a merchant.** Until then any MERCHANT_ADMIN member
+of the tenant lifted any account's hold: a loyalty account belongs to the
+tenant, not a merchant, so nothing bound it to the admin's business, and a
+merchant could undo the hold its fraud rule exists to keep. One rule,
+`AccessPolicy.fraudHoldLifter()`, reached by both doors:
+
+- **`POST /loyalty/users/{userId}/unblock`** (`@PreAuthorize`
+  `hasRole('SUPER_ADMIN') or hasAuthority('loyalty-support:supervise')`):
+  - SUPER_ADMIN: unbound, `X-Tenant-Id` required, `CROSS_TENANT` as before; an
+    optional `{"reason"}` body becomes a support note.
+  - Support: `?lookupId=` (Required, `400 lookup_required`) naming the agent's
+    OWN live lookup, and a reason (Required, `400 reason_required`); the account
+    must be one of the looked-up customer's memberships (`404
+    membership_not_found` / `lookup_not_found`). No `X-Tenant-Id`. Exactly the
+    console's unblock (`SupportActionService.unblockBound`).
+  - Everyone else (MERCHANT_ADMIN, SHOP_ADMIN, SHOP_USER, CUSTOMER, a support
+    AGENT without `:supervise`, read-only access): `403 "403 FORBIDDEN"` "You
+    don't have permission to do that.".
+- **`POST /loyalty/support/lookups/{lookupId}/memberships/{userId}/unblock`**,
+  the support portal's endpoint, unchanged (`:supervise`, bound, reasoned).
+- **Why `:supervise`, not `:manage`:** it is the permission the console's
+  unblock has required since V55 (agents escalate to a supervisor). Admitting
+  `:manage` on the admin endpoint alone would let an agent do through one door
+  what the other refuses them. Changing who in support may unblock means
+  changing both, in `fraudHoldLifter()` and the console's `@PreAuthorize`.
+- **Every lift is recorded**: one `MEMBERSHIP_UNBLOCKED` row in
+  `support_activity` (append-only, same transaction as the lift) naming the
+  actor (`agent_uuid` / `agent_login`, a SUPER_ADMIN's too), the customer's
+  phone, and in `detail` the membership, tenant, `authority`
+  (`SUPER_ADMIN` / `loyalty-support:supervise`), `via: admin_endpoint` and the
+  note. Console rows are unchanged (no `authority` / `via`). So the supervisor's
+  activity feed now also shows a SUPER_ADMIN's lifts.
+- Pinned by `FraudHoldUnblockAuthorityTest` (real chain, Postgres),
+  `LoyaltyUserAdminControllerSecurityTest`, `AccessPolicyTest` and the known
+  gaps in `AuthorizationPolicyEnforcementTest`.
 
 ## Points abuse paths closed (FC-84, security review 2026-12-08)
 

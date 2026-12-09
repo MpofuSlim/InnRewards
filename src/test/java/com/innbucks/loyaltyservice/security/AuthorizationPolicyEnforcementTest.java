@@ -136,7 +136,6 @@ class AuthorizationPolicyEnforcementTest {
      * shrink: fixing one removes it here; nothing new is ever added.
      */
     private static final Set<String> KNOWN_GAPS = Set.of(
-            "LoyaltyUserAdminController.unblock",
             "MerchantController.feeAudit",
             "MerchantController.list",
             "ReportingController.pointsForUser",

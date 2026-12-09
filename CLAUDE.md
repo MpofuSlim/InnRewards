@@ -1031,8 +1031,8 @@ tickets). Each premise was checked against master (7afb1a9) first.
 **What clients notice:** the Super app: an access token of a phone that was
 signed out (its own logout on another device, or support) is refused at once
 with `401 TOKEN_REVOKED`, the code a logged-out fleet token already gets; the app
-verifies the phone again. Nothing else. Tills: nothing (`PosGuideV24ShapeTest`
-and `PosGuideV24ContractIT` unchanged). Partners: only a partner on `key` mode,
+verifies the phone again. Nothing else. Tills: nothing (`PosGuideV26ShapeTest`
+and `PosGuideV26ContractIT` unchanged). Partners: only a partner on `key` mode,
 of which there are none. The Foundry portal and support portal: nothing new on
 screen; the support sign-out now takes effect at once.
 

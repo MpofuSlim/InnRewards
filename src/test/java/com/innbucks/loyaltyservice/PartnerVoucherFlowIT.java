@@ -530,11 +530,15 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
         assertThat(json.readTree(order.getResponse().getContentAsString()).path("code").asText())
                 .isEqualTo("ESCROW_MERCHANT");
 
-        // A partner voucher is spent only through the partner, which owes the merchant from holding.
+        // A partner voucher is spent only through the partner, which owes the
+        // merchant from holding. The request is COMPLETE — amount, currency and
+        // reference are required of a till since 2026-12-09 — so the 404 is the
+        // escrow rule answering, not a missing field.
         MvcResult tillRedeem = mockMvc.perform(post("/loyalty/vouchers/redeem")
                 .header("Authorization", bearer(admin)).header("X-Tenant-Id", tenantId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("merchantId", merchantId.toString(), "code", code))))
+                .content(json.writeValueAsString(Map.of("merchantId", merchantId.toString(), "code", code,
+                        "amount", 5, "currency", "USD", "reference", "TILL-ESCROW-" + UUID.randomUUID()))))
                 .andReturn();
         assertThat(tillRedeem.getResponse().getStatus()).isEqualTo(404);
         assertThat(voucherRepository.findById(voucherId).orElseThrow().getRemainingBalance())

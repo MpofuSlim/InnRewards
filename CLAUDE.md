@@ -708,9 +708,10 @@ can set `LoyaltyUser.status = BLOCKED`. Two rules, both learned the hard way:
   connection to the attempt. Never block an account on the strength of one.
 
 Consequences worth knowing: a **staff-operated till and every S2S path now block
-nobody** — the velocity signal is keyed by device, and at a till the device is
-the shop's while the person presenting bad codes is a customer, so the old
-behaviour let any customer disable a cashier. Attempts are still recorded and
+nobody** — at a till the token is the shop's while the person presenting bad
+codes is a customer, so the old behaviour let any customer disable a cashier.
+Since 2026-12-09 the velocity count itself is keyed by the caller's proven phone
+too ("Security hardening batch" below), never by the device fingerprint. Attempts are still recorded and
 still counted (`fraud_attempts`, `loyalty.fraud.rejected`); only the automatic
 punishment is withheld where it cannot be aimed.
 
@@ -805,10 +806,9 @@ held; item 7 was still broken after FC-77 (below).
 7. **The fraud auto-block fires** (section above): the caller's account is
    found by `(tenant, proven phone)`. It used to look the caller up with
    `users.findById(the token's userId claim)`, which is never a loyalty row id,
-   so nobody was ever blocked. **Residual, stated, now that it fires:** the
-   velocity count is still keyed by the caller-chosen `deviceFingerprint`, so
-   attempts made by anyone under the same fingerprint count toward the caller's
-   threshold, and a caller can rotate it to stay under. The block only ever
+   so nobody was ever blocked. **Residual, closed 2026-12-09:** the velocity
+   count was keyed by the caller-chosen `deviceFingerprint`; it is now keyed by
+   the caller's proven phone ("Security hardening batch" below). The block only ever
    lands on the caller who presents the failing attempt, and unblock is
    `POST /loyalty/users/{userId}/unblock`. The QR consume passes no fingerprint
    and never blocks.
@@ -907,12 +907,11 @@ Four findings from the 2026-12-08 security review, each checked against master
      build on a controller or unwrapped entry point that reaches
      `FraudEvidence.record` outside a `FraudEvidence.run`, wherever the run is
      called. A new path that records evidence must be inside one.
-   - **Residuals, stated:** a refused redeem's REJECTED audit row
-     (`VoucherRedemptionAuditWriter`, `AFTER_ROLLBACK` + `REQUIRES_NEW`) runs in
-     the transaction's after-completion, before Spring releases the first
-     connection, so it still briefly holds two; and the staff voucher-transfer
-     STAFF_RECIPIENT evidence still writes inside its transaction (staff-only).
-     Both are bounded by the guess guard and staff roles; the same fix applies.
+   - **Residuals, closed 2026-12-09** ("Security hardening batch" below): the
+     refused redeem's REJECTED audit row (written in the rollback's
+     after-completion, before the first connection was released) and the staff
+     voucher-transfer STAFF_RECIPIENT evidence (written inside its transaction)
+     now both run after the work, through `FraudEvidence`.
 
 **What clients notice:** nothing on a till: a till's own vouchers are still
 marked viewed, a stray call for another merchant's voucher is still a 200 (and
@@ -931,6 +930,136 @@ real `TransactionInterceptor` over a counting transaction manager, per path:
 voucher redeem, partner redeem, SELF_EARN, STAFF_RECIPIENT, adjustment; each
 fails on the old code) and `FraudEvidenceWiringTest`. `PosGuideV24ShapeTest`
 and `PosGuideV24ContractIT` pass unchanged.
+
+## Security hardening batch (2026-12-09)
+
+Five items, no Jira ticket (owner decision, 2026-12-09: implement without
+tickets). Each premise was checked against master (7afb1a9) first.
+
+1. **RS256 dual verify: already shipped, now pinned.** The premise did not hold:
+   `JwtUtil` already picks the verification key by the token's own `alg`
+   (RS256/384/512 → `jwt.public-key` / `JWT_PUBLIC_KEY`, else the HS256
+   `jwt.secret`), drops literal `\n` escapes from a one-line PEM, and fails the
+   boot on a malformed key, exactly like ticketing's six. What was missing were
+   the refusal cases: `JwtUtilRs256Test` adds them (no key → RS256 refused; key
+   → both verify; an RS256 token of another key, an HS256 token of another
+   secret, an unsigned `alg: none` token and an HS256 signature under an RS256
+   header are refused; loyalty's own session tokens stay HS256 whatever is
+   configured, because loyalty is their only consumer). No code change. Stage 2
+   (minting RS256) is user-service's; loyalty only needs `JWT_PUBLIC_KEY` in the
+   cell before user-service flips.
+2. **A sign-out everywhere ends the phone's ACCESS tokens at once**
+   (`security/PhoneSessionRevocations`). Logout (`POST /loyalty/session/logout`)
+   and the support sign-out (`revokeAllForPhone`) used to end only the refresh
+   chains; the 12-hour `loyalty-session` and `loyalty-otp` access tokens carry no
+   `userUuid`, so the fleet's tokenVersion store never reached them.
+   - **Built differently from the request (a version claim stamped at mint):**
+     a per-phone "revoked before" cutoff, compared with the token's `iat`. Every
+     phone-scoped token of BOTH mints carries an `iat`
+     (`generateLoyaltySessionToken`, user-service's `generateScopedPhoneToken`),
+     so user-service's tokens die with no change there, where a version claim
+     would have had to treat its absence as 0; nothing is added to a token; and
+     the key can expire safely: once the cutoff is older than the longest token
+     life, nothing it refuses is still alive. A version counter whose key expired
+     would restart at 1, below live tokens' versions, and stop refusing them —
+     and `noeviction` forbids a key with no TTL.
+   - **Key** `loyalty:session:revoked-before:<sha256(phone)>` (never the phone),
+     value = the revocation's epoch second + 1 (iat has one-second resolution, so
+     a token issued in the same second may predate it: refused, never the other
+     way round). Written by ONE Lua script (`RAISE`) that keeps the later cutoff
+     and sets the TTL in the same call: `LOYALTY_SESSION_ACCESS_REVOCATION_RETENTION_SECONDS`
+     (86400; a value under the longest token life + 1 h is raised with a WARN).
+     Written AFTER the revocation commits (`AfterCommit`): a rolled-back
+     revocation revokes nothing.
+   - **Checked in `JwtFilter`**, only on a phone-scoped session (roles empty,
+     `loyalty-otp` / `loyalty-session` marker, a phone), before `ROLE_CUSTOMER` is
+     granted: `iat` before the cutoff, or no `iat` under a cutoff, is the
+     denylist's own `401 TOKEN_REVOKED` "Token has been revoked".
+   - **Redis unavailable: reads fail OPEN** (the token's TTL is the bound), as for
+     `TokenVersionStore`; a failed write is a WARN and
+     `loyalty.session.access_revocation{outcome=recorded|failed|unavailable}`
+     (registered at 0). The chains are revoked in the database either way.
+   - **Not reached, deliberately:** a fleet CUSTOMER token from user-service
+     (it has its own `tokenVersion`); reuse detection on refresh (it revokes one
+     chain, and a phone-wide cutoff would 401 the customer's other devices); and
+     a registration revoked by SQL (there is no code path that revokes one: the
+     operator follows it with the support sign-out).
+   - `revokeAllForPhone` writes the cutoff even when the phone had no chain: an
+     OTP session the app never exchanged is a 12-hour access token and nothing
+     else.
+3. **The fraud auto-block counts by the caller's PROVEN phone** (`FraudService`,
+   V79 `fraud_attempts.caller_phone` + `idx_fraud_caller_phone_created`). It
+   counted by the caller-chosen `deviceFingerprint` (FC-84's stated residual):
+   everyone sending the same value counted toward one customer, and a caller who
+   rotated it or left it off was never counted.
+   - `caller_phone` = `CallerDetails.currentProvenPhone()` at the attempt (null
+     for staff, POS keys, S2S and older rows). Every other column is unchanged:
+     `user_id` stays the unvalidated claim, the fingerprint and IP stay evidence.
+   - **What counts:** a plain customer's VOUCHER-REDEEM refusals
+     (`FraudService.VELOCITY_REASONS`: INVALID_CODE … BLOCKED_USER), across
+     tenants (the phone is the person), in the window, under a transaction-scoped
+     advisory lock `fraud-caller:<phone>` taken before the row is written. The set
+     used to be selected by "a fingerprint was sent", which only the redeem sends,
+     so QR refusals still never block and the staff-only reasons never name a
+     plain customer. The block still lands only on the caller's account in the
+     attempt's tenant.
+4. **The partner registration shared-key mode is retired.** `auth-mode=key`
+   (`X-Partner-Key`) let whoever held the key register ANY phone. No cell used it
+   (`cell.zw.env` and `cell.example.env` say `assertion`; the live paths are the
+   OTP webhook and `innbucks_validate`). Removed: the branch, the header, the
+   `loyalty.registration.partner.key` property (`LOYALTY_PARTNER_REGISTRATION_KEY`)
+   and its `ProductionSecretsGuard` entries (the `loyalty.secrets.weak` gauge loses
+   that key). A host still set to `key` boots, logs an ERROR naming the mode as
+   RETIRED, and answers every call `503 REGISTRATION_UNCONFIGURED` (the documented
+   half-provisioned answer), registering nothing; it never falls through to
+   another mode. `PhoneRegistration.Source.PARTNER_KEY` stays: rows may carry it.
+5. **The last two double-connection paths** (FC-96's residuals):
+   - **The refused redeem's REJECTED audit row.** Spring runs an `AFTER_ROLLBACK`
+     listener in the rollback's after-completion, before it releases the
+     connection, so `VoucherRedemptionAuditWriter`'s `REQUIRES_NEW` listener held
+     two. The listener now opens no transaction and hands the write to
+     `FraudEvidence.afterWork`, new: inside the scope every redeem entry point
+     opens (`redeemIdempotent`, `redeemForPartnerIdempotent`) it runs once the
+     redeem has ended, in its own `REQUIRES_NEW` `TransactionTemplate`, in order
+     with the collected fraud evidence; with no scope, at once. The expiry flip
+     shares the audit row's transaction as before; a failed write is a WARN.
+   - **The staff voucher-transfer STAFF_RECIPIENT evidence** goes through
+     `FraudEvidence.record`, and both transfer endpoints
+     (`VoucherController.transfer`, the public-test transfer) open a
+     `FraudEvidence.run` scope (`FraudEvidenceWiringTest` enforces it).
+
+**What clients notice:** the Super app: an access token of a phone that was
+signed out (its own logout on another device, or support) is refused at once
+with `401 TOKEN_REVOKED`, the code a logged-out fleet token already gets; the app
+verifies the phone again. Nothing else. Tills: nothing (`PosGuideV26ShapeTest`
+and `PosGuideV26ContractIT` unchanged). Partners: only a partner on `key` mode,
+of which there are none. The Foundry portal and support portal: nothing new on
+screen; the support sign-out now takes effect at once.
+
+**Rules not to break:** a sign-out cutoff only ever moves later, always carries
+its TTL, and is read fail-open; a new evidence or audit write that a refusal
+causes inside a transaction goes through `FraudEvidence.record` / `afterWork`, and
+its entry point opens a scope; the fraud velocity count is keyed by the proven
+phone, never by a request field; never bring back a credential that registers
+any phone.
+
+**Deploy:** loyalty-service alone. V79 adds one nullable column and a partial
+index on `fraud_attempts` (a brief lock; deploy at a quiet time). No new config
+required (the retention has a default). Before deploying, confirm no host's
+`cell.zw.local.env` sets `LOYALTY_PARTNER_REGISTRATION_AUTH_MODE=key` (the boot
+ERROR says so if one does). Rollback is a clean `set image`: the old image
+ignores the column and the Redis keys (which expire on their own), and reopens
+the holes.
+
+Pinned by `JwtUtilRs256Test`, `PhoneSessionRevocationTest` (the real filter and
+tokens of both mints), `PhoneSessionRevocationsRedisIT` (the script on Redis),
+`LoyaltySessionServiceTest`, `FraudVelocityByCallerTest`,
+`FraudServiceAutoBlockTest`, `PartnerRegistrationSessionScopingTest`,
+`PartnerRegistrationProvisioningCheckInnbucksValidateTest`,
+`EvidenceAfterTheConnectionIsReleasedTest` (real `@TransactionalEventListener`
+dispatch and `TransactionInterceptor` over the counting transaction manager; all
+three cases fail on the old code), `VoucherRedemptionAuditWriterTest` and
+`FraudEvidenceWiringTest`.
 
 ## Requests are bounded: numbers, bodies, sorts, secrets, paths (FC-81, security review 2026-12-08)
 
@@ -988,8 +1117,9 @@ item 5's bypass needs a cell with a public-test key set (staging runs it blank).
    ignore it; FC-79's `sort=code` refusal runs first, unchanged.
 4. **Weak secrets are reported, never refused** (`ProductionSecretsGuard`,
    under a deployment profile only). Floors: 32 characters for `jwt.secret`,
-   `innbucks.internal-api-token`, `loyalty.voucher.secret`, `loyalty.qr.secret`,
-   `loyalty.registration.partner.key`; 16 for `whatsapp.api-key` and
+   `innbucks.internal-api-token`, `loyalty.voucher.secret`, `loyalty.qr.secret`
+   (and `loyalty.registration.partner.key` until the key mode was retired,
+   2026-12-09); 16 for `whatsapp.api-key` and
    `spring.data.redis.password`; and at least 10 distinct characters. Below
    either: an ERROR `SECRET WEAK: <key> <why>` (never the value or its length)
    and the gauge `loyalty.secrets.weak{key}` = 1 (0 when strong; alert on
@@ -1559,7 +1689,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V78**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V79**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]
@@ -1633,14 +1763,14 @@ proven they hold it". `loyalty_users.status` is a per-projection CACHE of it.**
   whoever decides that population is worth registering anyway. Existing ACTIVE
   rows keep spending — the ACTIVE branch is untouched.
 - **The partner endpoint is off by default** (`404`), and enabled-but-unprovisioned
-  is `503` plus a boot HALF-PROVISIONED error. Four auth modes:
+  is `503` plus a boot HALF-PROVISIONED error. Auth modes:
   `assertion` (default — RS/ES-signed, phone in the signed `sub`, bounded TTL,
-  monotonic replay guard; loyalty holds only the public key), `key`
-  (`X-Partner-Key`, constant-time compare) for a partner that cannot sign,
-  `veengu` (V41 — validates the customer's Veengu access token against Veengu's
-  `GET /auth/identity`), and `innbucks` (V42). **Shared-key mode means whoever
-  holds the key can register ANY phone** — it logs a boot WARN, is guarded by
-  `ProductionSecretsGuard`, and must never reach a mobile client.
+  monotonic replay guard; loyalty holds only the public key),
+  `innbucks_validate` (V44, below), `veengu` (V41 — validates the customer's
+  Veengu access token against Veengu's `GET /auth/identity`), and `innbucks`
+  (V42). **The shared-key mode (`key`, `X-Partner-Key`) is RETIRED (2026-12-09):
+  whoever held the key could register ANY phone.** A host still set to it logs a
+  boot ERROR and answers every call `503 REGISTRATION_UNCONFIGURED`.
 - **`veengu` (V41) and `innbucks` (V42) are BOTH dead — do not build on either,
   and never enable them.** `veengu` was superseded when the partner's Postman
   collections showed the app authenticates against the InnBucks **Client
@@ -1653,8 +1783,8 @@ proven they hold it". `loyalty_users.status` is a per-projection CACHE of it.**
   (`source = TICKETING_OTP`), which reaches `registerPhone` through
   `promoteByPhone`, **and — where a cell enables it — the `innbucks_validate`
   eligibility mode (V44, see its own section below)**, called by the app after
-  each middleware login and by the backlog sweeper. `assertion` and `key`
-  remain available for a partner *backend* registering on a customer's behalf.
+  each middleware login and by the backlog sweeper. `assertion` remains
+  available for a partner *backend* registering on a customer's behalf.
   None of these returns a session — the customer app's session still comes
   from ticketing's OTP verify.
 
@@ -1677,16 +1807,15 @@ loyalty's authenticated transfer/redeem endpoints.
 > because it is the guard that stops a future mode leaking sessions to partner
 > backends.
 
-- **`innbucks` / `veengu` get a session; `assertion` / `key` NEVER do**, and
+- **`innbucks` / `veengu` get a session; `assertion` (and the retired `key`) NEVER do**, and
   `selfServiceMode()` is an allow-list so a mode added later fails closed. The
   partner modes' caller is a BACKEND proving a phone on someone's behalf:
   handing it a live customer session would let it act AS every customer it
   registers. Registering for someone is a legitimate partner power; becoming
   them is not. Widening this would be a SILENT escalation — nothing errors, the
   partner simply starts receiving tokens that spend other people's points —
-  which is why `PartnerRegistrationSessionScopingTest` pins both directions,
-  including that the `key` response shape is byte-for-byte what it was before
-  sessions existed.
+  which is why `PartnerRegistrationSessionScopingTest` pins both directions
+  (and, since 2026-12-09, that the retired `key` mode registers nothing).
 - **The token's safety is its SHAPE: an empty roles list.** Every other service
   gates customer endpoints on `hasRole('CUSTOMER')`, so a roles-empty token is
   inert fleet-wide and loyalty alone grants the role for it. Minting with
@@ -1702,11 +1831,12 @@ loyalty's authenticated transfer/redeem endpoints.
   recording HOW the phone was proved, so an incident on one proof channel can be
   scoped to the tokens it minted. `loyalty-otp` is cross-repo and drift-prone;
   `loyalty-session` is read straight from `LoyaltySessionIssuer`.
-- **The access token's TTL is still its only self-contained end**
-  (`LOYALTY_SESSION_TTL_SECONDS`, 12h to match user-service). No `userId` claim
-  means the fleet's tokenVersion denylist — keyed by user UUID — cannot reach
-  these tokens. What changed in V43 is that the TTL is no longer *also* the
-  revocation story: see the refresh section below.
+- **The access token lives `LOYALTY_SESSION_TTL_SECONDS` (12h, to match
+  user-service).** No `userId` claim means the fleet's tokenVersion store — keyed
+  by user UUID — cannot reach these tokens. V43 added the refresh chain (below);
+  since 2026-12-09 a sign-out everywhere also ends the phone's access tokens at
+  once (`PhoneSessionRevocations`, "Security hardening batch"), with the TTL as
+  the bound only when Redis cannot answer.
 - **A repeat registration still returns a fresh session.** `newlyRegistered:
   false` means the phone was already proved, not that the app holds a live
   token; withholding one would strand a returning customer.
@@ -1805,7 +1935,8 @@ signed in):
   clean `set image`: the old image ignores the column (and reopens the holes).
 - **Stated residuals:** a proof minted before a support sign-out and exchanged
   after it, inside its 10 minutes, opens a new chain (it is a fresh sign-in);
-  and an access token already issued lives out its 12 hours, as before.
+  and an access token already issued lived out its 12 hours, until 2026-12-09
+  ("Security hardening batch": now refused at once).
 - Pinned by `LoyaltySessionServiceTest` (guarded spend, the lock, both races,
   the exchange refusals, sign-out everywhere), `LoyaltySessionControllerTest`,
   `JwtFilterOtpSessionScopeTest.scopedSession_leavesItsProofOnTheRequest` and
@@ -2212,9 +2343,9 @@ split. They describe a client that must not be switched on.
 - **The gateway route lives in `ticketing-system`** and IS added (ticketing
   PR #543): `loyalty-partner-registration-route`, POST-only, IP-keyed fail-safe
   limiter, ordered before `loyalty-service-route` and pinned in
-  `GatewayRouteTableTest`. The route stays: `assertion` / `key` still reach the
-  endpoint from outside the cluster, and the IP-keyed fail-safe limiter is what
-  caps brute-forcing the shared key. It was also shaped for the mobile-client
+  `GatewayRouteTableTest`. The route stays: `assertion` and `innbucks_validate`
+  still reach the endpoint from outside the cluster (the shared-key mode the
+  IP-keyed limiter also capped was retired on 2026-12-09). It was also shaped for the mobile-client
   traffic `innbucks` would have carried; with that mode dead, no mobile client
   calls this path at all.
 

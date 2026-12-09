@@ -45,7 +45,6 @@ import static org.mockito.Mockito.when;
 class PartnerRegistrationSessionScopingTest {
 
     private static final String PHONE = "+263777224008";
-    private static final String PARTNER_KEY = "the-shared-partner-key";
 
     private final UserService userService = mock(UserService.class);
     private final LoyaltySessionIssuer sessionIssuer = mock(LoyaltySessionIssuer.class);
@@ -53,7 +52,7 @@ class PartnerRegistrationSessionScopingTest {
     private final com.innbucks.loyaltyservice.client.InnbucksCustomerValidateClient validateClient =
             mock(com.innbucks.loyaltyservice.client.InnbucksCustomerValidateClient.class);
 
-    private PartnerRegistrationController controller(String mode, String key) {
+    private PartnerRegistrationController controller(String mode) {
         when(sessionIssuer.issue(anyString())).thenReturn("minted.session.token");
         when(sessionIssuer.ttlSeconds()).thenReturn(43200L);
         when(userService.normalizePhone(anyString())).thenReturn(PHONE);
@@ -69,7 +68,7 @@ class PartnerRegistrationSessionScopingTest {
                 userService, mock(RegistrationAssertionVerifier.class),
                 mock(VeenguIdentityClient.class), innbucksClient, validateClient, sessionIssuer,
                 mock(MemberActivityNotifier.class), mock(LoyaltyMetrics.class),
-                true, mode, key);
+                true, mode);
     }
 
     private static PartnerRegistrationController.PartnerRegistrationRequest body() {
@@ -77,32 +76,18 @@ class PartnerRegistrationSessionScopingTest {
     }
 
     @Test
-    @DisplayName("SECURITY: `key` mode — a partner backend registers the phone but gets NO session")
-    void keyMode_withholdsTheSession() {
-        var response = controller("key", PARTNER_KEY).register(PARTNER_KEY, null, null, body());
-
-        // The registration itself succeeded — that is the partner's legitimate power.
-        assertThat(response.getBody().getData())
-                .containsEntry("registered", true)
-                .containsEntry("phoneNumber", PHONE);
-        // But no session: this caller must not be able to ACT as the customer.
-        assertThat(response.getBody().getData())
-                .doesNotContainKey("loyaltyToken")
-                .doesNotContainKey("expiresInSeconds");
+    @DisplayName("SECURITY: the retired `key` mode registers nothing and issues no session (503)")
+    void retiredKeyMode_refusesEveryCall() {
+        // Retired 2026-12-09: whoever held the shared key could register ANY
+        // phone. A cell still set to it must not fall through to another mode.
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> controller("key").register(null, null, body()))
+                .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.LoyaltyException.class, e -> {
+                    assertThat(e.getStatus().value()).isEqualTo(503);
+                    assertThat(e.getCode()).isEqualTo("REGISTRATION_UNCONFIGURED");
+                });
+        verify(userService, never()).registerPhone(anyString(), any(), any(), any(), any());
         verify(sessionIssuer, never()).issue(any());
-    }
-
-    @Test
-    @DisplayName("SECURITY: the `key` response is unchanged from before sessions existed")
-    void keyMode_responseShapeIsUnchanged() {
-        // A partner built against the previous shape must see exactly what it
-        // saw before — adding a field here would also be handing them a
-        // credential they never asked for.
-        var data = controller("key", PARTNER_KEY).register(PARTNER_KEY, null, null, body())
-                .getBody().getData();
-
-        assertThat(data.keySet()).containsExactlyInAnyOrder(
-                "phoneNumber", "registered", "newlyRegistered", "projectionsPromoted", "replay");
     }
 
     @Test
@@ -113,7 +98,7 @@ class PartnerRegistrationSessionScopingTest {
         // login to any customer account by naming their number — the no-session
         // property is the entire boundary that makes the eligibility decision
         // (every InnBucks customer may spend) safe to implement.
-        var response = controller("innbucks_validate", "").register(null, null, null, body());
+        var response = controller("innbucks_validate").register(null, null, body());
 
         assertThat(response.getBody().getData())
                 .containsEntry("registered", true)
@@ -126,7 +111,7 @@ class PartnerRegistrationSessionScopingTest {
     @Test
     @DisplayName("SECURITY: the `innbucks_validate` response shape carries no credential-shaped field")
     void innbucksValidateMode_responseShapeMatchesKeyMode() {
-        var data = controller("innbucks_validate", "").register(null, null, null, body())
+        var data = controller("innbucks_validate").register(null, null, body())
                 .getBody().getData();
 
         assertThat(data.keySet()).containsExactlyInAnyOrder(
@@ -136,7 +121,7 @@ class PartnerRegistrationSessionScopingTest {
     @Test
     @DisplayName("`innbucks` mode — the customer's own device DOES get a session")
     void innbucksMode_issuesTheSession() {
-        var response = controller("innbucks", "").register(null, null, "user-token", body());
+        var response = controller("innbucks").register(null, "user-token", body());
 
         assertThat(response.getBody().getData())
                 .containsEntry("loyaltyToken", "minted.session.token")
@@ -149,7 +134,7 @@ class PartnerRegistrationSessionScopingTest {
     void sessionIsScopedToTheRegisteredPhone() {
         // A session scoped to a different spelling than the one registered would
         // authenticate a caller who then matches no account downstream.
-        controller("innbucks", "").register(null, null, "user-token", body());
+        controller("innbucks").register(null, "user-token", body());
 
         verify(userService).registerPhone(org.mockito.ArgumentMatchers.eq(PHONE),
                 org.mockito.ArgumentMatchers.eq(PhoneRegistration.Source.INNBUCKS_SESSION),

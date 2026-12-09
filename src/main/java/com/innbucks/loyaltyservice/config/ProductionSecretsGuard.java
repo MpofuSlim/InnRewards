@@ -44,14 +44,9 @@ public class ProductionSecretsGuard {
             "innbucks.internal-api-token",
             "loyalty.voucher.secret",
             "loyalty.qr.secret",
-            "whatsapp.api-key",
-            // Shared key for POST /loyalty/partner/registrations in key mode.
-            // BLANK is legitimate and means the mode is unusable (503) — that is
-            // the fail-safe state, and blank contains no placeholder marker, so
-            // it passes here. What must never boot is a placeholder value, which
-            // is non-blank and would make the endpoint believe itself
-            // provisioned while accepting a secret that is in the repo.
-            "loyalty.registration.partner.key"
+            "whatsapp.api-key"
+            // loyalty.registration.partner.key went with the partner registration
+            // key mode (security hardening batch, 2026-12-09): nothing reads it.
     );
 
     private static final String PLACEHOLDER_MARKER = "change-me";
@@ -63,25 +58,19 @@ public class ProductionSecretsGuard {
     // fail fast at boot rather than at the first token sign.
     private static final int MIN_JWT_SECRET_LENGTH = 32;
 
-    // The partner registration key is a bearer credential for "register any
-    // phone". 32 chars matches the JWT floor and what `openssl rand -base64 48`
-    // produces comfortably.
-    private static final int MIN_PARTNER_KEY_LENGTH = 32;
-
     /**
      * FC-81: the length below which a secret is WEAK, per key. Weak is logged
      * (an ERROR naming the key, never its value or length) and counted on the
      * gauge {@value #WEAK_SECRET_METER}{key}, never refused: a live cell may run
      * with a shorter value than these today, and refusing it would take the
      * service down at its next restart. What was refused before FC-81 is still
-     * refused (a placeholder, a blank Redis password, a JWT secret under 32, a
-     * partner key of 1 to 31 characters).
+     * refused (a placeholder, a blank Redis password, a JWT secret under 32).
      *
      * <ul>
      *   <li>32 for every key WE generate: the HS256 JWT secret, the internal
-     *       token, the voucher and QR HMAC keys, the partner registration key
-     *       (32 characters of {@code openssl rand -base64 48} is far above the
-     *       256 bits an HMAC-SHA256 key needs);</li>
+     *       token, the voucher and QR HMAC keys (32 characters of
+     *       {@code openssl rand -base64 48} is far above the 256 bits an
+     *       HMAC-SHA256 key needs);</li>
      *   <li>16 for the two we do not choose the format of: the WhatsApp gateway's
      *       API key (issued by the gateway) and the Redis password.</li>
      * </ul>
@@ -89,7 +78,7 @@ public class ProductionSecretsGuard {
      * A value of at least that length is still weak when it uses fewer than
      * {@value #MIN_DISTINCT_CHARACTERS} distinct characters ({@code aaaa…},
      * {@code 0123012301230123…}). A blank value is weak only for keys that must
-     * be set: blank turns the WhatsApp fallback and the partner key mode OFF.
+     * be set: blank turns the WhatsApp fallback OFF.
      */
     static final Map<String, Integer> MIN_SECRET_LENGTHS = minLengths();
 
@@ -98,7 +87,7 @@ public class ProductionSecretsGuard {
     static final String WEAK_SECRET_METER = "loyalty.secrets.weak";
 
     /** Keys whose blank value means "feature off", not a weak secret. */
-    private static final Set<String> BLANK_MEANS_OFF = Set.of("whatsapp.api-key", "loyalty.registration.partner.key");
+    private static final Set<String> BLANK_MEANS_OFF = Set.of("whatsapp.api-key");
 
     private static Map<String, Integer> minLengths() {
         Map<String, Integer> m = new LinkedHashMap<>();
@@ -106,7 +95,6 @@ public class ProductionSecretsGuard {
         m.put("innbucks.internal-api-token", 32);
         m.put("loyalty.voucher.secret", 32);
         m.put("loyalty.qr.secret", 32);
-        m.put("loyalty.registration.partner.key", 32);
         m.put("whatsapp.api-key", 16);
         m.put("spring.data.redis.password", 16);
         return java.util.Collections.unmodifiableMap(m);
@@ -166,16 +154,6 @@ public class ProductionSecretsGuard {
         String redisPassword = env.getProperty("spring.data.redis.password");
         if (redisPassword != null && redisPassword.isBlank()) {
             offenders.add("spring.data.redis.password (blank — Redis AUTH required under deployment)");
-        }
-        // A short partner key is the whole security of key mode: hold it and you
-        // can register any phone number on the platform. Blank stays allowed —
-        // that is the feature switched off — but a token someone could guess
-        // must not reach production.
-        String partnerKey = env.getProperty("loyalty.registration.partner.key");
-        if (partnerKey != null && !partnerKey.isBlank() && partnerKey.length() < MIN_PARTNER_KEY_LENGTH
-                && !offenders.contains("loyalty.registration.partner.key")) {
-            offenders.add("loyalty.registration.partner.key (too short: needs >= "
-                    + MIN_PARTNER_KEY_LENGTH + " chars)");
         }
         if (!offenders.isEmpty()) {
             reportWeakSecrets();

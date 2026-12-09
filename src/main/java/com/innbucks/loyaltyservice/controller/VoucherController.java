@@ -890,7 +890,11 @@ public class VoucherController {
     public ResponseEntity<ApiResult<Dtos.VoucherResponse>> transfer(
             @PathVariable UUID id,
             @Valid @RequestBody Dtos.VoucherTransferRequest req) {
-        Dtos.VoucherResponse data = voucherService.transfer(tenantContext.requireTenantId(), id, req);
+        java.util.UUID tenantId = tenantContext.requireTenantId();
+        // A staff transfer to the caller's own phone is refused with STAFF_RECIPIENT
+        // evidence; written once the transfer's transaction has ended (2026-12-09).
+        Dtos.VoucherResponse data = com.innbucks.loyaltyservice.service.FraudEvidence.run(
+                () -> voucherService.transfer(tenantId, id, req));
         return ResponseEntity.ok(ApiResult.ok("Voucher transferred successfully", data));
     }
 

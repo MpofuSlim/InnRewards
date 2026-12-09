@@ -9,7 +9,27 @@ import java.util.UUID;
 
 public interface FraudAttemptRepository extends JpaRepository<FraudAttempt, UUID> {
     List<FraudAttempt> findTop100ByOrderByCreatedAtDesc();
-    long countByDeviceFingerprintAndCreatedAtAfter(String deviceFingerprint, Instant after);
+
+    /**
+     * The fraud auto-block's velocity count (V79): one caller's refused attempts
+     * of the counted kinds since {@code after}, by the caller's PROVEN phone,
+     * across every tenant (the phone is the person). Index
+     * {@code idx_fraud_caller_phone_created}.
+     */
+    long countByCallerPhoneAndReasonInAndCreatedAtAfter(String callerPhone,
+                                                       java.util.Collection<FraudAttempt.Reason> reasons,
+                                                       Instant after);
+
+    /**
+     * Transaction-scoped advisory lock on one caller's fraud count, taken before
+     * the row is written and counted, so a burst of refusals from one phone
+     * cannot each count below the threshold ("a new count of one actor's writes
+     * takes that actor's advisory lock before it sums", FC-84).
+     */
+    @org.springframework.data.jpa.repository.Query(
+            value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('fraud-caller:' || :phone, 0))",
+            nativeQuery = true)
+    Integer lockCallerPhone(@org.springframework.data.repository.query.Param("phone") String phone);
     long countByCreatedAtAfter(Instant after);
     List<FraudAttempt> findTop100ByTenantIdOrderByCreatedAtDesc(UUID tenantId);
 

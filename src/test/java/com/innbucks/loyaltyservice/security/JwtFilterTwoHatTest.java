@@ -69,7 +69,7 @@ class JwtFilterTwoHatTest {
         when(merchants.findOrganizationIdById(EMPLOYER)).thenReturn(Optional.of(EMPLOYER_ORG));
         registry = new SimpleMeterRegistry();
         filter = new JwtFilter(jwtUtil, denylist, mock(TokenVersionStore.class),
-                new ShopPinOrganizationCheck(merchants, registry));
+                new ShopPinOrganizationCheck(merchants, registry), mock(PhoneSessionRevocations.class));
     }
 
     @AfterEach

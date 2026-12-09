@@ -56,11 +56,11 @@ public class LoyaltySessionIssuer {
      * Twelve hours, matching user-service's OTP session so the app sees one
      * lifetime whichever way its customer proved their phone.
      *
-     * <p>The TTL <b>is</b> the revocation story. These tokens carry no
-     * {@code userId}, so the fleet's tokenVersion denylist — which is keyed by
-     * user UUID — cannot reach them. Shortening this is the only lever against
-     * a stolen session; lengthening it should be a deliberate decision, not a
-     * convenience.
+     * <p>These tokens carry no {@code userId}, so the fleet's tokenVersion
+     * store — keyed by user UUID — cannot reach them. A sign-out everywhere ends
+     * them at once through {@link PhoneSessionRevocations} (2026-12-09); with
+     * Redis unreachable this TTL is still their only end, so lengthening it
+     * should be a deliberate decision, not a convenience.
      */
     @Value("${loyalty.session.ttl-seconds:43200}")
     private long ttlSeconds = 43200;

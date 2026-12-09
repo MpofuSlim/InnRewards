@@ -83,7 +83,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
                 // this mode — a strict mock would fail the moment it were.
                 mock(com.innbucks.loyaltyservice.client.InnbucksSessionClient.class),
                 validateClient, sessionIssuer, notifier, mock(LoyaltyMetrics.class),
-                enabled, "innbucks_validate", "");
+                enabled, "innbucks_validate");
     }
 
     private static PartnerRegistrationController.PartnerRegistrationRequest body(String phone) {
@@ -100,7 +100,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
                 .thenReturn(new UserService.RegistrationResult(true, 2, false));
 
         ResponseEntity<ApiResult<Map<String, Object>>> response =
-                controller.register(null, null, null, body(RAW_PHONE));
+                controller.register(null, null, body(RAW_PHONE));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().getData())
@@ -123,7 +123,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
         when(userService.registerPhone(any(), any(), any(), any(), any()))
                 .thenReturn(new UserService.RegistrationResult(false, 0, false));
 
-        var response = controller.register(null, null, null, body(RAW_PHONE));
+        var response = controller.register(null, null, body(RAW_PHONE));
 
         assertThat(response.getBody().getData())
                 .containsEntry("newlyRegistered", false)
@@ -137,7 +137,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
         when(validateClient.checkCustomer(E164))
                 .thenReturn(new InnbucksCustomerValidateClient.NotACustomer("code_06"));
 
-        assertThatThrownBy(() -> controller.register(null, null, null, body(RAW_PHONE)))
+        assertThatThrownBy(() -> controller.register(null, null, body(RAW_PHONE)))
                 .isInstanceOfSatisfying(LoyaltyException.class, ex -> {
                     assertThat(ex.getStatus().value()).isEqualTo(401);
                     assertThat(ex.getCode()).isEqualTo("REGISTRATION_UNAUTHORIZED");
@@ -154,7 +154,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
         when(validateClient.checkCustomer(E164))
                 .thenReturn(new InnbucksCustomerValidateClient.Unavailable("credentials_rejected"));
 
-        assertThatThrownBy(() -> controller.register(null, null, null, body(RAW_PHONE)))
+        assertThatThrownBy(() -> controller.register(null, null, body(RAW_PHONE)))
                 .isInstanceOfSatisfying(LoyaltyException.class, ex -> {
                     assertThat(ex.getStatus().value()).isEqualTo(503);
                     assertThat(ex.getCode()).isEqualTo("REGISTRATION_UPSTREAM_UNAVAILABLE");
@@ -167,7 +167,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
     void unconfigured_is503() {
         when(validateClient.isConfigured()).thenReturn(false);
 
-        assertThatThrownBy(() -> controller.register(null, null, null, body(RAW_PHONE)))
+        assertThatThrownBy(() -> controller.register(null, null, body(RAW_PHONE)))
                 .isInstanceOfSatisfying(LoyaltyException.class, ex ->
                         assertThat(ex.getCode()).isEqualTo("REGISTRATION_UNCONFIGURED"));
         verify(validateClient, never()).checkCustomer(anyString());
@@ -176,10 +176,10 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
     @Test
     @DisplayName("a missing phone is 400 BAD_PHONE and the directory is never asked")
     void missingPhone_is400() {
-        assertThatThrownBy(() -> controller.register(null, null, null, body("  ")))
+        assertThatThrownBy(() -> controller.register(null, null, body("  ")))
                 .isInstanceOfSatisfying(LoyaltyException.class, ex ->
                         assertThat(ex.getCode()).isEqualTo("BAD_PHONE"));
-        assertThatThrownBy(() -> controller.register(null, null, null, null))
+        assertThatThrownBy(() -> controller.register(null, null, null))
                 .isInstanceOfSatisfying(LoyaltyException.class, ex ->
                         assertThat(ex.getCode()).isEqualTo("BAD_PHONE"));
         verify(validateClient, never()).checkCustomer(anyString());
@@ -188,7 +188,7 @@ class PartnerRegistrationControllerInnbucksValidateModeTest {
     @Test
     @DisplayName("disabled answers 404 — indistinguishable from no such route")
     void disabled_is404() {
-        assertThatThrownBy(() -> controller(false).register(null, null, null, body(RAW_PHONE)))
+        assertThatThrownBy(() -> controller(false).register(null, null, body(RAW_PHONE)))
                 .isInstanceOfSatisfying(LoyaltyException.class, ex ->
                         assertThat(ex.getStatus().value()).isEqualTo(404));
         verifyNoInteractions(validateClient);

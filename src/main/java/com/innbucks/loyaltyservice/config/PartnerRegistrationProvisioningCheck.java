@@ -33,7 +33,6 @@ public class PartnerRegistrationProvisioningCheck {
 
     private final boolean enabled;
     private final String authMode;
-    private final String partnerKey;
     private final String publicKey;
     private final String veenguBaseUrl;
     private final String veenguTenant;
@@ -45,7 +44,6 @@ public class PartnerRegistrationProvisioningCheck {
     public PartnerRegistrationProvisioningCheck(
             @Value("${loyalty.registration.partner.enabled:false}") boolean enabled,
             @Value("${loyalty.registration.partner.auth-mode:assertion}") String authMode,
-            @Value("${loyalty.registration.partner.key:}") String partnerKey,
             @Value("${loyalty.registration.partner.public-key:}") String publicKey,
             @Value("${loyalty.registration.partner.veengu.base-url:}") String veenguBaseUrl,
             @Value("${loyalty.registration.partner.veengu.tenant:}") String veenguTenant,
@@ -55,7 +53,6 @@ public class PartnerRegistrationProvisioningCheck {
             com.innbucks.loyaltyservice.client.InnbucksCustomerValidateClient validateClient) {
         this.enabled = enabled;
         this.authMode = authMode == null ? "assertion" : authMode.trim().toLowerCase();
-        this.partnerKey = partnerKey;
         this.publicKey = publicKey;
         this.veenguBaseUrl = veenguBaseUrl;
         this.veenguTenant = veenguTenant;
@@ -69,18 +66,28 @@ public class PartnerRegistrationProvisioningCheck {
     public void checkPartnerRegistrationProvisioning() {
         if (!enabled) return;
 
-        if (!"assertion".equals(authMode) && !"key".equals(authMode)
+        if ("key".equals(authMode)) {
+            // Retired 2026-12-09: whoever held the shared key could register ANY
+            // phone. The endpoint refuses every call 503 in this mode.
+            log.error("Partner registration is set to the RETIRED shared-key mode "
+                    + "(LOYALTY_PARTNER_REGISTRATION_AUTH_MODE=key): every registration call is refused "
+                    + "503 REGISTRATION_UNCONFIGURED. Move the partner to auth-mode=assertion, or set "
+                    + "LOYALTY_PARTNER_REGISTRATION_ENABLED=false, and remove "
+                    + "LOYALTY_PARTNER_REGISTRATION_KEY from this host's env.");
+            return;
+        }
+
+        if (!"assertion".equals(authMode)
                 && !"veengu".equals(authMode) && !"innbucks".equals(authMode)
                 && !"innbucks_validate".equals(authMode)) {
             log.error("Partner registration is MISCONFIGURED: loyalty.registration.partner.auth-mode is "
-                    + "'{}', which is none of 'assertion', 'key', 'veengu', 'innbucks' or "
+                    + "'{}', which is none of 'assertion', 'veengu', 'innbucks' or "
                     + "'innbucks_validate'. The endpoint falls back to assertion mode; set it "
                     + "explicitly.", authMode);
             return;
         }
 
         boolean provisioned = switch (authMode) {
-            case "key" -> partnerKey != null && !partnerKey.isBlank();
             case "veengu" -> veenguBaseUrl != null && !veenguBaseUrl.isBlank()
                     && veenguTenant != null && !veenguTenant.isBlank();
             case "innbucks" -> innbucksBaseUrl != null && !innbucksBaseUrl.isBlank()
@@ -92,7 +99,6 @@ public class PartnerRegistrationProvisioningCheck {
 
         if (!provisioned) {
             String missing = switch (authMode) {
-                case "key" -> "LOYALTY_PARTNER_REGISTRATION_KEY";
                 case "veengu" -> "LOYALTY_PARTNER_REGISTRATION_VEENGU_BASE_URL and/or "
                         + "LOYALTY_PARTNER_REGISTRATION_VEENGU_TENANT";
                 case "innbucks" -> "LOYALTY_PARTNER_REGISTRATION_INNBUCKS_BASE_URL / _API_KEY / _PROBE_PATH";
@@ -108,10 +114,6 @@ public class PartnerRegistrationProvisioningCheck {
         }
 
         switch (authMode) {
-            case "key" -> log.warn("Partner registration is enabled in SHARED-KEY mode. Whoever holds "
-                    + "LOYALTY_PARTNER_REGISTRATION_KEY can register ANY phone number; it must live only "
-                    + "in the partner's server-side config and never in a mobile client. Prefer "
-                    + "auth-mode=assertion once the partner can sign.");
             case "veengu" -> log.info("Partner registration is enabled in veengu mode: the customer's own "
                     + "session token is validated against {} and the phone comes from Veengu's answer. "
                     + "No partner credential is held in this mode.", veenguBaseUrl);

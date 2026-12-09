@@ -54,7 +54,7 @@ class JwtFilterOtpSessionScopeTest {
         RevokedTokenDenylist denylist = mock(RevokedTokenDenylist.class);
         when(denylist.isRevoked(anyString())).thenReturn(false);
         TokenVersionStore tokenVersionStore = mock(TokenVersionStore.class);
-        filter = new JwtFilter(jwtUtil, denylist, tokenVersionStore, mock(ShopPinOrganizationCheck.class));
+        filter = new JwtFilter(jwtUtil, denylist, tokenVersionStore, mock(ShopPinOrganizationCheck.class), mock(PhoneSessionRevocations.class));
     }
 
     @AfterEach

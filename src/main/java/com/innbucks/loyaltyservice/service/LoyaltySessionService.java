@@ -52,8 +52,10 @@ import java.util.UUID;
  *       mints no proof and grants nothing the caller did not already hold.</li>
  *   <li>{@link #refresh} — rotate. Retires the presented row, issues its
  *       successor, and hands back a fresh access token.</li>
- *   <li>{@link #signOut} — revoke every chain of the token's phone (FC-83).
- *       Sign-out becomes an event rather than a wait.</li>
+ *   <li>{@link #signOut} — revoke every chain of the token's phone (FC-83),
+ *       and since 2026-12-09 every access token of the phone issued so far
+ *       ({@code PhoneSessionRevocations}). Sign-out becomes an event rather than
+ *       a wait.</li>
  * </ul>
  *
  * <h2>What a refresh is NOT allowed to do</h2>
@@ -91,6 +93,8 @@ public class LoyaltySessionService {
     private final LoyaltySessionIssuer sessionIssuer;
     private final UserService userService;
     private final LoyaltyMetrics metrics;
+    /** Ends a phone's live ACCESS tokens too when it is signed out (2026-12-09). */
+    private final com.innbucks.loyaltyservice.security.PhoneSessionRevocations accessRevocations;
 
     /**
      * How long an unused refresh token stays usable. SLIDING — every rotation
@@ -121,12 +125,14 @@ public class LoyaltySessionService {
                                  LoyaltySessionIssuer sessionIssuer,
                                  UserService userService,
                                  LoyaltyMetrics metrics,
+                                 com.innbucks.loyaltyservice.security.PhoneSessionRevocations accessRevocations,
                                  @Value("${loyalty.session.refresh-ttl-days:90}") long refreshTtlDays,
                                  @Value("${loyalty.session.exchange-max-age-seconds:600}") long exchangeMaxAgeSeconds) {
         this.tokens = tokens;
         this.sessionIssuer = sessionIssuer;
         this.userService = userService;
         this.metrics = metrics;
+        this.accessRevocations = accessRevocations;
         this.refreshTtlDays = refreshTtlDays;
         this.exchangeMaxAge = Duration.ofSeconds(exchangeMaxAgeSeconds > 0 ? exchangeMaxAgeSeconds : 600);
     }
@@ -358,6 +364,9 @@ public class LoyaltySessionService {
         lookup(presentedToken).ifPresent(row -> {
             tokens.lockPhone(row.getPhoneNumber());
             int revoked = tokens.revokeAllForPhone(row.getPhoneNumber(), Instant.now(), "signed_out");
+            // ...and every access token of the phone issued so far, after commit
+            // (security hardening batch, 2026-12-09). They used to live out 12 h.
+            accessRevocations.revokeAfterCommit(row.getPhoneNumber());
             metrics.incLoyaltySession("signed_out");
             log.info("Loyalty session signed out everywhere phone={} chain={} rows={}",
                     MsisdnMasking.mask(row.getPhoneNumber()), row.getChainId(), revoked);
@@ -383,6 +392,10 @@ public class LoyaltySessionService {
         // and then finds its row revoked.
         tokens.lockPhone(e164Phone);
         int revoked = tokens.revokeAllForPhone(e164Phone, Instant.now(), reason);
+        // Every access token of the phone too, after commit, whether or not it
+        // had a chain: an OTP session never exchanged has none and still lives
+        // 12 hours (security hardening batch, 2026-12-09).
+        accessRevocations.revokeAfterCommit(e164Phone);
         if (revoked > 0) {
             metrics.incLoyaltySession("revoked");
             log.warn("Loyalty sessions revoked for phone={} rows={} reason={}",

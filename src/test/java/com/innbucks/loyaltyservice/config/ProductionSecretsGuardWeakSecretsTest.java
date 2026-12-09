@@ -46,7 +46,6 @@ class ProductionSecretsGuardWeakSecretsTest {
         env.setProperty("loyalty.voucher.secret", STRONG);
         env.setProperty("loyalty.qr.secret", STRONG);
         env.setProperty("whatsapp.api-key", "abcdefghijklmnop");
-        env.setProperty("loyalty.registration.partner.key", "");
         env.setProperty("spring.data.redis.password", "R3d1s-p4ssw0rd-xyz");
         return env;
     }
@@ -55,7 +54,7 @@ class ProductionSecretsGuardWeakSecretsTest {
     void strongSecrets_boot_andEveryGaugeReadsZero() {
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
         new ProductionSecretsGuard(strongProd(), meters).verifyNoPlaceholderSecrets();
-        assertThat(meters.find(ProductionSecretsGuard.WEAK_SECRET_METER).gauges()).hasSize(7)
+        assertThat(meters.find(ProductionSecretsGuard.WEAK_SECRET_METER).gauges()).hasSize(6)
                 .allSatisfy(g -> assertThat(g.value()).isZero());
     }
 
@@ -89,7 +88,6 @@ class ProductionSecretsGuardWeakSecretsTest {
     @Test
     void aBlankKeyThatMeansOff_isNotWeak() {
         assertThat(ProductionSecretsGuard.weakness("whatsapp.api-key", "", 16)).isNull();
-        assertThat(ProductionSecretsGuard.weakness("loyalty.registration.partner.key", null, 32)).isNull();
         assertThat(ProductionSecretsGuard.weakness("loyalty.voucher.secret", "", 32)).isEqualTo("is blank");
     }
 

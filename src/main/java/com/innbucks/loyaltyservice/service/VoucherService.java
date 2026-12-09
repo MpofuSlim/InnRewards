@@ -2263,15 +2263,15 @@ public class VoucherService {
             // member's typed phone is the one they would move it to.
             String callerKey = StaffRegistry.compareKey(CallerDetails.currentUnprovenPhoneClaim());
             if (callerKey != null && callerKey.equals(StaffRegistry.compareKey(recipient.getPhoneNumber()))) {
-                try {
-                    fraud.record(tenantId, null, v.getMerchantId(), null,
-                            FraudAttempt.Reason.STAFF_RECIPIENT,
-                            "staff transfer of voucher " + v.getId() + " to the caller's own phone",
-                            null, null);
-                } catch (RuntimeException e) {
-                    log.warn("Could not record a STAFF_RECIPIENT fraud attempt for voucher {}; "
-                            + "the refusal stands", v.getId(), e);
-                }
+                // Written after the transfer's transaction has ended (security
+                // hardening batch, 2026-12-09): both transfer endpoints open a
+                // FraudEvidence scope, so this REQUIRES_NEW write never takes a
+                // second connection while this one, and the voucher's row lock,
+                // are held. Never throws.
+                FraudEvidence.record(fraud, tenantId, null, v.getMerchantId(), null,
+                        FraudAttempt.Reason.STAFF_RECIPIENT,
+                        "staff transfer of voucher " + v.getId() + " to the caller's own phone",
+                        null, null);
                 throw LoyaltyException.forbidden("STAFF_RECIPIENT",
                         "Staff can't transfer a customer's voucher to their own phone.");
             }

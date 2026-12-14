@@ -19,6 +19,14 @@ public interface ShopRepository extends JpaRepository<Shop, UUID> {
     Page<Shop> findByTenantIdAndMerchantIdIn(UUID tenantId, java.util.Collection<UUID> merchantIds,
                                              Pageable pageable);
 
+    /**
+     * The Super app's "where can I spend this voucher?" list (2026-12-14): the
+     * active shops of the merchants a voucher redeems at, by name, at most
+     * {@code page}'s size (asked one larger to tell a cut list). Never an empty set.
+     */
+    List<Shop> findByTenantIdAndMerchantIdInAndStatus(UUID tenantId, java.util.Collection<UUID> merchantIds,
+                                                       Shop.Status status, Pageable page);
+
     // Duplicate-name guard for POST /loyalty/shops and the CSV bulk-upload. Shop
     // names are unique per merchant (case-insensitive) — two outlets under the same
     // merchant can't share a display name; different merchants may reuse one.

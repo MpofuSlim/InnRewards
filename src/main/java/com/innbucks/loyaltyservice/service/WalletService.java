@@ -107,6 +107,15 @@ public class WalletService {
                 .orElseGet(() -> createMainWallet(phone));
     }
 
+    /**
+     * The customer's MAIN wallet when it exists, never creating one: the same
+     * phone normalisation as {@link #mainWallet}. For reads that must not write
+     * (the Super app's transfer-limits answer).
+     */
+    public java.util.Optional<Wallet> findMainWallet(String phoneNumber) {
+        return wallets.findFirstByPhoneNumberAndType(normalizePhone(phoneNumber), Wallet.Type.MAIN);
+    }
+
     /** Best-effort E.164 of a wallet's phone key against this cell's country.
      *  Idempotent, and never throws — an unparseable value passes through
      *  trimmed so an internal caller that already holds a stored phone is

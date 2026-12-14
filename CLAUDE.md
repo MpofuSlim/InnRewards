@@ -5951,6 +5951,70 @@ the 100-character note), `FraudReasonCheckConstraintTest`, and the updated
 `QrConsumeEvidenceAfterTransactionTest` and `PointsAbuseRacesIT` (both pinned
 the old INVALID_CODE reason for an unknown QR token).
 
+## Super app reads: transfer limits and where a voucher spends (2026-12-14)
+
+Two read-only endpoints so the Super app can show a rule BEFORE the customer
+meets its refusal (owner's go, 2026-12-14; no Jira ticket). `MeSpendInfoController`,
+both keyed by the token's PROVEN phone through `MeController.requirePhone`
+(FC-77): a staff, business or gate token is `400 NO_PHONE_CLAIM` like every
+`/me` read. Neither needs `X-Tenant-Id`; both answer `Cache-Control: no-store`.
+
+- **`GET /loyalty/users/me/transfer-limits`** (`TransferService.limitsFor`):
+  `minPoints`, `wholePointsOnly: true`, `maxPerWindow`, `window` (ISO-8601,
+  `PT24H`), `usedInWindow`, `remainingInWindow` (never below 0),
+  `recipientRule: "LOCAL_MOBILE"`, `recipientCountry` (`innbucks.country`, through
+  `UserService.recipientCountry`, the value `normalizeLocalMobile` checks).
+  `maxPerWindow`, `usedInWindow` and `remainingInWindow` are null when the cell
+  has no count (`max-per-window` 0). A phone with no MAIN wallet has used 0, and
+  the read creates nothing (`WalletService.findMainWallet`, never `mainWallet`).
+  **Advisory**: no sender lock, so a transfer racing it can make it one out of
+  date; the transfer's own refusal wins.
+- **`GET /loyalty/users/me/vouchers/{voucherId}/where`** (`VoucherPlacesService`):
+  `{voucherId, redeemScope, redeemableIn?, merchants: [{merchantId, name,
+  category, shops: [{shopId, name, address}]}], truncated}`. ACTIVE merchants
+  and shops only, merchants and shops by name; a merchant may list no shop. A
+  partner voucher answers `redeemableIn: "PARTNER"` and `merchants: []` (spent
+  only through its partner); the key is absent otherwise. At most 200 merchants
+  and 200 shops (`MAX_MERCHANTS`, `MAX_SHOPS`, the shop query asks 201),
+  `truncated: true` when either was cut. Never a voucher code.
+
+**Rules not to break:**
+- **One definition of the transfer count**: `TransferService.sentInWindow`
+  (`transfer-out` ledger rows of the MAIN wallet since now minus `window`). The
+  limit refuses on it and the read shows it. Never a second query.
+- **One definition of where a voucher redeems**: `VoucherService.acceptsAt`. The
+  redeem's `WRONG_MERCHANT` asks it (lazily: the acceptor and issuer are read
+  only for a BRAND voucher away from its issuer, as before), and the list puts
+  every ACTIVE merchant of the voucher's program through it. A merchant-less
+  (legacy) voucher is pinned to none, as the redeem has always treated it. Change
+  the rule there and nowhere else. The one deliberate difference: the list shows
+  ACTIVE merchants only, while the redeem never reads a merchant's status (an
+  INACTIVE sibling of a BRAND voucher's business still accepts it at a till,
+  as before this change; whether it should is the owner's call).
+- **Holder only, one 404**: `AccessPolicy.holdsVoucher` (`@Decision`): the
+  proven phone equals the resolved holder (`VoucherService.holderPhone`), exactly
+  as the customer redeem compares, or, for a partner voucher, any stored spelling
+  (`holdsPartnerVoucher`). An unknown voucher, another customer's, bulk stock
+  with no holder and a staff token are all `404 "404 NOT_FOUND"` "voucher not
+  found". It is NOT `/me/vouchers`' key (assigned account in the caller's
+  accounts); where the two could differ, `where` follows the redeem.
+
+**Production:** two new paths, nothing else. The redeem refactor keeps every
+code, message, order and lookup (`BrandWideVoucherPostgresIT`, the POS guide
+tests and the whole suite pass unchanged). No gateway change: `/loyalty/**` is
+already routed by `loyalty-service-route`.
+
+**Deploy:** loyalty-service alone, no migration, no config. Rollback is a clean
+`set image` (the two paths 404 again).
+
+Pinned by `TransferLimitsReadTest` (the read and the transfer count through the
+same query over the same window; no wallet created, no lock), `VoucherPlacesServiceTest`
+(scopes, exclusions, escrow, partner, the 404s, truncation, every listed merchant
+is one `acceptsAt` accepts), `VoucherPlacesPostgresIT` (real Postgres: every
+listed merchant redeems the voucher and every unlisted ACTIVE merchant of the
+program is refused `WRONG_MERCHANT`), `MeSpendInfoSecurityTest` (real chain and
+tokens) and `AuthorizationPolicyEnforcementTest`.
+
 ## Customer support (`/loyalty/support/**`, V55)
 
 A call-centre agent can find a customer by phone across EVERY tenant, read

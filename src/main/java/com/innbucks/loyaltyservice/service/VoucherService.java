@@ -680,7 +680,7 @@ public class VoucherService {
      * same way everywhere, or the person who receives a voucher is not the person
      * allowed to spend it.
      */
-    private String holderPhone(Voucher v) {
+    String holderPhone(Voucher v) {
         if (v.getAssigneePhone() != null && !v.getAssigneePhone().isBlank()) {
             return v.getAssigneePhone();
         }
@@ -1607,10 +1607,12 @@ public class VoucherService {
         // pool: discharging a brand voucher there would owe its value from
         // holding with no funding leg having paid it in, which the V70
         // reconciliation reports as LEDGER_MISMATCH and pages on.
-        boolean brandScopeAllowed = v.getRedeemScope() == VoucherRedeemScope.BRAND
-                && !merchantId.equals(v.getMerchantId())
-                && sameBusinessAndNotEscrow(tenantId, v, merchantId);
-        if (v.getMerchantId() != null && !usableAt(v, tenantId, merchantId, brandScopeAllowed)) {
+        // The rule itself is acceptsAt, shared with the Super app's "where can I
+        // spend this?" list (VoucherPlacesService, 2026-12-14), so the list and
+        // this refusal can never disagree. The lookups stay lazy, as before.
+        if (!acceptsAt(v, tenantId, merchantId,
+                () -> merchants.requireMerchant(tenantId, merchantId),
+                () -> merchants.requireMerchant(tenantId, v.getMerchantId()))) {
             recordAttempt(tenantId, req, merchantId, v.getCode(),
                     FraudAttempt.Reason.WRONG_MERCHANT,
                     "expected " + v.getMerchantId() + " got " + merchantId);
@@ -1887,18 +1889,48 @@ public class VoucherService {
      * own merchant is matched before this is reached). The refusal is the
      * existing 403 WRONG_MERCHANT, word for word: no new answer a till sees.
      */
-    private boolean sameBusinessAndNotEscrow(UUID tenantId, Voucher v, UUID acceptorId) {
+    private static boolean sameBusinessAndNotEscrow(UUID tenantId, Voucher v,
+                                                    java.util.function.Supplier<Merchant> acceptorOf,
+                                                    java.util.function.Supplier<Merchant> issuerOf) {
         // Another tenant's voucher is never brand-usable here (usableAt says so
         // too); checked first so its issuer is never looked up in this tenant.
         if (v.getMerchantId() == null || !tenantId.equals(v.getTenantId())) {
             return false;
         }
-        Merchant acceptor = merchants.requireMerchant(tenantId, acceptorId);
+        Merchant acceptor = acceptorOf.get();
         if (acceptor.isEscrowMode() || acceptor.getOrganizationId() == null) {
             return false;
         }
-        Merchant issuer = merchants.requireMerchant(tenantId, v.getMerchantId());
+        Merchant issuer = issuerOf.get();
         return acceptor.getOrganizationId().equals(issuer.getOrganizationId());
+    }
+
+    /**
+     * THE rule for which merchant of its own program a voucher redeems at, off the
+     * partner API: the till, the Super app and the public surface. The redeem's
+     * {@code WRONG_MERCHANT} refusal and the Super app's "where can I spend this?"
+     * list ({@link VoucherPlacesService}, 2026-12-14) both ask exactly this, so the
+     * two can never disagree. Never write a second copy of it.
+     *
+     * <p>A voucher with no merchant (legacy rows) is pinned to none, as the redeem
+     * has always treated it. Otherwise {@link #usableAt}, widened to the issuer's
+     * own business for a BRAND voucher ({@link #sameBusinessAndNotEscrow}).
+     *
+     * @param acceptor the merchant {@code merchantId}, read only for a BRAND voucher
+     *                 presented away from its issuer (so an ordinary redeem costs
+     *                 no extra query)
+     * @param issuer   the voucher's own merchant, read only after the acceptor
+     */
+    static boolean acceptsAt(Voucher v, UUID tenantId, UUID merchantId,
+                             java.util.function.Supplier<Merchant> acceptor,
+                             java.util.function.Supplier<Merchant> issuer) {
+        if (v.getMerchantId() == null) {
+            return true;
+        }
+        boolean brandScopeAllowed = v.getRedeemScope() == VoucherRedeemScope.BRAND
+                && !merchantId.equals(v.getMerchantId())
+                && sameBusinessAndNotEscrow(tenantId, v, acceptor, issuer);
+        return usableAt(v, tenantId, merchantId, brandScopeAllowed);
     }
 
     private void requireMayRedeemAt(UUID tenantId, UUID merchantId, boolean staffCaller) {

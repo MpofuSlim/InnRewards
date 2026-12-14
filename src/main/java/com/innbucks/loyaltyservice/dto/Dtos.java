@@ -1984,4 +1984,68 @@ public class Dtos {
             BigDecimal points,
             String reference
     ) {}
+
+    // ---------------------------------------------------------------- Super app reads (2026-12-14)
+
+    /** {@code GET /loyalty/users/me/transfer-limits}: the rules {@code POST /loyalty/transfer} enforces. */
+    @Schema(description = "The points-transfer rules this cell enforces, and how much of the transfer count the "
+            + "caller's wallet has used. Advisory: the transfer itself decides, and its refusal wins.")
+    public record TransferLimitsResponse(
+            @Schema(example = "1", description = "The smallest transfer, in whole points. Below it a transfer is "
+                    + "400 TRANSFER_BELOW_MINIMUM.")
+            long minPoints,
+            @Schema(example = "true", description = "Always true: a transfer moves whole points only "
+                    + "(400 TRANSFER_WHOLE_POINTS_ONLY otherwise).")
+            boolean wholePointsOnly,
+            @Schema(example = "20", nullable = true, description = "At most this many transfers out of the caller's "
+                    + "wallet within `window`, across every program. null = no count on this cell.")
+            Integer maxPerWindow,
+            @Schema(example = "PT24H", description = "The sliding window the count is taken over, as an ISO-8601 "
+                    + "duration (PT24H = the last 24 hours).")
+            String window,
+            @Schema(example = "3", nullable = true, description = "Transfers the caller's wallet made within the "
+                    + "window, counted exactly as the transfer counts them. null when there is no count.")
+            Long usedInWindow,
+            @Schema(example = "17", nullable = true, description = "maxPerWindow - usedInWindow, never below 0. "
+                    + "At 0 the next transfer is 429 TRANSFER_LIMIT_REACHED. null when there is no count.")
+            Long remainingInWindow,
+            @Schema(example = "LOCAL_MOBILE", allowableValues = {"LOCAL_MOBILE"}, description = "Who a `toPhone` "
+                    + "recipient may be. LOCAL_MOBILE: a mobile number of `recipientCountry` "
+                    + "(400 RECIPIENT_NOT_LOCAL_MOBILE otherwise).")
+            String recipientRule,
+            @Schema(example = "ZW", description = "ISO 3166-1 alpha-2 country of this cell.")
+            String recipientCountry) {}
+
+    /** {@code GET /loyalty/users/me/vouchers/{voucherId}/where}: where the caller's voucher can be spent. */
+    @Schema(description = "Where the caller's voucher can be spent, worked out by the same rule the redeem "
+            + "applies. ACTIVE merchants and shops only.")
+    public record VoucherPlacesResponse(
+            @Schema(example = "5b1f6c2a-9d3e-4f70-8a1b-2c3d4e5f6a7b") UUID voucherId,
+            @Schema(example = "BRAND", nullable = true, description = "MERCHANT or BRAND, as on the voucher.")
+            String redeemScope,
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(example = "PARTNER", nullable = true, allowableValues = {"PARTNER"}, description = "Present "
+                    + "only on a partner voucher: it is spent only through the partner service it was bought on, "
+                    + "so `merchants` is empty. Absent on every other voucher.")
+            String redeemableIn,
+            @ArraySchema(schema = @Schema(implementation = VoucherPlaceMerchant.class))
+            List<VoucherPlaceMerchant> merchants,
+            @Schema(example = "false", description = "True when the list was cut at 200 merchants or 200 shops.")
+            boolean truncated) {}
+
+    @Schema(description = "A merchant that accepts the voucher.")
+    public record VoucherPlaceMerchant(
+            @Schema(example = "b4c0d2e3-2345-6789-abcd-ef0123456789") UUID merchantId,
+            @Schema(example = "Chicken Inn") String name,
+            @Schema(example = "F&B", nullable = true) String category,
+            @ArraySchema(schema = @Schema(implementation = VoucherPlaceShop.class),
+                    arraySchema = @Schema(description = "Its ACTIVE shops, by name. May be empty."))
+            List<VoucherPlaceShop> shops) {}
+
+    @Schema(description = "One shop of an accepting merchant.")
+    public record VoucherPlaceShop(
+            @Schema(example = "c7d8e9f0-1234-5678-90ab-cdef12345678") UUID shopId,
+            @Schema(example = "Chicken Inn Westgate") String name,
+            @Schema(example = "Westgate Shopping Centre, Harare", nullable = true) String address) {}
 }

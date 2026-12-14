@@ -515,6 +515,31 @@ public final class AccessPolicy {
         return proven != null && com.innbucks.loyaltyservice.util.PhoneSpellings.of(proven).contains(holderPhone);
     }
 
+    /**
+     * True when the caller is a plain customer HOLDING this voucher: their proven
+     * phone is its resolved holder, compared exactly as the customer redeem does
+     * ({@link #customerRedeemsAnotherHoldersVoucher}), or, for a partner voucher,
+     * in any stored spelling as {@link #holdsPartnerVoucher} does. For the Super
+     * app's "where can I spend this voucher?" read (2026-12-14): a voucher that is
+     * not the caller's, or does not exist, is then the same 404. A voucher with no
+     * holder (bulk stock) is nobody's. Staff, POS keys, mixed tokens: false.
+     *
+     * @param holder the voucher's resolved holder phone, read only for a caller
+     *               with a proven phone
+     */
+    @Decision
+    public static boolean holdsVoucher(UUID partnerId, Supplier<String> holder) {
+        String proven = CallerDetails.currentProvenPhone();
+        if (proven == null) {
+            return false;
+        }
+        String holderPhone = holder.get();
+        if (holderPhone == null || holderPhone.isBlank()) {
+            return false;
+        }
+        return proven.equals(holderPhone) || holdsPartnerVoucher(partnerId, holderPhone);
+    }
+
     // =====================================================================
     // Customer support (/loyalty/support/**)
     // =====================================================================

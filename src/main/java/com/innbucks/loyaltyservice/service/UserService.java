@@ -754,6 +754,16 @@ public class UserService {
      * only reach a phone that can be one of our customers. An unparseable
      * number keeps its {@code BAD_PHONE}.
      */
+    /**
+     * The country a {@code toPhone} transfer recipient must be a mobile number of
+     * ({@link #normalizeLocalMobile}): this cell's {@code innbucks.country}. Read by
+     * the Super app's transfer-limits answer, so it names the country the refusal
+     * actually checks.
+     */
+    public String recipientCountry() {
+        return deploymentCountry;
+    }
+
     public String normalizeLocalMobile(String raw) {
         String e164 = normalizePhone(raw);
         if (!MsisdnValidator.isLocalMobile(e164, deploymentCountry)) {

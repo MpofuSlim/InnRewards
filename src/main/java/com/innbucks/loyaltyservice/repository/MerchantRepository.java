@@ -14,6 +14,9 @@ public interface MerchantRepository extends JpaRepository<Merchant, UUID> {
     Page<Merchant> findByTenantId(UUID tenantId, Pageable pageable);
     long countByTenantIdAndStatus(UUID tenantId, Merchant.Status status);
 
+    /** A tenant's merchants in {@code status}: the candidates of the Super app's voucher "where" list. */
+    List<Merchant> findByTenantIdAndStatus(UUID tenantId, Merchant.Status status);
+
     /** Operator dashboard: merchants in {@code status} outside one tenant (the
      *  internal ticketing tenant), counted rather than loaded. */
     long countByTenantIdNotAndStatus(UUID tenantId, Merchant.Status status);

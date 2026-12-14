@@ -436,7 +436,7 @@ public class MeController {
      * that number's live voucher codes to whoever held the token. Such a token
      * gets the same 400 as one with no phone at all.
      */
-    private static String requirePhone() {
+    static String requirePhone() {
         String phone = com.innbucks.loyaltyservice.security.AccessPolicy.ownedPhone();
         if (phone == null || phone.isBlank()) {
             throw LoyaltyException.badRequest("NO_PHONE_CLAIM",

@@ -240,14 +240,51 @@ public class TransferService {
             return;
         }
         ledger.lockTransferSender(from.getId().toString());
-        long sent = ledger.countByWalletIdAndReasonAndCreatedAtGreaterThanEqual(
-                from.getId(), TRANSFER_OUT, Instant.now().minus(limits.window()));
+        long sent = sentInWindow(from.getId());
         if (sent >= max) {
             throw new LoyaltyException(HttpStatus.TOO_MANY_REQUESTS, "TRANSFER_LIMIT_REACHED",
                     "You've made " + max + " transfers in the last " + describe(limits.window())
                             + ". Please try again later.");
         }
     }
+
+    /**
+     * THE count of transfers out of one wallet within the window: the ledger's
+     * {@code transfer-out} rows since now minus {@code window}. The limit above
+     * refuses on it, and the Super app's transfer-limits answer
+     * ({@link #limitsFor}) shows it, so the two can never disagree. Never write a
+     * second copy of this query.
+     */
+    long sentInWindow(UUID walletId) {
+        return ledger.countByWalletIdAndReasonAndCreatedAtGreaterThanEqual(
+                walletId, TRANSFER_OUT, Instant.now().minus(limits.window()));
+    }
+
+    /**
+     * The transfer rules this service enforces, and how much of the count the
+     * caller's wallet has used (2026-12-14, {@code GET /loyalty/users/me/transfer-limits}).
+     * Advisory: read without the sender lock, so a transfer racing it can make it
+     * one out of date; the transfer itself stays the authority. Creates nothing: a
+     * phone with no wallet yet has used 0.
+     *
+     * @param phone the caller's PROVEN phone (the controller resolves it)
+     */
+    @Transactional(readOnly = true)
+    public Dtos.TransferLimitsResponse limitsFor(String phone) {
+        boolean counted = ledger != null && limits.maxPerWindow() > 0;
+        Integer max = counted ? limits.maxPerWindow() : null;
+        Long used = null;
+        Long remaining = null;
+        if (counted) {
+            used = walletService.findMainWallet(phone).map(w -> sentInWindow(w.getId())).orElse(0L);
+            remaining = Math.max(0L, max - used);
+        }
+        return new Dtos.TransferLimitsResponse(limits.minPoints().longValueExact(), true, max,
+                limits.window().toString(), used, remaining, RECIPIENT_LOCAL_MOBILE, users.recipientCountry());
+    }
+
+    /** {@code recipientRule}: a {@code toPhone} must be a mobile number of {@code recipientCountry}. */
+    public static final String RECIPIENT_LOCAL_MOBILE = "LOCAL_MOBILE";
 
     static String describe(java.time.Duration window) {
         long hours = window.toHours();

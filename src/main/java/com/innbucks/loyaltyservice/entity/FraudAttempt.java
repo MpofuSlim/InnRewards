@@ -89,6 +89,12 @@ public class FraudAttempt {
          *  Refused AND logged — adjustment is the only path that mints points
          *  from nothing, so a refused one is exactly what an operator review
          *  wants to see. */
-        ADJUSTMENT_LIMIT
+        ADJUSTMENT_LIMIT,
+        /** A QR consume of a token that does not exist (V80, 2026-12-14). It
+         *  was recorded as {@code INVALID_CODE}, the voucher redeem's unknown
+         *  code, and so counted toward the fraud auto-block like a guessed
+         *  voucher code. A QR token is 192 random bits: nothing to guess, and
+         *  QR refusals never block. Recorded, never counted. */
+        QR_NOT_FOUND
     }
 }

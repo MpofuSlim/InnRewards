@@ -184,7 +184,7 @@ public class LoyaltySessionController {
                             examples = @ExampleObject(value = """
                                     {
                                       "code": "403 FORBIDDEN",
-                                      "message": "Forbidden - insufficient role or not the tenant owner",
+                                      "message": "You don't have permission to do that.",
                                       "data": null
                                     }""")))
     })

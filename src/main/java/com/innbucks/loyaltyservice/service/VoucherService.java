@@ -1429,6 +1429,17 @@ public class VoucherService {
         // like an unknown code, and are counted like one, BEFORE any other check:
         // the till, the app and the public surface learn nothing about a partner
         // voucher, and a partner learns nothing about anyone else's.
+        //
+        // One exception (2026-12-14): the voucher's own HOLDER, redeeming it in
+        // the app on their customer session. They already see the voucher, its
+        // code and its redeemableIn marker in their wallet, so the unknown-code
+        // answer told them nothing true and spent one of their guesses. They get
+        // a plain refusal instead: not recorded as fraud evidence, not a counted
+        // guess. Staff, POS keys and anyone else still get the unknown code.
+        if (partner == null && AccessPolicy.holdsPartnerVoucher(v.getPartnerId(), v.getAssigneePhone())) {
+            throw LoyaltyException.conflict(PARTNER_VOUCHER,
+                    "This voucher can only be used through the partner service it was bought on, not here.");
+        }
         if (partner == null ? v.getPartnerId() != null
                 : !partner.partnerId().equals(v.getPartnerId()) || !usableAt(v, tenantId, merchantId, false)) {
             recordAttempt(tenantId, req, merchantId, v.getCode(),
@@ -2406,6 +2417,17 @@ public class VoucherService {
                 v.getTransferredFromUserId(), v.getTransferredFromPhone(),
                 v.getRemainingBalance(), v.getTenantId(),
                 v.getRedeemScope() == null ? null : v.getRedeemScope().name(),
-                codeWithheld ? PartnerVoucherCodes.last4(v.getCode()) : null);
+                codeWithheld ? PartnerVoucherCodes.last4(v.getCode()) : null,
+                // 2026-12-14: tells the app a partner voucher is spent only
+                // through its partner. Shown to whoever sees its whole code
+                // (holder, SUPER_ADMIN) and nobody else, so a till's view of a
+                // customer's vouchers gains no key.
+                v.getPartnerId() != null && !codeWithheld ? PARTNER_REDEEMABLE_IN : null);
     }
+
+    /** 409: a partner voucher's holder redeeming it in the app (2026-12-14). */
+    public static final String PARTNER_VOUCHER = "PARTNER_VOUCHER";
+
+    /** {@code VoucherResponse.redeemableIn} of a partner voucher. */
+    public static final String PARTNER_REDEEMABLE_IN = "PARTNER";
 }

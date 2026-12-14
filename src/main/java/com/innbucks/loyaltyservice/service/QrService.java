@@ -275,37 +275,75 @@ public class QrService {
                                                           java.util.List<Evidence> evidence) {
         // --- Authorization: the credited/receiving user MUST be the caller. ---
         // consume() awards points (merchant QR) or receives a transfer (P2P QR)
-        // TO req.userId(). Without binding that to the authenticated principal, a
+        // TO the recipient. Without binding that to the authenticated principal, a
         // caller could pass any/victim userId; combined with a merchant QR this is
         // a mint-to-anyone primitive. Strict ownership (no admin bypass): you scan,
-        // you receive. This resolves + tenant-checks the user before touching the
-        // token, so an unauthorized userId is rejected up front.
-        LoyaltyUser recipient = userService.require(tenantId, req.userId());
-        userService.requireCallerOwns(recipient);
+        // you receive. A userId that is sent is resolved + tenant-checked before
+        // the token is touched, so an unauthorized userId is rejected up front.
+        //
+        // 2026-12-14: userId is OPTIONAL for a plain customer. Their account in
+        // the QR's tenant is the one on their PROVEN phone; a customer who has
+        // never transacted at this brand has none yet, and could not scan the
+        // brand's QR at all. It is found here and, when missing, created once
+        // the token has been verified (below), never for a token that is refused.
+        LoyaltyUser recipient;
+        String createForPhone = null;
+        if (req.userId() != null) {
+            recipient = userService.require(tenantId, req.userId());
+            userService.requireCallerOwns(recipient);
+        } else {
+            String proven = com.innbucks.loyaltyservice.security.AccessPolicy.ownedPhone();
+            if (proven == null) {
+                throw userIdRequired();
+            }
+            recipient = userService.findByPhone(tenantId, proven).orElse(null);
+            if (recipient == null) {
+                createForPhone = proven;
+            } else {
+                userService.requireCallerOwns(recipient);
+            }
+        }
+        UUID claimedUserId = req.userId() != null ? req.userId()
+                : recipient == null ? null : recipient.getId();
 
         QrToken q = qrs.lockByToken(req.token())
                 .orElseThrow(() -> {
-                    evidence.add(new Evidence(tenantId, req.userId(), null,
-                            FraudAttempt.Reason.INVALID_CODE, "qr token not found"));
+                    // QR_NOT_FOUND, not the voucher redeem's INVALID_CODE
+                    // (2026-12-14): recorded, never counted toward the block.
+                    evidence.add(new Evidence(tenantId, claimedUserId, null,
+                            FraudAttempt.Reason.QR_NOT_FOUND, "qr token not found"));
                     return unknownQr();
                 });
         if (!q.getTenantId().equals(tenantId)) {
             throw LoyaltyException.forbidden("CROSS_TENANT", "QR belongs to a different tenant");
         }
         if (!signer.verify(payload(q), req.signature())) {
-            evidence.add(new Evidence(tenantId, req.userId(), null,
+            evidence.add(new Evidence(tenantId, claimedUserId, null,
                     FraudAttempt.Reason.QR_BAD_SIGNATURE, "qr signature mismatch"));
             throw LoyaltyException.forbidden("BAD_SIGNATURE", "This QR code couldn't be verified.");
         }
         if (q.getUsedAt() != null) {
-            evidence.add(new Evidence(tenantId, req.userId(), null,
+            evidence.add(new Evidence(tenantId, claimedUserId, null,
                     FraudAttempt.Reason.QR_REUSED, "qr already used"));
             throw LoyaltyException.conflict("QR_REUSED", "This QR code has already been used.");
         }
         if (Instant.now().isAfter(q.getExpiresAt())) {
-            evidence.add(new Evidence(tenantId, req.userId(), null,
+            evidence.add(new Evidence(tenantId, claimedUserId, null,
                     FraudAttempt.Reason.QR_EXPIRED, "qr expired"));
             throw LoyaltyException.badRequest("QR_EXPIRED", "This QR code has expired.");
+        }
+        if (createForPhone != null) {
+            // A verified, unused, live QR of this tenant: the customer's first
+            // visit to the brand. Created exactly as an earn or a transfer to a
+            // phone creates one (findOrCreatePending: under lockPhoneForCreate,
+            // PENDING unless the phone is already registered, sharing the
+            // phone's one global wallet). A concurrent first scan by the same
+            // phone waits for this one and finds its row.
+            UUID enrolledAt = q.getSourceType() == QrToken.SourceType.MERCHANT
+                    ? q.getSourceId()
+                    : userService.require(tenantId, q.getSourceId()).getMerchantId();
+            recipient = userService.findOrCreatePending(tenantId, createForPhone, enrolledAt);
+            userService.requireCallerOwns(recipient);
         }
         if (q.getSourceType() == QrToken.SourceType.MERCHANT) {
             requireNotStaffOfIssuingMerchant(tenantId, q.getSourceId(), recipient, evidence);
@@ -325,7 +363,7 @@ public class QrService {
             // namespace instead; the QR's single use is its idempotency.
             Dtos.TransactionResponse earned = transactionService.postForShop(tenantId, q.getSourceId(),
                     new Dtos.TransactionRequest(
-                            null, req.userId(), null, q.getTransactionType(),
+                            null, recipient.getId(), null, q.getTransactionType(),
                             q.getAmount() == null ? BigDecimal.ZERO : q.getAmount(),
                             q.getCurrency(), MerchantReferences.customerScoped(recipient.getId(), req.reference())),
                     q.getShopId(),
@@ -344,7 +382,7 @@ public class QrService {
             // token could exist, so the token is the sender's authorization.
             BigDecimal points = q.getAmount() == null ? BigDecimal.ZERO : q.getAmount();
             transferService.transfer(tenantId, new Dtos.TransferRequest(
-                    q.getSourceId(), req.userId(), null, points, "qr-transfer"), false);
+                    q.getSourceId(), recipient.getId(), null, points, "qr-transfer"), false);
             q.setPointsAwarded(points);
             return new Dtos.TransactionResponse(null, TransactionType.TRANSFER, points,
                     points, null, null, null, null,
@@ -408,6 +446,17 @@ public class QrService {
             // Not theirs (or the source is gone): indistinguishable from unknown.
             return false;
         }
+    }
+
+    /**
+     * The answer to a consume with no {@code userId} from a caller that proves no
+     * phone (staff, mixed tokens): exactly the bean-validation answer such a
+     * request got while the field was required, so nothing changes for them.
+     */
+    public static LoyaltyException userIdRequired() {
+        return new com.innbucks.loyaltyservice.exception.LoyaltyDataException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "400 BAD_REQUEST", "Validation failed",
+                java.util.Map.of("userId", "must not be null"));
     }
 
     /** consume's answer for an unknown token, shared with {@link #status}. */

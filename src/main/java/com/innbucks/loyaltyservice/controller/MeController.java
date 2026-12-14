@@ -346,6 +346,8 @@ public class MeController {
                     (`POST /loyalty/vouchers/redeem`) or transfer (`POST /loyalty/vouchers/{id}/transfer`) \
                     that voucher.
 
+                    A voucher bought through a partner service carries `"redeemableIn": "PARTNER"`                     (2026-12-14; the key is absent on every other voucher): it is spent only through that                     partner, so show it without a redeem button. Redeeming it here answers                     `409 PARTNER_VOUCHER`.
+
                     Resolved entirely from the JWT's `phoneNumber` claim: there is no path variable or \
                     filter, so it can only ever return the caller's own vouchers. Paged with `page` \
                     (from 0) and `size` (default 20, at most 100)."""
@@ -390,7 +392,8 @@ public class MeController {
                                             "transferredFromUserId": null,
                                             "transferredFromPhone": null,
                                             "remainingBalance": 30.0000,
-                                            "tenantId": "0a571c1c-7c75-4000-a000-000000000001"
+                                            "tenantId": "0a571c1c-7c75-4000-a000-000000000001",
+                                            "redeemScope": "MERCHANT"
                                           }
                                         ],
                                         "page": 0,

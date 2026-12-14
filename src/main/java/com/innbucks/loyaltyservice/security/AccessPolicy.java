@@ -499,6 +499,22 @@ public final class AccessPolicy {
         return false;
     }
 
+    /**
+     * True when the caller is a plain customer and a PARTNER voucher is held on
+     * their proven phone (any stored spelling, exactly as {@link #seesPartnerCode}
+     * compares it, so the holder who sees the voucher's code and its
+     * {@code redeemableIn} marker is the one told where to spend it,
+     * 2026-12-14). Staff, POS keys, mixed tokens and S2S: always false.
+     */
+    @Decision
+    public static boolean holdsPartnerVoucher(UUID partnerId, String holderPhone) {
+        if (partnerId == null || holderPhone == null || holderPhone.isBlank()) {
+            return false;
+        }
+        String proven = CallerDetails.currentProvenPhone();
+        return proven != null && com.innbucks.loyaltyservice.util.PhoneSpellings.of(proven).contains(holderPhone);
+    }
+
     // =====================================================================
     // Customer support (/loyalty/support/**)
     // =====================================================================

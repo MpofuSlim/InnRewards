@@ -112,6 +112,9 @@ import java.util.Map;
 @Slf4j
 public class PartnerRegistrationController {
 
+    /** The 404 a cell with partner registration switched off answers. */
+    static final String REGISTRATION_DISABLED_MESSAGE = "Partner registration is not enabled on this deployment.";
+
     private final UserService userService;
     private final RegistrationAssertionVerifier verifier;
     private final com.innbucks.loyaltyservice.client.VeenguIdentityClient veenguClient;
@@ -235,7 +238,7 @@ public class PartnerRegistrationController {
                             examples = @ExampleObject(value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Partner registration is not enabled on this deployment not found",
+                                      "message": "Partner registration is not enabled on this deployment.",
                                       "data": null
                                     }"""))),
             @ApiResponse(responseCode = "503", description = "REGISTRATION_UNCONFIGURED — enabled but not provisioned (half-provisioned cell), or still set to the retired `key` mode; "
@@ -263,7 +266,10 @@ public class PartnerRegistrationController {
             @RequestBody(required = false) PartnerRegistrationRequest body) {
 
         if (!enabled) {
-            throw LoyaltyException.notFound("Partner registration is not enabled on this deployment");
+            // Not notFound(...): that appends " not found", which read
+            // "...enabled on this deployment not found" (2026-12-14).
+            throw new LoyaltyException(org.springframework.http.HttpStatus.NOT_FOUND, "404 NOT_FOUND",
+                    REGISTRATION_DISABLED_MESSAGE);
         }
 
         String phone;

@@ -362,6 +362,48 @@ public class TransactionController {
                                     }
                                     """)
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "403",
+                    description = "ADJUSTMENT_LIMIT_EXCEEDED (one adjustment larger than the operator's "
+                            + "per-adjustment ceiling) or ADJUSTMENT_DAILY_LIMIT_EXCEEDED (the operator's "
+                            + "adjustments in the last 24 hours would pass their daily ceiling): nothing is "
+                            + "posted, the refusal is recorded, and a SUPER_ADMIN (no ceiling on this endpoint) "
+                            + "can post it. NOT_MERCHANT_OWNER for a merchant the caller does not administer; "
+                            + "the generic 403 for a role that may not adjust.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Over the per-adjustment ceiling", value = """
+                                            {
+                                              "code": "ADJUSTMENT_LIMIT_EXCEEDED",
+                                              "message": "That adjustment is larger than you're allowed to post. Ask a super admin to make it.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Over the daily ceiling", value = """
+                                            {
+                                              "code": "ADJUSTMENT_DAILY_LIMIT_EXCEEDED",
+                                              "message": "You've reached your daily adjustment limit. Ask a super admin to make this one.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Another business's merchant", value = """
+                                            {
+                                              "code": "NOT_MERCHANT_OWNER",
+                                              "message": "You can only act on merchants you administer.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Role may not adjust", value = """
+                                            {
+                                              "code": "403 FORBIDDEN",
+                                              "message": "You don't have permission to do that.",
+                                              "data": null
+                                            }
+                                            """)}
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
@@ -381,7 +423,9 @@ public class TransactionController {
     @GetMapping("/users/{id}/transactions")
     @Operation(summary = "Get a user's recent transactions",
             description = "Returns the most recent transactions for the loyalty user `{id}` (the LoyaltyUser " +
-                          "UUID, not the user-service userId). Powers the SuperApp activity feed.")
+                          "UUID, not the user-service userId). Powers the SuperApp activity feed. `balanceAfter` " +
+                          "is always null on this list (the running balance is recorded only on write paths); " +
+                          "read the wallet for the current balance. `channel` is set on earns only.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -400,7 +444,7 @@ public class TransactionController {
                                             "type": "PURCHASE",
                                             "amount": 100.00,
                                             "pointsDelta": 100.0000,
-                                            "balanceAfter": 5100.0000,
+                                            "balanceAfter": null,
                                             "ruleId": "d6e2f4a5-4567-8901-bcde-f01234567890",
                                             "campaignId": null,
                                             "shopId": "c7d8e9f0-1234-5678-90ab-cdef12345678",
@@ -417,13 +461,13 @@ public class TransactionController {
                                             "type": "REDEMPTION",
                                             "amount": 5.00,
                                             "pointsDelta": -500.0000,
-                                            "balanceAfter": 4600.0000,
+                                            "balanceAfter": null,
                                             "ruleId": null,
                                             "campaignId": null,
                                             "shopId": "c7d8e9f0-1234-5678-90ab-cdef12345678",
                                             "postedBy": "e9d3b7a2-6f10-4c58-9b21-7d4e8a5c3f01",
-                                            "channel": "TYPED_PHONE",
-                                            "reference": "VOUCHER:4829137605128368",
+                                            "channel": null,
+                                            "reference": "POS-20260504-0002",
                                             "createdAt": "2026-05-04T12:00:00Z",
                                             "invoiceId": null,
                                             "currency": "USD",
@@ -611,7 +655,8 @@ public class TransactionController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Bean validation on the body, or one of INSUFFICIENT_FUNDS (the sender's "
+                    description = "Bean validation on the body (e.g. `reason` over 100 characters), or one of "
+                            + "INSUFFICIENT_FUNDS (the sender's "
                             + "wallet cannot cover it), BAD_AMOUNT, SELF_TRANSFER, RECIPIENT_REQUIRED, "
                             + "NO_MERCHANT_CONTEXT, TRANSFER_WHOLE_POINTS_ONLY (points must be a whole number), "
                             + "TRANSFER_BELOW_MINIMUM (under the cell's minimum, 1 point by default), BAD_PHONE "
@@ -630,6 +675,13 @@ public class TransactionController {
                                               "code": "400 BAD_REQUEST",
                                               "message": "Validation failed",
                                               "data": { "points": "must be greater than 0" }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Note too long", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "reason": "size must be between 0 and 100" }
                                             }
                                             """),
                                     @ExampleObject(name = "Insufficient funds", value = """

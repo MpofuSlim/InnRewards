@@ -105,8 +105,9 @@ public class QrController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
                     description = "NOT_MERCHANT_OWNER — a MERCHANT-sourced QR whose `sourceId` names a "
-                            + "merchant the caller does not administer; or NOT_WALLET_OWNER — a USER-sourced "
-                            + "QR whose `sourceId` is not the caller's own loyalty account.",
+                            + "merchant the caller does not administer; NOT_WALLET_OWNER — a USER-sourced "
+                            + "QR whose `sourceId` is not the caller's own loyalty account; or CROSS_TENANT — "
+                            + "a USER-sourced QR whose `sourceId` is a loyalty account of another program.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -124,24 +125,39 @@ public class QrController {
                                       "message": "you can only act on your own loyalty account",
                                       "data": null
                                     }
+                                    """),
+                                    @ExampleObject(name = "Another program's account", value = """
+                                    {
+                                      "code": "CROSS_TENANT",
+                                      "message": "user belongs to a different tenant",
+                                      "data": null
+                                    }
                                     """)}
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "The merchant or user named by `sourceId` does not exist in this tenant. "
-                            + "A cross-tenant id is reported as absent rather than forbidden, so it is "
-                            + "never an existence oracle.",
+                    description = "The merchant or loyalty account named by `sourceId` does not exist. A "
+                            + "MERCHANT `sourceId` of another program is this 404 too; a USER `sourceId` of "
+                            + "another program is the 403 CROSS_TENANT above.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Unknown source", value = """
+                            examples = {
+                                    @ExampleObject(name = "Unknown merchant", value = """
                                     {
                                       "code": "404 NOT_FOUND",
                                       "message": "merchant not found",
                                       "data": null
                                     }
-                                    """)
+                                    """),
+                                    @ExampleObject(name = "Unknown loyalty account", value = """
+                                    {
+                                      "code": "404 NOT_FOUND",
+                                      "message": "user not found",
+                                      "data": null
+                                    }
+                                    """)}
                     )
             )
     })
@@ -158,7 +174,16 @@ public class QrController {
                           "transaction (earn or transfer) on behalf of the scanning user. Reusing the same " +
                           "token returns 4xx — the token is marked CONSUMED on first success. A MERCHANT QR's " +
                           "earn carries the ISSUING till's `shopId` (never the scanner's), so it appears in " +
-                          "that shop's `GET /loyalty/transactions/my-shop`.")
+                          "that shop's `GET /loyalty/transactions/my-shop`.\n\n" +
+                          "**`userId` is optional on a customer session** (2026-12-14): the account credited is " +
+                          "the one on the session's own phone in this QR's loyalty program, created on the " +
+                          "first scan (PENDING until the phone is registered, like any first earn) when the " +
+                          "customer has never used the program. Only a verified, unused, live QR creates one. " +
+                          "When `userId` is sent it must be the caller's own account. Any other session must " +
+                          "send it.\n\n" +
+                          "`reference` in the answer is what was stored: `C:<your loyalty user id>:<your " +
+                          "reference>`, or null when none was sent. A refused scan is recorded as evidence and " +
+                          "never counts toward the fraud hold.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -181,9 +206,11 @@ public class QrController {
                                         "shopId": "c7d8e9f0-1234-5678-90ab-cdef12345678",
                                         "postedBy": "11111111-2222-3333-4444-555555555555",
                                         "channel": "QR_PRESENCE",
-                                        "reference": "QR:qr_2026_e8f7c4d2a1b3",
+                                        "reference": "C:11111111-2222-3333-4444-555555555555:POS-20260504-0042",
                                         "createdAt": "2026-05-04T11:02:00Z",
-                                        "invoiceId": null
+                                        "invoiceId": null,
+                                        "currency": "USD",
+                                        "baseAmount": 100.00
                                       }
                                     }
                                     """)
@@ -191,17 +218,26 @@ public class QrController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Validation error, or QR_EXPIRED when the token is past its TTL.",
+                    description = "Validation error (field detail in `data`; `userId` left out by a session "
+                            + "that is not a customer's), or QR_EXPIRED when the token is past its TTL.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Expired token", value = """
+                            examples = {
+                                    @ExampleObject(name = "Expired token", value = """
                                     {
                                       "code": "QR_EXPIRED",
                                       "message": "This QR code has expired.",
                                       "data": null
                                     }
-                                    """)
+                                    """),
+                                    @ExampleObject(name = "No userId from a staff session", value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "userId": "must not be null" }
+                                    }
+                                    """)}
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -222,7 +258,8 @@ public class QrController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "BAD_SIGNATURE (the token failed HMAC verification), CROSS_TENANT, or a "
+                    description = "NOT_WALLET_OWNER (`userId` is not the caller's own account), "
+                            + "BAD_SIGNATURE (the token failed HMAC verification), CROSS_TENANT, or a "
                             + "MERCHANT QR scanned by that merchant's own staff: SELF_EARN when the caller's "
                             + "token is scoped to the QR's merchant, STAFF_RECIPIENT when the credited phone "
                             + "belongs to one of its staff (whatever token they scan with). A refused scan "
@@ -231,6 +268,13 @@ public class QrController {
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
+                                    @ExampleObject(name = "Not the caller's account", value = """
+                                            {
+                                              "code": "NOT_WALLET_OWNER",
+                                              "message": "you can only act on your own loyalty account",
+                                              "data": null
+                                            }
+                                            """),
                                     @ExampleObject(name = "Bad signature", value = """
                                             {
                                               "code": "BAD_SIGNATURE",
@@ -276,6 +320,12 @@ public class QrController {
     // scanning its QR under any other role (SELF_EARN / STAFF_RECIPIENT).
     @PreAuthorize("hasAnyRole('CUSTOMER','SHOP_ADMIN','MERCHANT_ADMIN','SUPER_ADMIN')")
     public ResponseEntity<ApiResult<Dtos.TransactionResponse>> consume(@Valid @RequestBody Dtos.QrConsumeRequest req) {
+        // userId is optional only for a caller that proves a phone (2026-12-14).
+        // Anyone else gets the validation answer the required field gave them,
+        // before the tenant is resolved, exactly as before.
+        if (req.userId() == null && com.innbucks.loyaltyservice.security.AccessPolicy.ownedPhone() == null) {
+            throw QrService.userIdRequired();
+        }
         java.util.UUID tenantId = tenantContext.requireTenantId();
         // Load the STAFF_RECIPIENT snapshot before consume() locks the QR row,
         // so the guard under that lock never waits on user-service. Never refuses.

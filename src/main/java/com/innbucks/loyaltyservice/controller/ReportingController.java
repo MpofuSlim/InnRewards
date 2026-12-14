@@ -242,6 +242,9 @@ public class ReportingController {
                                             "createdAt": "2026-01-12T08:30:00Z",
                                             "feeIssued":   { "type": "FIXED_PLUS_PERCENTAGE", "fixed": 0.30, "percentage": 2.5 },
                                             "feeRedeemed": { "type": "FIXED",                 "fixed": 0.10, "percentage": 0   },
+                                            "loyaltyRuleId": null,
+                                            "feeWaived": false,
+                                            "feeWaivedReason": null,
                                             "shops": [
                                               {
                                                 "id": "11111111-aaaa-bbbb-cccc-222222222222",
@@ -514,7 +517,9 @@ public class ReportingController {
                                             "expiresAt": "2026-06-03T10:30:00Z",
                                             "transferredFromUserId": null,
                                             "transferredFromPhone": null,
-                                            "remainingBalance": 5.0000
+                                            "remainingBalance": 5.0000,
+                                            "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                            "redeemScope": "MERCHANT"
                                           }
                                         ],
                                         "recentTransactions": [

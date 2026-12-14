@@ -223,7 +223,7 @@ class PointsAbuseRacesIT extends PostgresIntegrationTestBase {
             pool.shutdownNow();
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fraud_attempts WHERE user_id = ? "
-                + "AND reason = 'INVALID_CODE'", Integer.class, scanner.getId()))
+                + "AND reason = 'QR_NOT_FOUND'", Integer.class, scanner.getId()))
                 .as("the evidence survived every refusal").isEqualTo(burst);
     }
 

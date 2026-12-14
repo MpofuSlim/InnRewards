@@ -97,7 +97,8 @@ public class TenantController {
                                         "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                                         "code": "innbucks",
                                         "name": "Innbucks",
-                                        "status": "ACTIVE"
+                                        "status": "ACTIVE",
+                                        "voucherRedeemScope": "MERCHANT"
                                       }
                                     }
                                     """)
@@ -189,13 +190,15 @@ public class TenantController {
                                             "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                                             "code": "innbucks",
                                             "name": "Innbucks",
-                                            "status": "ACTIVE"
+                                            "status": "ACTIVE",
+                                            "voucherRedeemScope": "MERCHANT"
                                           },
                                           {
                                             "id": "a3b9c1d2-1234-5678-9abc-def012345678",
                                             "code": "acme",
                                             "name": "Acme Coffee",
-                                            "status": "SUSPENDED"
+                                            "status": "SUSPENDED",
+                                            "voucherRedeemScope": "MERCHANT"
                                           }
                                         ],
                                         "page": 0,
@@ -244,7 +247,8 @@ public class TenantController {
                                           "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                                           "code": "simbisa-brands",
                                           "name": "Simbisa Brands",
-                                          "status": "ACTIVE"
+                                          "status": "ACTIVE",
+                                          "voucherRedeemScope": "MERCHANT"
                                         }
                                       ]
                                     }
@@ -290,7 +294,8 @@ public class TenantController {
                                         "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                                         "code": "innbucks",
                                         "name": "Innbucks",
-                                        "status": "SUSPENDED"
+                                        "status": "SUSPENDED",
+                                        "voucherRedeemScope": "MERCHANT"
                                       }
                                     }
                                     """)
@@ -305,7 +310,7 @@ public class TenantController {
                             examples = @ExampleObject(name = "Not found", value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Tenant not found",
+                                      "message": "tenant not found",
                                       "data": null
                                     }
                                     """)
@@ -399,7 +404,8 @@ public class TenantController {
                                         "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                                         "code": "innbucks",
                                         "name": "Innbucks",
-                                        "status": "ACTIVE"
+                                        "status": "ACTIVE",
+                                        "voucherRedeemScope": "MERCHANT"
                                       }
                                     }
                                     """)
@@ -414,7 +420,7 @@ public class TenantController {
                             examples = @ExampleObject(name = "Not found", value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Tenant not found",
+                                      "message": "tenant not found",
                                       "data": null
                                     }
                                     """)

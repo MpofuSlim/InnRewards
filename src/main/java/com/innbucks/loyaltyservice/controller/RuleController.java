@@ -115,8 +115,8 @@ public class RuleController {
                                     @ExampleObject(name = "Missing field", value = """
                                             {
                                               "code": "400 BAD_REQUEST",
-                                              "message": "transactionType: must not be null",
-                                              "data": null
+                                              "message": "Validation failed",
+                                              "data": { "transactionType": "must not be null" }
                                             }
                                             """),
                                     @ExampleObject(name = "Negative earning floor", value = """
@@ -308,7 +308,8 @@ public class RuleController {
     @Operation(summary = "Deactivate a rule",
             description = "Stops the rule from being applied to future transactions. Past transactions that " +
                           "earned points under this rule are unaffected. Use this rather than deletion so " +
-                          "audit history (rule_id stamped on every transaction) remains valid. " +
+                          "audit history (rule_id stamped on every transaction) remains valid. Only " +
+                          "`active` changes: `endsAt` keeps whatever it held. " +
                           "The tenant's MERCHANT_ADMIN (or SUPER_ADMIN) can deactivate the tenant standard " +
                           "and the rules of merchants it administers; a SHOP_ADMIN only its own merchant's rules.")
     @ApiResponses({
@@ -340,7 +341,7 @@ public class RuleController {
                                         "feeRedeemedPercentage": 0.0000,
                                         "active": false,
                                         "startsAt": "2026-05-01T00:00:00Z",
-                                        "endsAt": "2026-05-04T15:30:00Z",
+                                        "endsAt": null,
                                         "createdAt": "2026-05-01T08:00:00Z"
                                       }
                                     }
@@ -349,14 +350,14 @@ public class RuleController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "Rule not found in this tenant",
+                    description = "No rule with this id",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = @ExampleObject(name = "Not found", value = """
                                     {
                                       "code": "404 NOT_FOUND",
-                                      "message": "Rule not found",
+                                      "message": "rule not found",
                                       "data": null
                                     }
                                     """)
@@ -364,7 +365,7 @@ public class RuleController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "Deactivating the tenant standard needs the tenant's merchant admin or a tenant-level role (GLOBAL_RULE_ROLE); a merchant rule needs a merchant the caller administers (NOT_MERCHANT_OWNER).",
+                    description = "Deactivating the tenant standard needs the tenant's merchant admin or a tenant-level role (GLOBAL_RULE_ROLE); a merchant rule needs a merchant the caller administers (NOT_MERCHANT_OWNER); a rule of another tenant is CROSS_TENANT.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -380,6 +381,13 @@ public class RuleController {
                                             {
                                               "code": "NOT_MERCHANT_OWNER",
                                               "message": "You can only act on merchants you administer.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Another tenant's rule", value = """
+                                            {
+                                              "code": "CROSS_TENANT",
+                                              "message": "wrong tenant",
                                               "data": null
                                             }
                                             """)
@@ -431,17 +439,26 @@ public class RuleController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Validation failure (missing or invalid window)",
+                    description = "Bean validation (a missing field; field detail in `data`), or BAD_DATES "
+                            + "when `endsAt` is before `startsAt`.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Validation error", value = """
+                            examples = {
+                                    @ExampleObject(name = "Validation error", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "endsAt": "must not be null" }
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Window ends before it starts", value = """
+                                    {
+                                      "code": "BAD_DATES",
                                       "message": "endsAt must be after startsAt",
                                       "data": null
                                     }
-                                    """)
+                                    """)}
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(

@@ -692,8 +692,11 @@ public class Dtos {
             String toPhone,
             @Schema(example = "250.0000", description = "Points to transfer.")
             @Positive BigDecimal points,
-            @Schema(example = "Birthday gift", nullable = true)
-            @Size(max = 1000) String reason
+            @Schema(example = "Birthday gift", nullable = true, maxLength = 100,
+                    description = "Optional note, at most 100 characters (2026-12-14: it is stored as the "
+                            + "reference of both ledger rows, which hold 100). Longer is 400 Validation failed, "
+                            + "`data.reason`.")
+            @Size(max = 100) String reason
     ) {}
 
     // merchantId from JWT (SHOP_ADMIN) or request body (MERCHANT_ADMIN); see CallerDetails.resolveMerchantId.
@@ -1190,7 +1193,40 @@ public class Dtos {
                                                   + "their own customer session, see a partner voucher's whole "
                                                   + "code; everyone else gets neither. Absent from every other "
                                                   + "response.")
-                                  String codeLast4) {
+                                  String codeLast4,
+                                  // 2026-12-14. Appended last; absent from the JSON unless set.
+                                  @com.fasterxml.jackson.annotation.JsonInclude(
+                                          com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                  @Schema(example = "PARTNER", nullable = true, allowableValues = {"PARTNER"},
+                                          description = "PARTNER — this voucher is spent only through the partner "
+                                                  + "service it was bought on, never at a till or in this app: "
+                                                  + "show it without a redeem button. An in-app redeem of it by "
+                                                  + "its holder answers 409 PARTNER_VOUCHER. Set only for the "
+                                                  + "callers who see a partner voucher's whole code (its holder on "
+                                                  + "their own customer session, and SUPER_ADMIN); absent on every "
+                                                  + "other voucher and for every other caller, tills included.")
+                                  String redeemableIn) {
+
+        /** The component list before {@code redeemableIn} — kept so callers
+         *  built against it compile; an ordinary voucher (null). */
+        public VoucherResponse(UUID id, String code, String status, String voucherType,
+                               UUID merchantId, UUID shopId, UUID batchId, String campaignSource,
+                               UUID assignedUserId, String assigneePhone, String assigneeName,
+                               String senderName, String senderPhone,
+                               UUID issuerUserId, String issuerPhone, String issuerEmail,
+                               int usesRemaining, BigDecimal value, String currency, BigDecimal baseValue,
+                               Instant issuedAt, Instant deliveredAt, Instant viewedAt,
+                               Instant redeemedAt, Instant transferredAt, Instant expiresAt,
+                               UUID transferredFromUserId, String transferredFromPhone,
+                               BigDecimal remainingBalance, UUID tenantId, String redeemScope,
+                               String codeLast4) {
+            this(id, code, status, voucherType, merchantId, shopId, batchId, campaignSource,
+                    assignedUserId, assigneePhone, assigneeName, senderName, senderPhone,
+                    issuerUserId, issuerPhone, issuerEmail, usesRemaining, value, currency, baseValue,
+                    issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
+                    transferredFromUserId, transferredFromPhone, remainingBalance, tenantId, redeemScope,
+                    codeLast4, null);
+        }
 
         /** The component list before {@code codeLast4} — kept so callers built
          *  against it compile; no last 4 (null). */
@@ -1282,7 +1318,7 @@ public class Dtos {
                     usesRemaining, value, currency, baseValue,
                     issuedAt, deliveredAt, viewedAt, redeemedAt, transferredAt, expiresAt,
                     transferredFromUserId, transferredFromPhone, remainingBalance, tenantId,
-                    redeemScope, newCodeLast4);
+                    redeemScope, newCodeLast4, redeemableIn);
         }
     }
 
@@ -1304,8 +1340,10 @@ public class Dtos {
                     description = "Recipient's phone number. If no LoyaltyUser exists, a PENDING one is "
                                 + "created — the voucher becomes redeemable once they register.")
             String toPhone,
-            @Schema(example = "Passing this on to my sister", nullable = true,
-                    description = "Optional note, recorded as the recipient's assignee name context.")
+            @Schema(example = "Passing this on to my sister", nullable = true, maxLength = 200,
+                    description = "Optional, at most 200 characters. Accepted for compatibility and NOT "
+                            + "stored or sent anywhere: the recipient's message and the voucher do not carry "
+                            + "it. Don't promise the sender it reaches anyone.")
             @Size(max = 200) String note
     ) {}
 
@@ -1455,7 +1493,9 @@ public class Dtos {
             BigDecimal amount,
             @Schema(example = "USD", nullable = true, description = "ISO 4217 currency code; defaults to the cell's configured currency (innbucks.currency) when omitted — never to the merchant's. Must be in the cell's supported-currency allowlist or the issue is refused with UNSUPPORTED_CURRENCY.")
             String currency,
-            @Schema(example = "300", nullable = true, description = "Token TTL in seconds. Defaults to 300 (5 minutes).")
+            @Schema(example = "300", nullable = true, description = "Token TTL in seconds. Defaults to the cell's "
+                    + "`loyalty.qr.ttl-seconds` (300, 5 minutes). A value under 30 is raised to 30, never refused. "
+                    + "No maximum is enforced; keep it short, since a merchant QR can be scanned until it expires.")
             Integer ttlSeconds
     ) {}
 
@@ -1469,8 +1509,13 @@ public class Dtos {
             @Schema(example = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
                     description = "HMAC-SHA256 signature from the QR payload.")
             @NotBlank String signature,
-            @Schema(example = "11111111-2222-3333-4444-555555555555", description = "Loyalty user ID of the customer scanning the QR.")
-            @NotNull UUID userId,
+            @Schema(example = "11111111-2222-3333-4444-555555555555", nullable = true,
+                    description = "Optional on a customer session: leave it out and the account is the one on "
+                            + "the session's own phone in this QR's loyalty program, created on the first scan "
+                            + "if the customer has never used that program (2026-12-14). When sent it must be "
+                            + "the caller's own account (403 NOT_WALLET_OWNER otherwise). Required for any "
+                            + "other session (400 Validation failed, `data.userId`).")
+            UUID userId,
             @Schema(example = "POS-20260504-0042", nullable = true,
                     description = "Your own note for this scan. It is stored as `C:<your loyalty user id>:<value>` "
                             + "(over 61 characters, `C:<id>:#` and its SHA-256), never as the merchant's "

@@ -1034,8 +1034,9 @@ held; item 7 was still broken after FC-77 (below).
    count was keyed by the caller-chosen `deviceFingerprint`; it is now keyed by
    the caller's proven phone ("Security hardening batch" below). The block only ever
    lands on the caller who presents the failing attempt, and unblock is
-   `POST /loyalty/users/{userId}/unblock`. The QR consume passes no fingerprint
-   and never blocks.
+   `POST /loyalty/users/{userId}/unblock`. The QR consume never blocks: since
+   2026-12-14 its unknown token is QR_NOT_FOUND, outside the counted set (it was
+   INVALID_CODE and counted until then, "Guide review fixes" below).
 
 **What tills see:** a 0-point burn is now `400 BAD_AMOUNT` instead of a free
 200; a BRAND voucher of another business of the tenant is `403 WRONG_MERCHANT`;
@@ -1219,14 +1220,18 @@ tickets). Each premise was checked against master (7afb1a9) first.
    - `caller_phone` = `CallerDetails.currentProvenPhone()` at the attempt (null
      for staff, POS keys, S2S and older rows). Every other column is unchanged:
      `user_id` stays the unvalidated claim, the fingerprint and IP stay evidence.
-   - **What counts:** a plain customer's VOUCHER-REDEEM refusals
-     (`FraudService.VELOCITY_REASONS`: INVALID_CODE … BLOCKED_USER), across
-     tenants (the phone is the person), in the window, under a transaction-scoped
-     advisory lock `fraud-caller:<phone>` taken before the row is written. The set
-     used to be selected by "a fingerprint was sent", which only the redeem sends,
-     so QR refusals still never block and the staff-only reasons never name a
-     plain customer. The block still lands only on the caller's account in the
-     attempt's tenant.
+   - **What counts:** a plain customer's refusals in
+     `FraudService.VELOCITY_REASONS`, across tenants (the phone is the person),
+     in the window, under a transaction-scoped advisory lock
+     `fraud-caller:<phone>` taken before the row is written. **Since 2026-12-14
+     the set is INVALID_CODE and NOT_ASSIGNEE only** (guessing, or someone
+     else's voucher; "Guide review fixes" below). It was every voucher-redeem
+     reason (INVALID_CODE … BLOCKED_USER), which blocked a customer retrying
+     their own spent or expired voucher; and a QR consume of an unknown token
+     was recorded as INVALID_CODE and counted too, so "QR refusals never block"
+     was not true until QR_NOT_FOUND (V80). QR refusals now never block, and the
+     staff-only reasons never name a plain customer. The block still lands only
+     on the caller's account in the attempt's tenant.
 4. **The partner registration shared-key mode is retired.** `auth-mode=key`
    (`X-Partner-Key`) let whoever held the key register ANY phone. No cell used it
    (`cell.zw.env` and `cell.example.env` say `assertion`; the live paths are the
@@ -4427,10 +4432,12 @@ merchant check. Owner's go, 2026-12-08.
   take no shop or merchant (`by-phone/{phone}/active`, `codes/{code}/viewed`,
   `redemption-rate`). **A new till endpoint that takes a shop or merchant from
   the URL or body goes through `requireTillShop` or `MerchantAuthz` too.**
-- **Not changed, stated:** the shop metadata reads (`GET /loyalty/shops`,
-  `/loyalty/shops/{id}`, `/loyalty/shops/merchant/{merchantId}`) still show a
-  merchant admin every shop of the tenant (names and addresses, no customer
-  data). Narrowing them is its own change.
+- **The shop metadata reads were narrowed afterwards, by FC-96 (2026-12-09):**
+  `GET /loyalty/shops` lists a merchant admin only its own business's shops, and
+  `GET /loyalty/shops/{id}` and `/loyalty/shops/by-merchant/{merchantId}` refuse
+  another business's shop or merchant with `403 NOT_MERCHANT_OWNER` ("Review
+  follow-ups", item 2). This line used to say they still showed every shop of the
+  tenant; that stopped being true with FC-96.
 - **Deploy:** loyalty-service alone, no migration. Before it, check
   `SELECT count(*) FROM merchants WHERE organization_id IS NULL;`: a merchant
   admin using the till at such a merchant's shop is refused from now on, as it
@@ -5831,6 +5838,118 @@ Nothing keeps a running total of its own, so a figure cannot drift from its rows
     metric, the append-only trigger, both statements, and the authorization.
   - `PartnerHoldingReconciliationTest` covers the arithmetic, the bank path and
     the job's switches.
+
+## Guide review fixes (2026-12-14)
+
+Found while writing the Super app and Foundry portal frontend guides; owner's go
+to fix them in one PR (2026-12-14). Each was checked against master (6e348c4)
+first. No Jira ticket.
+
+1. **The fraud hold counts only guessing and someone else's voucher**
+   (`FraudService.VELOCITY_REASONS` = INVALID_CODE, NOT_ASSIGNEE).
+   - A plain customer reaches the EXPIRED, ALREADY_REDEEMED (spent or revoked),
+     WRONG_MERCHANT and BLOCKED_USER refusals only for a voucher held on their
+     OWN proven phone (the holder check, NOT_ASSIGNEE, runs first in
+     `doRedeem`). Counting them blocked a customer who retried their own spent
+     voucher five times in a minute, and only support lifts a hold.
+     BAD_SIGNATURE is a fault in our stored row, not something a presenter can
+     produce. BLOCKED_DEVICE and USAGE_EXCEEDED are written by nothing.
+   - **A QR consume of an unknown token is QR_NOT_FOUND** (V80 widens
+     `chk_fraud_attempts_reason`), never INVALID_CODE: the QR token is 192 random
+     bits, nothing to guess. Every QR refusal is recorded and never counted.
+   - Every refusal is still RECORDED (`fraud_attempts`, `loyalty.fraud.rejected`,
+     `caller_phone`); only the count that blocks is narrowed. Rows written as
+     INVALID_CODE by a QR consume before V80 keep that value.
+2. **`QrConsumeRequest.userId` is optional for a plain customer.** Left out,
+   the recipient is the account on the caller's PROVEN phone in the QR's tenant;
+   a customer who never used the program had none and could not scan its QR.
+   It is looked up first (no write), and created only once the token has
+   verified (tenant, signature, unused, live), through `findOrCreatePending`
+   (`lockPhoneForCreate`, PENDING unless the phone is registered, the phone's one
+   global wallet), with the QR's merchant (a transfer QR: the sender's) as where
+   it was enrolled. Lock order: the QR row, then the phone's create lock. The
+   earn is any earn to a PENDING account: it accrues, spending waits for
+   registration. A `userId` that is sent is checked exactly as before
+   (`require` + `requireCallerOwns`). A caller that proves no phone (staff,
+   mixed tokens) and sends none gets the old bean-validation answer, `400
+   "Validation failed"`, `data.userId: "must not be null"`, before the tenant is
+   resolved (`QrService.userIdRequired`).
+3. **Partner vouchers in the app.** `VoucherResponse.redeemableIn` (appended
+   last, `NON_NULL`) is `"PARTNER"` on a partner voucher for exactly the callers
+   who see its whole code (its holder on their own customer session, and
+   SUPER_ADMIN; the mapper's `codeWithheld` decides both), and absent for
+   everyone else, tills included, and on every ordinary voucher. It names no
+   partner. **The holder's in-app redeem of it is `409 PARTNER_VOUCHER`** "This
+   voucher can only be used through the partner service it was bought on, not
+   here." (`AccessPolicy.holdsPartnerVoucher`: a plain customer whose proven
+   phone matches the stored holder in any spelling, as `seesPartnerCode`
+   compares). Not recorded as fraud evidence, not a `VoucherCodeGuessException`,
+   so no guess and no hold. Checked after the tenant match and before the
+   partner branch; anyone else (another customer, a till, a till token carrying
+   the holder's number, a mixed token) still gets the counted unknown-code 404.
+   The public staging surface acts as the holder (`asCustomer`), so it answers
+   the 409 too, as the app would.
+4. **A points transfer note is at most 100 characters** (`TransferRequest.reason`
+   and the public test twin, `@Size(max = 100)`): it is stored as the reference
+   of both ledger rows, `loyalty_transactions.reference` VARCHAR(100). Over 100
+   used to pass validation and fail at the INSERT (a 409 from the integrity
+   handler). The column is not widened.
+5. **The voucher transfer `note` is not stored anywhere**, and there is no
+   transfer record to keep it in (the transfer rewrites the voucher row; the
+   messages are fixed copy), so no migration was added for it: the schema now
+   says it is accepted and not stored.
+6. **Swagger only** (no behaviour change): the generic 403 body on
+   `/loyalty/session/exchange` and the partner admin; `redeemScope` on
+   `/me/vouchers`; the QR consume example (`currency`, `baseAmount`, the real
+   `C:<id>:<ref>` reference); `balanceAfter: null` on `/users/{id}/transactions`;
+   QR issue's 403 `CROSS_TENANT` for another program's USER `sourceId`; the
+   partner registration 404 now reads "Partner registration is not enabled on
+   this deployment." (built without `notFound`, which appended " not found");
+   "tenant not found" / "rule not found"; the bean-validation shape on shop,
+   rule and campaign examples (and campaign's `BAD_DATES`); redemption rate's
+   `NO_REDEMPTION_RATE`, the validation 400 (BAD_RATE is unreachable through
+   validation) and the generic 403; rule deactivate (`endsAt` unchanged,
+   `CROSS_TENANT`); always-present keys added to VoucherResponse,
+   MerchantResponse, ExchangeRateResponse and TenantResponse examples; the
+   adjust 403s (`ADJUSTMENT_LIMIT_EXCEEDED`, `ADJUSTMENT_DAILY_LIMIT_EXCEEDED`);
+   PublicTestController's stale MULTI_USE and authenticated-twin text; QR
+   `ttlSeconds` documented (under 30 is raised to 30, no maximum: the Foundry
+   till screens' merchant QRs may send any value, so no cap was added).
+   **Checked and left:** the till guest-checkout doc is right (a missing
+   `reference` gets a server-generated `SHOP-<uuid>`; REFERENCE_REQUIRED is the
+   earn endpoint's), and the invoice `CROSS_TENANT` examples already match the
+   code (generate: "merchant belongs to a different tenant", pay: "wrong
+   tenant", the list answers another program's merchant with the 404).
+
+**What clients notice:** the Super app: a partner voucher carries
+`redeemableIn: "PARTNER"`, its in-app redeem is `409 PARTNER_VOUCHER`, QR
+consume no longer needs `userId`, a transfer note over 100 characters is a 400
+`data.reason`, and a customer is no longer fraud-held for retrying their own
+voucher or for stale QR scans. The Foundry portal: SUPER_ADMIN sees
+`redeemableIn` too; the fraud feed shows `QR_NOT_FOUND` for new unknown-QR
+rows; Swagger corrections. Tills: nothing (`PosGuideV26ShapeTest` and
+`PosGuideV26ContractIT` unchanged; a till's voucher list gains no key, its
+refusals keep their codes).
+
+**Rules not to break:** a new refusal reason joins `VELOCITY_REASONS` only if it
+means guessing or another person's voucher; the QR consume never records a
+counted reason; an account is created for a QR scan only after the QR verifies,
+only for the PROVEN phone, and only through `findOrCreatePending`;
+`redeemableIn` follows the code's visibility, never wider; a partner voucher
+still answers the unknown code to everyone but its holder.
+
+**Deploy:** loyalty-service alone. V80 rewrites one CHECK on `fraud_attempts`
+(a brief lock; quiet time). **Rollback:** the old image cannot read a
+`QR_NOT_FOUND` row (the fraud feed would fail on it), so before `set image`
+back run `UPDATE fraud_attempts SET reason = 'INVALID_CODE' WHERE reason =
+'QR_NOT_FOUND';` (the CHECK accepts both). Rollback reopens the holes.
+
+Pinned by `FraudVelocityCountsOnlyGuessingTest`, `PartnerVoucherInAppRedeemTest`,
+`PartnerVoucherRedeemableInTest`, `GuideReviewFixesIT` (Postgres: the QR account
+creation, its race, QR_NOT_FOUND under V80, the own-voucher and guessing counts,
+the 100-character note), `FraudReasonCheckConstraintTest`, and the updated
+`QrConsumeEvidenceAfterTransactionTest` and `PointsAbuseRacesIT` (both pinned
+the old INVALID_CODE reason for an unknown QR token).
 
 ## Customer support (`/loyalty/support/**`, V55)
 

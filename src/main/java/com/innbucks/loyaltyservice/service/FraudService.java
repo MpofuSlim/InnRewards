@@ -25,24 +25,31 @@ public class FraudService {
     private final com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics;
 
     /**
-     * The refusals the velocity auto-block counts: those of a VOUCHER REDEEM,
-     * the code-guessing surface it was built for (security hardening batch,
-     * 2026-12-09). They used to be selected by "a device fingerprint was sent",
-     * which only the redeem sends; naming them keeps the same set without
-     * letting a caller opt out by leaving the fingerprint off. The QR reasons
-     * stay out (a customer's refused QR consume never blocked, and still does
-     * not), and the staff-only reasons can never name a plain customer anyway.
+     * The refusals the velocity auto-block counts: only those that look like
+     * GUESSING codes or USING SOMEONE ELSE'S voucher (2026-12-14).
+     * <ul>
+     *   <li>{@code INVALID_CODE}: a voucher redeem of a code that does not exist
+     *       here (or a partner voucher presented in the app by someone who is
+     *       not its holder, which answers exactly like an unknown code);</li>
+     *   <li>{@code NOT_ASSIGNEE}: a voucher redeem of a voucher held by someone
+     *       else (or of holder-less bulk stock).</li>
+     * </ul>
+     *
+     * <p><b>Everything else is still RECORDED, never counted.</b> A plain
+     * customer reaches the expiry, revoked, spent, wrong-shop and blocked-holder
+     * refusals only for a voucher held on their OWN proven phone: the holder
+     * check ({@code NOT_ASSIGNEE}) runs before them. Counting them let a customer
+     * who retried a spent voucher five times in a minute block their own account,
+     * which only support can lift. {@code BAD_SIGNATURE} is a fault in the stored
+     * row, never something the presenter can produce. Every QR consume refusal
+     * stays out (a QR's unknown token is {@code QR_NOT_FOUND}, its own reason,
+     * since 2026-12-14: it used to be recorded as {@code INVALID_CODE} and
+     * counted like a guessed voucher code). The staff-only reasons can never name
+     * a plain customer anyway.
      */
     static final java.util.Set<FraudAttempt.Reason> VELOCITY_REASONS = java.util.EnumSet.of(
             FraudAttempt.Reason.INVALID_CODE,
-            FraudAttempt.Reason.BAD_SIGNATURE,
-            FraudAttempt.Reason.EXPIRED,
-            FraudAttempt.Reason.ALREADY_REDEEMED,
-            FraudAttempt.Reason.USAGE_EXCEEDED,
-            FraudAttempt.Reason.WRONG_MERCHANT,
-            FraudAttempt.Reason.NOT_ASSIGNEE,
-            FraudAttempt.Reason.BLOCKED_DEVICE,
-            FraudAttempt.Reason.BLOCKED_USER);
+            FraudAttempt.Reason.NOT_ASSIGNEE);
 
     public FraudService(FraudAttemptRepository fraud,
                         LoyaltyUserRepository users,

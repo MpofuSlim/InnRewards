@@ -94,7 +94,7 @@ class QrConsumeEvidenceAfterTransactionTest {
                 .isInstanceOf(LoyaltyException.class);
 
         verify(fraud).record(eq(TENANT), eq(userId), any(), any(),
-                eq(FraudAttempt.Reason.INVALID_CODE), eq("qr token not found"), any(), any());
+                eq(FraudAttempt.Reason.QR_NOT_FOUND), eq("qr token not found"), any(), any());
         assertThat(txManager.begun.get()).as("the consume ran in a transaction").isEqualTo(1);
         assertThat(openWhenRecorded).as("no connection held while the evidence is written").containsExactly(0);
         assertThat(txActiveWhenRecorded).containsExactly(false);

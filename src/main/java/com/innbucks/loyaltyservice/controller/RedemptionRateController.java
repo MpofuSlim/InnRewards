@@ -77,20 +77,31 @@ public class RedemptionRateController {
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
-                    description = "Non-positive rate",
+                    description = "Bean validation (field detail in `data`): `pointsPerUnit` missing, zero or "
+                            + "negative, or `note` over 500 characters. The service's own guard on a "
+                            + "non-positive rate (BAD_RATE) is only reached by a caller that bypasses "
+                            + "validation.",
                     content = @Content(mediaType = "application/json",
-                            examples = @ExampleObject(value = """
+                            examples = {
+                                    @ExampleObject(name = "Non-positive rate", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "pointsPerUnit": "must be greater than 0" }
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Service guard (not reachable through validation)", value = """
+                                    {
+                                      "code": "BAD_RATE",
                                       "message": "pointsPerUnit must be greater than zero — a zero or negative rate would make points free or invert their value.",
                                       "data": null
                                     }
-                                    """))),
+                                    """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
                     description = "Caller is not a SUPER_ADMIN",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = """
-                                    { "code": "403 FORBIDDEN", "message": "Access is denied", "data": null }
+                                    { "code": "403 FORBIDDEN", "message": "You don't have permission to do that.", "data": null }
                                     """)))
     })
     @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
@@ -133,7 +144,7 @@ public class RedemptionRateController {
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = """
                                     {
-                                      "code": "400 BAD_REQUEST",
+                                      "code": "NO_REDEMPTION_RATE",
                                       "message": "No redemption rate is configured for EUR. A platform administrator must set one before points can be redeemed in this currency.",
                                       "data": null
                                     }

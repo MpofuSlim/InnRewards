@@ -286,7 +286,7 @@ public class PublicTestController {
                     An unknown phone returns an empty page, not a 404 — to a caller holding only a phone \
                     number, "not a customer" and "no activity yet" are deliberately the same answer.
 
-                    **Authenticated equivalent:** `GET /loyalty/users/{id}/transactions`.""")
+                    **Authenticated equivalent:** `GET /loyalty/users/me/transactions` (the caller's own                     statement, from their session; no account id).""")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Statement retrieved"),
@@ -311,9 +311,10 @@ public class PublicTestController {
                     Vouchers in an active state (ISSUED / VIEWED / PARTIALLY_USED) held by \
                     the phone, across every tenant.
 
-                    `value` is always a money amount in `currency` (V45 — value types are retired; \
-                    `voucherType` is SINGLE_USE or MULTI_USE). Both are a snapshot frozen at \
-                    issuance, so render what the voucher carries.
+                    `value` is always a money amount in `currency` (V45 — value types are retired). \
+                    `voucherType` is SINGLE_USE on every voucher issued today: MULTI_USE is retired, and \
+                    only legacy rows still carry it. What is left to spend is `remainingBalance` (V61). \
+                    Both are a snapshot frozen at issuance, so render what the voucher carries.
 
                     **Authenticated equivalent:** \
                     `GET /loyalty/vouchers/users/by-phone/{phoneNumber}/active` (which is scoped to the \
@@ -802,8 +803,10 @@ public class PublicTestController {
             @io.swagger.v3.oas.annotations.media.Schema(example = "250.0000")
             @jakarta.validation.constraints.NotNull
             @jakarta.validation.constraints.Positive BigDecimal points,
-            @io.swagger.v3.oas.annotations.media.Schema(example = "Birthday gift", nullable = true)
-            @jakarta.validation.constraints.Size(max = 1000) String reason) {}
+            @io.swagger.v3.oas.annotations.media.Schema(example = "Birthday gift", nullable = true, maxLength = 100,
+                    description = "Optional note, at most 100 characters: it is stored as the transfer's "
+                            + "reference, which holds 100.")
+            @jakarta.validation.constraints.Size(max = 100) String reason) {}
 
     public record PublicRedeemPointsRequest(
             @io.swagger.v3.oas.annotations.media.Schema(example = "500.0000")
@@ -822,7 +825,8 @@ public class PublicTestController {
     public record PublicVoucherTransferRequest(
             @io.swagger.v3.oas.annotations.media.Schema(example = "+263772222222")
             @jakarta.validation.constraints.NotBlank String toPhone,
-            @io.swagger.v3.oas.annotations.media.Schema(example = "Passing this on", nullable = true)
+            @io.swagger.v3.oas.annotations.media.Schema(example = "Passing this on", nullable = true,
+                    description = "Optional, at most 200 characters. Accepted and not stored or sent anywhere.")
             @jakarta.validation.constraints.Size(max = 200) String note) {}
 
     public record PublicRedeemVoucherRequest(

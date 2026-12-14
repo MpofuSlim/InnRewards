@@ -118,8 +118,8 @@ public class ShopController {
                             examples = @ExampleObject(name = "Validation error", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
-                                      "message": "merchantId: must not be null",
-                                      "data": null
+                                      "message": "Validation failed",
+                                      "data": { "merchantId": "must not be null" }
                                     }
                                     """)
                     )
@@ -432,8 +432,8 @@ public class ShopController {
                             examples = @ExampleObject(name = "Missing field", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
-                                      "message": "name: must not be blank",
-                                      "data": null
+                                      "message": "Validation failed",
+                                      "data": { "name": "must not be blank" }
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",

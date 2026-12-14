@@ -245,7 +245,9 @@ public class VoucherPurchaseController {
                                           "expiresAt": "2027-09-17T19:52:10Z",
                                           "transferredFromUserId": null,
                                           "transferredFromPhone": null,
-                                          "remainingBalance": 5.0000
+                                          "remainingBalance": 5.0000,
+                                          "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "redeemScope": "MERCHANT"
                                         }
                                       }
                                     }
@@ -293,7 +295,9 @@ public class VoucherPurchaseController {
                                           "expiresAt": "2027-09-17T19:52:10Z",
                                           "transferredFromUserId": null,
                                           "transferredFromPhone": null,
-                                          "remainingBalance": 5.0000
+                                          "remainingBalance": 5.0000,
+                                          "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "redeemScope": "MERCHANT"
                                         }
                                       }
                                     }
@@ -376,7 +380,9 @@ public class VoucherPurchaseController {
                                           "expiresAt": "2027-09-17T19:55:00Z",
                                           "transferredFromUserId": null,
                                           "transferredFromPhone": null,
-                                          "remainingBalance": 5.0000
+                                          "remainingBalance": 5.0000,
+                                          "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "redeemScope": "MERCHANT"
                                         },
                                         "electronicPaymentUntil": null,
                                         "cardApprovalCode": null
@@ -548,7 +554,9 @@ public class VoucherPurchaseController {
                                           "expiresAt": "2027-09-17T19:55:00Z",
                                           "transferredFromUserId": null,
                                           "transferredFromPhone": null,
-                                          "remainingBalance": 5.0000
+                                          "remainingBalance": 5.0000,
+                                          "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "redeemScope": "MERCHANT"
                                         },
                                         "electronicPaymentUntil": null,
                                         "cardApprovalCode": "A1B2C3"

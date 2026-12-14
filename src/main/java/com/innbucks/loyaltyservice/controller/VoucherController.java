@@ -128,7 +128,9 @@ public class VoucherController {
                                         "expiresAt": "2026-10-17T10:30:00Z",
                                         "transferredFromUserId": null,
                                         "transferredFromPhone": null,
-                                        "remainingBalance": 5.0000
+                                        "remainingBalance": 5.0000,
+                                        "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                        "redeemScope": "MERCHANT"
                                       }
                                     }
                                     """)
@@ -265,7 +267,9 @@ public class VoucherController {
                                           "expiresAt": "2026-06-03T10:30:00Z",
                                           "transferredFromUserId": null,
                                           "transferredFromPhone": null,
-                                          "remainingBalance": 5.0000
+                                          "remainingBalance": 5.0000,
+                                          "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "redeemScope": "MERCHANT"
                                         },
                                         {
                                           "id": "d2c8f0a1-0123-4567-1234-567890123456",
@@ -296,7 +300,9 @@ public class VoucherController {
                                           "expiresAt": "2026-06-03T10:30:00Z",
                                           "transferredFromUserId": null,
                                           "transferredFromPhone": null,
-                                          "remainingBalance": 5.0000
+                                          "remainingBalance": 5.0000,
+                                          "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "redeemScope": "MERCHANT"
                                         }
                                       ]
                                     }
@@ -387,12 +393,14 @@ public class VoucherController {
                           "id>:<reference>` (a value over 61 characters as `C:<id>:#` and its SHA-256), so it " +
                           "never claims a till's receipt number. Their own retry still replays, and the response " +
                           "echoes the reference they sent.\n\n" +
-                          "Failed attempts are recorded in `fraud_attempts`. When the velocity threshold is " +
-                          "exceeded FraudService may auto-block the ACCOUNT OF THE AUTHENTICATED CALLER — " +
-                          "never the `userId` sent in the body, which is recorded as a claim only. A " +
-                          "staff-operated or service-to-service call blocks nobody: the velocity signal is " +
-                          "keyed by device, and at a till the device is the shop's while the person " +
-                          "presenting codes is a customer.\n\n" +
+                          "Failed attempts are recorded in `fraud_attempts`. A customer whose own session " +
+                          "presents 5 unknown codes, or vouchers held by someone else, within the fraud window " +
+                          "has THEIR OWN account in this program auto-blocked (only support or a SUPER_ADMIN " +
+                          "lifts it) — never the `userId` sent in the body, which is recorded as a claim only. " +
+                          "Refusals of the customer's own voucher (expired, revoked, spent, wrong shop, " +
+                          "partial use, a blocked holder) are recorded and never count toward that block " +
+                          "(2026-12-14). A staff-operated or service-to-service call blocks nobody: at a till " +
+                          "the token is the shop's while the person presenting codes is a customer.\n\n" +
                           "**Guessing lockout:** 5 unknown codes (404) or someone else's code " +
                           "(403 `NOT_VOUCHER_OWNER`) within one minute locks the caller out of voucher " +
                           "redemption for 30 minutes (429 `VOUCHER_ATTEMPTS_LOCKED`). Keyed on the " +
@@ -594,11 +602,22 @@ public class VoucherController {
                             + "names a successful use of a DIFFERENT voucher at this merchant, or a use of this "
                             + "voucher that a customer or another shop's till made: nothing is spent, use a new "
                             + "reference — a till's retry of its OWN use, under another key or login of the same "
-                            + "shop included, is a 200 replay, never this).",
+                            + "shop included, is a 200 replay, never this); or PARTNER_VOUCHER (2026-12-14: "
+                            + "the voucher's holder, on their own customer session, redeeming a voucher bought "
+                            + "through a partner service, which is spent only there; not recorded as fraud "
+                            + "evidence, not a counted guess. Anyone else presenting a partner voucher gets the "
+                            + "unknown-code 404, as before).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
+                                    @ExampleObject(name = "Partner voucher, redeemed in the app by its holder", value = """
+                                            {
+                                              "code": "PARTNER_VOUCHER",
+                                              "message": "This voucher can only be used through the partner service it was bought on, not here.",
+                                              "data": null
+                                            }
+                                            """),
                                     @ExampleObject(name = "Already redeemed", value = """
                                             {
                                               "code": "ALREADY_REDEEMED",
@@ -790,7 +809,9 @@ public class VoucherController {
                                         "expiresAt": "2027-08-20T09:00:00Z",
                                         "transferredFromUserId": "44444444-4444-4444-4444-444444444444",
                                         "transferredFromPhone": "+263779999888",
-                                        "remainingBalance": 10.0000
+                                        "remainingBalance": 10.0000,
+                                        "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                        "redeemScope": "MERCHANT"
                                       }
                                     }
                                     """)
@@ -1118,7 +1139,9 @@ public class VoucherController {
                                             "expiresAt": "2026-06-03T10:30:00Z",
                                             "transferredFromUserId": null,
                                             "transferredFromPhone": null,
-                                            "remainingBalance": 5.0000
+                                            "remainingBalance": 5.0000,
+                                            "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                            "redeemScope": "MERCHANT"
                                           }
                                         ],
                                         "page": 0,
@@ -1276,7 +1299,9 @@ public class VoucherController {
                                             "expiresAt": "2026-06-03T10:30:00Z",
                                             "transferredFromUserId": null,
                                             "transferredFromPhone": null,
-                                            "remainingBalance": 5.0000
+                                            "remainingBalance": 5.0000,
+                                            "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                            "redeemScope": "MERCHANT"
                                           },
                                           {
                                             "id": "f4eab2c3-2345-6789-3456-789012345678",
@@ -1307,7 +1332,9 @@ public class VoucherController {
                                             "expiresAt": "2026-06-02T14:00:00Z",
                                             "transferredFromUserId": null,
                                             "transferredFromPhone": null,
-                                            "remainingBalance": 5.0000
+                                            "remainingBalance": 5.0000,
+                                            "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                            "redeemScope": "MERCHANT"
                                           }
                                         ],
                                         "page": 0,

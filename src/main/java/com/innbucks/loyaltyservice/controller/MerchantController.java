@@ -386,6 +386,9 @@ public class MerchantController {
                                             "status": "ACTIVE",
                                             "feeIssued":   { "type": "FIXED_PLUS_PERCENTAGE", "fixed": 0.30, "percentage": 2.5 },
                                             "feeRedeemed": { "type": "FIXED",                 "fixed": 0.10, "percentage": 0   },
+                                            "loyaltyRuleId": null,
+                                            "feeWaived": false,
+                                            "feeWaivedReason": null,
                                             "organizationId": "7b1e2c4d-9f3a-4e5b-8c6d-0a1b2c3d4e5f"
                                           },
                                           {
@@ -398,6 +401,9 @@ public class MerchantController {
                                             "status": "INACTIVE",
                                             "feeIssued":   { "type": "PERCENTAGE", "fixed": 0,    "percentage": 1.5 },
                                             "feeRedeemed": { "type": "PERCENTAGE", "fixed": 0,    "percentage": 1.0 },
+                                            "loyaltyRuleId": null,
+                                            "feeWaived": false,
+                                            "feeWaivedReason": null,
                                             "organizationId": "7b1e2c4d-9f3a-4e5b-8c6d-0a1b2c3d4e5f"
                                           }
                                         ],
@@ -447,6 +453,9 @@ public class MerchantController {
                                         "status": "ACTIVE",
                                         "feeIssued":   { "type": "FIXED_PLUS_PERCENTAGE", "fixed": 0.30, "percentage": 2.5 },
                                         "feeRedeemed": { "type": "FIXED",                 "fixed": 0.10, "percentage": 0   },
+                                        "loyaltyRuleId": null,
+                                        "feeWaived": false,
+                                        "feeWaivedReason": null,
                                         "organizationId": "7b1e2c4d-9f3a-4e5b-8c6d-0a1b2c3d4e5f"
                                       }
                                     }
@@ -502,6 +511,9 @@ public class MerchantController {
                                         "status": "INACTIVE",
                                         "feeIssued":   { "type": "FIXED_PLUS_PERCENTAGE", "fixed": 0.30, "percentage": 2.5 },
                                         "feeRedeemed": { "type": "FIXED",                 "fixed": 0.10, "percentage": 0   },
+                                        "loyaltyRuleId": null,
+                                        "feeWaived": false,
+                                        "feeWaivedReason": null,
                                         "organizationId": "7b1e2c4d-9f3a-4e5b-8c6d-0a1b2c3d4e5f"
                                       }
                                     }

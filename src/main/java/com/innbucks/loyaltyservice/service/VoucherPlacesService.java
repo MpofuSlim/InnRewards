@@ -31,9 +31,11 @@ import java.util.function.Supplier;
  * merchant of the voucher's program is put through
  * {@link VoucherService#acceptsAt}, the predicate the redeem's
  * {@code WRONG_MERCHANT} refusal asks, so a merchant listed here takes the
- * voucher and an active merchant left out refuses it. Listing only ACTIVE
- * merchants and shops is the one deliberate difference: the redeem does not
- * read a merchant's status, and the app must not send a customer to a closed one.
+ * voucher and an active merchant left out refuses it. Which merchants and shops
+ * are open is {@link VoucherService#takesVouchers}, the rule the redeem's
+ * {@code MERCHANT_INACTIVE} / {@code SHOP_INACTIVE} refusals ask (owner decision,
+ * 2026-12-14): a switched-off merchant or shop is neither listed nor accepted.
+ * The status queries below are a pre-filter; the predicate decides.
  *
  * <p><b>Only the holder reads it</b> ({@link AccessPolicy#holdsVoucher}): an
  * unknown voucher and another customer's are the same 404, so it is no
@@ -85,6 +87,7 @@ public class VoucherPlacesService {
         List<Merchant> active = merchants.findByTenantIdAndStatus(tenantId, Merchant.Status.ACTIVE);
         Supplier<Merchant> issuer = issuerOf(v, tenantId, active);
         List<Merchant> accepting = active.stream()
+                .filter(VoucherService::takesVouchers)
                 .filter(m -> VoucherService.acceptsAt(v, tenantId, m.getId(), () -> m, issuer))
                 .sorted(Comparator.comparing((Merchant m) -> m.getName() == null ? "" : m.getName().toLowerCase(Locale.ROOT))
                         .thenComparing(Merchant::getId))
@@ -99,7 +102,8 @@ public class VoucherPlacesService {
         if (!accepting.isEmpty()) {
             List<Shop> found = shops.findByTenantIdAndMerchantIdInAndStatus(tenantId,
                     accepting.stream().map(Merchant::getId).toList(), Shop.Status.ACTIVE,
-                    PageRequest.of(0, MAX_SHOPS + 1, Sort.by("name", "id")));
+                    PageRequest.of(0, MAX_SHOPS + 1, Sort.by("name", "id")))
+                    .stream().filter(VoucherService::takesVouchers).toList();
             if (found.size() > MAX_SHOPS) {
                 truncated = true;
                 found = found.subList(0, MAX_SHOPS);

@@ -558,8 +558,10 @@ public class PublicTestController {
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "400", description = "Expired (EXPIRED), a validation error, or an amount "
-                            + "with fractions of a cent (AMOUNT_PRECISION)"),
+                    responseCode = "400", description = "Expired (EXPIRED), a validation error, an amount "
+                            + "with fractions of a cent (AMOUNT_PRECISION), or the merchant has been switched "
+                            + "off (MERCHANT_INACTIVE, \"merchant is not active; no loyalty operations will run\"; "
+                            + "nothing spent, never counted)"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403", description = "Wrong merchant (WRONG_MERCHANT) or the holder's "
                             + "account state (USER_BLOCKED / USER_PENDING / USER_INACTIVE)"),

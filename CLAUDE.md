@@ -5987,10 +5987,37 @@ both keyed by the token's PROVEN phone through `MeController.requirePhone`
   only for a BRAND voucher away from its issuer, as before), and the list puts
   every ACTIVE merchant of the voucher's program through it. A merchant-less
   (legacy) voucher is pinned to none, as the redeem has always treated it. Change
-  the rule there and nowhere else. The one deliberate difference: the list shows
-  ACTIVE merchants only, while the redeem never reads a merchant's status (an
-  INACTIVE sibling of a BRAND voucher's business still accepts it at a till,
-  as before this change; whether it should is the owner's call).
+  the rule there and nowhere else.
+- **One definition of an open place: `VoucherService.takesVouchers`** (owner
+  decision, 2026-12-14: a voucher redeem at an INACTIVE merchant is refused).
+  A merchant, or a shop, takes vouchers only while ACTIVE. The list filters
+  merchants and shops through it (the status queries are only a pre-filter), and
+  the redeem refuses through `requireOpenForVouchers`:
+  - **the till's own shop** (the token's `shopId` pin; a customer, a merchant
+    admin and the public surface carry none) switched off: **`400 SHOP_INACTIVE`
+    "This shop isn't accepting purchases right now."**; else the **redeeming
+    merchant** switched off: **`400 MERCHANT_INACTIVE` "merchant is not active;
+    no loyalty operations will run"**. The till checkout's own codes and words
+    (`ShopCheckoutService`), shop first as there.
+  - **Order:** after every fact about the voucher (unknown code, partner, signature,
+    `NOT_VOUCHER_OWNER`, the reference REPLAY, EXPIRED, REVOKED,
+    ALREADY_REDEEMED) and BEFORE `WRONG_MERCHANT`, so a till of a switched-off
+    merchant learns that rather than "wrong merchant", and a retry of a use made
+    before the switch-off still replays it. Before saying a place is closed, the
+    caller must be entitled to redeem there (`requireMayRedeemAt`): staff naming a
+    merchant they do not administer still get `NOT_MERCHANT_OWNER`.
+  - **Never fraud evidence, never a counted guess, nothing spent, no REJECTED
+    row**: it is the shop's state, not the caller's guess.
+  - The merchant is read with `MerchantService.findInTenant` (never throws), so
+    an unknown or another tenant's merchant keeps its old answer.
+  - **Only the REDEEMING merchant is asked.** A BRAND voucher whose ISSUER is
+    switched off is still taken by its business's other, open merchants (the
+    value belongs to the business, and deactivation keeps unspent vouchers);
+    the list shows them, never the issuer.
+  - **Not on the partner API** (`partner != null`): a partner redeems only at
+    its own escrow merchant, governed by the partner link, and its sale
+    (`generate`) does not read the merchant's status, so refusing the redeem
+    alone would sell vouchers nobody can spend. Gating both is the owner's call.
 - **Holder only, one 404**: `AccessPolicy.holdsVoucher` (`@Decision`): the
   proven phone equals the resolved holder (`VoucherService.holderPhone`), exactly
   as the customer redeem compares, or, for a partner voucher, any stored spelling
@@ -6002,7 +6029,12 @@ both keyed by the token's PROVEN phone through `MeController.requirePhone`
 **Production:** two new paths, nothing else. The redeem refactor keeps every
 code, message, order and lookup (`BrandWideVoucherPostgresIT`, the POS guide
 tests and the whole suite pass unchanged). No gateway change: `/loyalty/**` is
-already routed by `loyalty-service-route`.
+already routed by `loyalty-service-route`. **The status rule (2026-12-14)
+changes one thing:** a voucher redeem at a switched-off merchant (any caller
+but a partner) or from a till of a switched-off shop, which used to succeed, is
+now the 400 above; active merchants and shops are unchanged. No migration; the
+redeem reads the merchant (served from the persistence context the authz read
+uses) and, for a till with a shop pin, one shop row.
 
 **Deploy:** loyalty-service alone, no migration, no config. Rollback is a clean
 `set image` (the two paths 404 again).
@@ -6013,7 +6045,12 @@ same query over the same window; no wallet created, no lock), `VoucherPlacesServ
 is one `acceptsAt` accepts), `VoucherPlacesPostgresIT` (real Postgres: every
 listed merchant redeems the voucher and every unlisted ACTIVE merchant of the
 program is refused `WRONG_MERCHANT`), `MeSpendInfoSecurityTest` (real chain and
-tokens) and `AuthorizationPolicyEnforcementTest`.
+tokens) and `AuthorizationPolicyEnforcementTest`; the status rule by
+`VoucherRedeemPlaceStatusTest` (each refusal, nothing spent, no fraud, staff
+who do not administer the merchant learn nothing, open places unchanged) and
+`VoucherPlacesPostgresIT` (every switched-off merchant is neither listed nor
+accepted, a switched-off issuer's BRAND voucher spends at its open siblings, a
+till of a switched-off shop is refused, a pre-switch-off use still replays).
 
 ## Customer support (`/loyalty/support/**`, V55)
 

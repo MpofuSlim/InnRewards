@@ -486,7 +486,13 @@ public class VoucherController {
                             + "a legacy 12-character code has no check digit, so its typos come back as a "
                             + "counted 404); AMOUNT_PRECISION — an `amount` with fractions of a cent; "
                             + "CURRENCY_MISMATCH — the `currency` sent is not the voucher's (`data.currency` "
-                            + "names the voucher's; nothing was spent); or "
+                            + "names the voucher's; nothing was spent); MERCHANT_INACTIVE — the redeeming "
+                            + "merchant has been switched off, or SHOP_INACTIVE — the till's own shop has "
+                            + "(owner decision, 2026-12-14: a switched-off merchant or shop takes no voucher, "
+                            + "as the Super app's \"where can I spend this?\" list shows; the same codes and "
+                            + "words as the till checkout; nothing is spent, it never counts toward the "
+                            + "lockout or the fraud block, and a retry of a use made before the switch-off "
+                            + "still replays it); or "
                             + "EXPIRED — past the voucher's expiresAt (whatever balance it had expires with it). Bean "
                             + "validation always answers `Validation failed` with the offending fields "
                             + "in `data`; the field name is never in `message`. On EXPIRED the voucher "
@@ -530,6 +536,20 @@ public class VoucherController {
                                               "code": "CURRENCY_MISMATCH",
                                               "message": "This voucher is in ZWG, not USD.",
                                               "data": { "currency": "ZWG" }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Merchant switched off", value = """
+                                            {
+                                              "code": "MERCHANT_INACTIVE",
+                                              "message": "merchant is not active; no loyalty operations will run",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "The till's shop switched off", value = """
+                                            {
+                                              "code": "SHOP_INACTIVE",
+                                              "message": "This shop isn't accepting purchases right now.",
+                                              "data": null
                                             }
                                             """),
                                     @ExampleObject(name = "Mistyped code", value = """

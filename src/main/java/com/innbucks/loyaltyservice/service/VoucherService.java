@@ -1600,6 +1600,21 @@ public class VoucherService {
             throw LoyaltyException.conflict("ALREADY_REDEEMED", "This voucher has already been fully redeemed.");
         }
 
+        // The PLACE must be open (owner decision, 2026-12-14): a merchant, or the
+        // till's own shop, that has been switched off takes no voucher, so the
+        // redeem agrees with the Super app's "where can I spend this?" list,
+        // which shows ACTIVE merchants and shops only. Checked here, after every
+        // fact about the voucher itself and the replay above (a till retrying a
+        // use made before the switch-off gets that use back), and BEFORE
+        // WRONG_MERCHANT, so a till of a switched-off merchant is told so rather
+        // than that the voucher is someone else's. Answered with the till
+        // checkout's own codes and words; never fraud evidence, never a counted
+        // guess (it is the shop's state, not the caller's guess), nothing spent.
+        // Not on the partner API: see requireOpenForVouchers.
+        if (partner == null) {
+            requireOpenForVouchers(tenantId, merchantId, staffCaller);
+        }
+
         // Brand scope (V72) applies to this path only. The acceptor is looked up
         // ONLY for a BRAND voucher presented away from its own merchant — the
         // rare case — so an ordinary redeem pays for no extra query. An ESCROW
@@ -1931,6 +1946,86 @@ public class VoucherService {
                 && !merchantId.equals(v.getMerchantId())
                 && sameBusinessAndNotEscrow(tenantId, v, acceptor, issuer);
         return usableAt(v, tenantId, merchantId, brandScopeAllowed);
+    }
+
+    /** Redeem refusal: the redeeming merchant is switched off. The till checkout's code and words. */
+    public static final String MERCHANT_INACTIVE = "MERCHANT_INACTIVE";
+    static final String MERCHANT_INACTIVE_MESSAGE = "merchant is not active; no loyalty operations will run";
+
+    /** Redeem refusal: the till's own shop is switched off. The till checkout's code and words. */
+    public static final String SHOP_INACTIVE = "SHOP_INACTIVE";
+    static final String SHOP_INACTIVE_MESSAGE = "This shop isn't accepting purchases right now.";
+
+    /**
+     * THE status half of where a voucher redeems (owner decision, 2026-12-14):
+     * a merchant takes vouchers only while ACTIVE. The redeem refuses a merchant
+     * this says no to ({@code MERCHANT_INACTIVE}), and the Super app's "where can
+     * I spend this?" list ({@link VoucherPlacesService}) lists only merchants it
+     * says yes to, so the two can never disagree. {@link #acceptsAt} is the
+     * other half: WHICH merchants of the program the voucher belongs at. Change
+     * the rule here and nowhere else.
+     *
+     * <p>Only the REDEEMING merchant is asked. A BRAND voucher's issuer being
+     * switched off does not stop its business's other, open merchants taking it:
+     * the value belongs to the business ({@link #sameBusinessAndNotEscrow}), and
+     * a merchant's deactivation keeps its unspent vouchers.
+     */
+    static boolean takesVouchers(Merchant m) {
+        return m.getStatus() == Merchant.Status.ACTIVE;
+    }
+
+    /** The shop half of {@link #takesVouchers(Merchant)}: a shop takes vouchers only while ACTIVE. */
+    static boolean takesVouchers(com.innbucks.loyaltyservice.entity.Shop s) {
+        return s.getStatus() == com.innbucks.loyaltyservice.entity.Shop.Status.ACTIVE;
+    }
+
+    /**
+     * Refuses a redeem at a switched-off place: the till's own shop (the token's
+     * shop pin, which a customer, a merchant admin and the public surface do not
+     * carry) with {@code SHOP_INACTIVE}, then the redeeming merchant with
+     * {@code MERCHANT_INACTIVE}, both 400 as at the till checkout. Shop first, as
+     * the checkout checks them.
+     *
+     * <p>Reads the merchant without throwing: an unknown or another tenant's
+     * merchant is left to the refusal that already answers it, so no existing
+     * answer moves. The read is the one {@link #requireMayRedeemAt} makes a few
+     * lines later, served from the same persistence context.
+     *
+     * <p>Before saying a place is closed, the caller must be entitled to redeem
+     * there ({@link #requireMayRedeemAt}): a staff caller naming a merchant it
+     * does not administer is refused {@code NOT_MERCHANT_OWNER} and learns
+     * nothing about that merchant's state.
+     *
+     * <p>Not called for the partner API. A partner redeems only at its own linked
+     * ESCROW merchant, which the partner link (its own switch) governs; its
+     * vouchers are already paid for and its sale ({@code generate}) does not
+     * read the merchant's status, so refusing here alone would let a partner sell
+     * a voucher nobody can spend. The partner API's answer for a switched-off
+     * merchant is the owner's call, with the sale and the redeem together.
+     */
+    private void requireOpenForVouchers(UUID tenantId, UUID merchantId, boolean staffCaller) {
+        UUID shopId = CallerDetails.currentShopId();
+        com.innbucks.loyaltyservice.entity.Shop shop = shopId == null || shops == null ? null
+                : shops.findById(shopId).filter(s -> tenantId.equals(s.getTenantId())).orElse(null);
+        boolean shopClosed = shop != null && !takesVouchers(shop);
+        boolean merchantClosed = !shopClosed && merchants.findInTenant(tenantId, merchantId)
+                .map(m -> !takesVouchers(m)).orElse(false);
+        if (!shopClosed && !merchantClosed) {
+            return;
+        }
+        requireMayRedeemAt(tenantId, merchantId, staffCaller);
+        if (shopClosed) {
+            throw LoyaltyException.badRequest(SHOP_INACTIVE, SHOP_INACTIVE_MESSAGE);
+        }
+        throw LoyaltyException.badRequest(MERCHANT_INACTIVE, MERCHANT_INACTIVE_MESSAGE);
+    }
+
+    private com.innbucks.loyaltyservice.repository.ShopRepository shops;
+
+    /** Setter-injected so a VoucherService built by hand in a unit test runs without it (no shop pin is read). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setShops(com.innbucks.loyaltyservice.repository.ShopRepository shops) {
+        this.shops = shops;
     }
 
     private void requireMayRedeemAt(UUID tenantId, UUID merchantId, boolean staffCaller) {

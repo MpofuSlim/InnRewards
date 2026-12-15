@@ -489,7 +489,10 @@ public class MerchantController {
     @PostMapping("/{id}/deactivate")
     @Operation(summary = "Deactivate a merchant",
             description = "Sets status to INACTIVE. Inactive merchants will reject earn-points transactions " +
-                          "with MERCHANT_INACTIVE. Existing wallets and unspent vouchers are preserved.")
+                          "with MERCHANT_INACTIVE, and voucher redeems with 400 MERCHANT_INACTIVE (2026-12-14), " +
+                          "and drop out of the Super app's \"where can I spend this voucher?\" list. Existing " +
+                          "wallets and unspent vouchers are preserved: a BRAND voucher it issued is still taken " +
+                          "by its business's other, active merchants.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",

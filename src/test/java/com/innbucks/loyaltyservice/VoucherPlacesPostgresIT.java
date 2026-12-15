@@ -42,7 +42,11 @@ import static org.mockito.Mockito.when;
  * real Postgres, and the property it exists for: <b>the list and the redeem
  * never disagree</b>. Every merchant listed redeems the voucher, and every
  * ACTIVE merchant of the program left out is refused {@code WRONG_MERCHANT},
- * because both ask {@code VoucherService.acceptsAt}.
+ * because both ask {@code VoucherService.acceptsAt}. And (owner decision,
+ * 2026-12-14) a switched-off merchant or shop is neither listed nor accepted:
+ * the redeem answers {@code MERCHANT_INACTIVE} / {@code SHOP_INACTIVE}, spends
+ * nothing and writes no fraud evidence, because both ask
+ * {@code VoucherService.takesVouchers}.
  *
  * <p>The redeems run as the fixture's SUPER_ADMIN, as in
  * {@code BrandWideVoucherPostgresIT}: the merchant scope check does not depend
@@ -68,6 +72,8 @@ class VoucherPlacesPostgresIT extends PostgresIntegrationTestBase {
     private UUID otherBusiness;
     private UUID escrow;
     private UUID closed;
+    private UUID westgate;
+    private UUID closedBranch;
     private UUID userId;
     private String phone;
 
@@ -90,8 +96,8 @@ class VoucherPlacesPostgresIT extends PostgresIntegrationTestBase {
         closed = merchant("Closed Sibling Where", business);
         jdbc.update("UPDATE merchants SET status = 'INACTIVE' WHERE id = ?", closed);
 
-        shop(chickenInn, "Chicken Inn Westgate", "ACTIVE");
-        shop(chickenInn, "Chicken Inn Closed Branch", "INACTIVE");
+        westgate = shop(chickenInn, "Chicken Inn Westgate", "ACTIVE");
+        closedBranch = shop(chickenInn, "Chicken Inn Closed Branch", "INACTIVE");
         shop(pizzaInn, "Pizza Inn Avondale", "ACTIVE");
 
         phone = "+26377" + (1000000 + (System.nanoTime() % 8999999));
@@ -108,10 +114,12 @@ class VoucherPlacesPostgresIT extends PostgresIntegrationTestBase {
         return id;
     }
 
-    private void shop(UUID merchantId, String name, String status) {
+    private UUID shop(UUID merchantId, String name, String status) {
+        UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO shops (id, tenant_id, merchant_id, name, address, status, created_at, updated_at) "
                         + "VALUES (?, ?, ?, ?, ?, ?, now(), now())",
-                UUID.randomUUID(), tenantId, merchantId, name, name + " road", status);
+                id, tenantId, merchantId, name, name + " road", status);
+        return id;
     }
 
     private Dtos.VoucherResponse issueAt(UUID merchant) {
@@ -121,9 +129,51 @@ class VoucherPlacesPostgresIT extends PostgresIntegrationTestBase {
     }
 
     private Dtos.RedemptionResponse redeemAt(UUID merchant, String code) {
+        return redeemAt(merchant, code, "ref-" + System.nanoTime());
+    }
+
+    private Dtos.RedemptionResponse redeemAt(UUID merchant, String code, String reference) {
         return voucherService.redeemIdempotent(tenantId, merchant,
                 new Dtos.RedeemVoucherRequest(merchant, code, userId, "TILL", "dev", "127.0.0.1",
-                        new BigDecimal("1.00"), "ref-" + System.nanoTime()));
+                        new BigDecimal("1.00"), reference));
+    }
+
+    /** A till of {@code shopId} at {@code merchant}: a SHOP_USER token pinned to both. */
+    private Dtos.RedemptionResponse redeemAtTill(UUID merchant, UUID shopId, String code) {
+        var previous = SecurityContextHolder.getContext().getAuthentication();
+        var auth = new UsernamePasswordAuthenticationToken("till@test.local", null,
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_USER")));
+        auth.setDetails(new CallerDetails(merchant, shopId, null, null));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        try {
+            return redeemAt(merchant, code);
+        } finally {
+            SecurityContextHolder.getContext().setAuthentication(previous);
+        }
+    }
+
+    private int fraudRows(String code) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM fraud_attempts WHERE voucher_code = ?",
+                Integer.class, code);
+        return n == null ? 0 : n;
+    }
+
+    private BigDecimal balanceOf(UUID voucherId) {
+        return voucherRepository.findById(voucherId).orElseThrow().getRemainingBalance();
+    }
+
+    /** A switched-off place: refused with its code, nothing spent, no fraud evidence. */
+    private void assertClosed(org.assertj.core.api.ThrowableAssert.ThrowingCallable redeem, Dtos.VoucherResponse v,
+                              String code) {
+        int fraudBefore = fraudRows(v.code());
+        BigDecimal balanceBefore = balanceOf(v.id());
+        assertThatThrownBy(redeem)
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getStatus().value()).isEqualTo(400);
+                    assertThat(e.getCode()).isEqualTo(code);
+                });
+        assertThat(balanceOf(v.id())).as("nothing spent").isEqualByComparingTo(balanceBefore);
+        assertThat(fraudRows(v.code())).as("no fraud evidence").isEqualTo(fraudBefore);
     }
 
     private Dtos.VoucherPlacesResponse placesAsHolder(UUID voucherId) {
@@ -144,12 +194,23 @@ class VoucherPlacesPostgresIT extends PostgresIntegrationTestBase {
                 UUID.class, tenantId);
     }
 
+    private List<UUID> inactiveMerchantsOfTheProgram() {
+        return jdbc.queryForList("SELECT id FROM merchants WHERE tenant_id = ? AND status <> 'ACTIVE'",
+                UUID.class, tenantId);
+    }
+
     private void assertTheListAndTheRedeemAgree(Dtos.VoucherResponse v) {
         Dtos.VoucherPlacesResponse places = placesAsHolder(v.id());
         List<UUID> listed = places.merchants().stream().map(Dtos.VoucherPlaceMerchant::merchantId).toList();
 
         List<UUID> unlisted = new ArrayList<>(activeMerchantsOfTheProgram());
         unlisted.removeAll(listed);
+        List<UUID> inactive = inactiveMerchantsOfTheProgram();
+        assertThat(inactive).as("the fixture has a switched-off merchant").isNotEmpty();
+        assertThat(listed).as("a switched-off merchant is never listed").doesNotContainAnyElementsOf(inactive);
+        for (UUID m : inactive) {
+            assertClosed(() -> redeemAt(m, v.code()), v, "MERCHANT_INACTIVE");
+        }
         for (UUID m : unlisted) {
             assertThatThrownBy(() -> redeemAt(m, v.code()))
                     .as("an active merchant left off the list refuses the voucher")
@@ -207,6 +268,43 @@ class VoucherPlacesPostgresIT extends PostgresIntegrationTestBase {
         assertThat(placesAsHolder(v.id()).merchants()).extracting(Dtos.VoucherPlaceMerchant::merchantId)
                 .containsExactly(chickenInn);
         assertTheListAndTheRedeemAgree(v);
+    }
+
+    @Test
+    void aBrandVoucherWhoseIssuerIsSwitchedOff_isTakenByTheOpenSiblingsOnly() {
+        Dtos.VoucherResponse v = issueAt(chickenInn);
+        jdbc.update("UPDATE merchants SET status = 'INACTIVE' WHERE id = ?", chickenInn);
+
+        assertThat(placesAsHolder(v.id()).merchants()).extracting(Dtos.VoucherPlaceMerchant::merchantId)
+                .containsExactly(pizzaInn);
+        assertTheListAndTheRedeemAgree(v);
+    }
+
+    @Test
+    void aTillOfASwitchedOffShop_isRefusedShopInactive_andItsShopIsNotListed() {
+        Dtos.VoucherResponse v = issueAt(chickenInn);
+
+        assertThat(placesAsHolder(v.id()).merchants().get(0).shops())
+                .extracting(Dtos.VoucherPlaceShop::shopId).containsExactly(westgate);
+        assertClosed(() -> redeemAtTill(chickenInn, closedBranch, v.code()), v, "SHOP_INACTIVE");
+        assertThat(redeemAtTill(chickenInn, westgate, v.code()).value())
+                .as("an open shop of the same merchant takes it")
+                .isEqualByComparingTo("1.00");
+    }
+
+    @Test
+    void aRetryOfAUseMadeBeforeTheSwitchOff_stillReplaysIt() {
+        Dtos.VoucherResponse v = issueAt(chickenInn);
+        String reference = "ref-replay-" + System.nanoTime();
+        Dtos.RedemptionResponse first = redeemAt(chickenInn, v.code(), reference);
+        jdbc.update("UPDATE merchants SET status = 'INACTIVE' WHERE id = ?", chickenInn);
+
+        Dtos.RedemptionResponse again = redeemAt(chickenInn, v.code(), reference);
+
+        assertThat(again.replayed()).isTrue();
+        assertThat(again.redemptionId()).isEqualTo(first.redemptionId());
+        assertThat(balanceOf(v.id())).isEqualByComparingTo("49.00");
+        assertClosed(() -> redeemAt(chickenInn, v.code()), v, "MERCHANT_INACTIVE");
     }
 
     @Test

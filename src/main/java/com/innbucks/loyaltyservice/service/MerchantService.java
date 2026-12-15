@@ -269,6 +269,19 @@ public class MerchantService {
         return m;
     }
 
+    /**
+     * The merchant when it exists in this tenant, else empty. Never throws: for a
+     * check that must leave the answer of an unknown or foreign merchant to the
+     * refusal that already gives it (the voucher redeem's status check,
+     * {@code VoucherService.requireOpenForVouchers}).
+     */
+    public java.util.Optional<Merchant> findInTenant(UUID tenantId, UUID merchantId) {
+        if (merchantId == null) {
+            return java.util.Optional.empty();
+        }
+        return merchants.findById(merchantId).filter(m -> m.getTenantId().equals(tenantId));
+    }
+
     public Dtos.MerchantResponse setActive(UUID tenantId, UUID merchantId, boolean active) {
         Merchant m = requireMerchant(tenantId, merchantId);
         m.setStatus(active ? Merchant.Status.ACTIVE : Merchant.Status.INACTIVE);

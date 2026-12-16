@@ -72,10 +72,15 @@ public class MeSpendInfoController {
                     has no count.
                     - `recipientRule` `LOCAL_MOBILE`: a `toPhone` recipient must be a mobile number of \
                     `recipientCountry`.
+                    - `maxPointsPerTransfer`, `maxPointsPerWindow`, `pointsTransferredInWindow`, \
+                    `pointsLeftInWindow`: present ONLY when this cell enforces the transfer value limits \
+                    (2026-12-16), and absent otherwise. A transfer above `maxPointsPerTransfer` is \
+                    `400 TRANSFER_ABOVE_MAXIMUM`; one above `pointsLeftInWindow` is \
+                    `429 TRANSFER_VALUE_LIMIT_REACHED`.
 
                     **Advisory.** The transfer is the authority: a transfer made elsewhere a moment ago may \
                     not be counted here yet, and the transfer's own refusal (`429 TRANSFER_LIMIT_REACHED`, \
-                    `400 TRANSFER_BELOW_MINIMUM`, …) always wins. A caller with no wallet yet has used 0. \
+                    `429 TRANSFER_VALUE_LIMIT_REACHED`, `400 TRANSFER_BELOW_MINIMUM`, …) always wins. A caller with no wallet yet has used 0. \
                     Read-only; no `X-Tenant-Id`; `Cache-Control: no-store`.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Transfer limits retrieved",
@@ -110,6 +115,25 @@ public class MeSpendInfoController {
                                                 "remainingInWindow": null,
                                                 "recipientRule": "LOCAL_MOBILE",
                                                 "recipientCountry": "ZW"
+                                              }
+                                            }"""),
+                                    @ExampleObject(name = "Value limits enforced on this cell", value = """
+                                            {
+                                              "code": "200 OK",
+                                              "message": "Transfer limits retrieved",
+                                              "data": {
+                                                "minPoints": 1,
+                                                "wholePointsOnly": true,
+                                                "maxPerWindow": 20,
+                                                "window": "PT24H",
+                                                "usedInWindow": 3,
+                                                "remainingInWindow": 17,
+                                                "recipientRule": "LOCAL_MOBILE",
+                                                "recipientCountry": "ZW",
+                                                "maxPointsPerTransfer": 50000,
+                                                "maxPointsPerWindow": 100000,
+                                                "pointsTransferredInWindow": 2500,
+                                                "pointsLeftInWindow": 97500
                                               }
                                             }""")})),
             @ApiResponse(responseCode = "400",

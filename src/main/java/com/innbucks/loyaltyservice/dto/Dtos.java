@@ -2014,7 +2014,42 @@ public class Dtos {
                     + "(400 RECIPIENT_NOT_LOCAL_MOBILE otherwise).")
             String recipientRule,
             @Schema(example = "ZW", description = "ISO 3166-1 alpha-2 country of this cell.")
-            String recipientCountry) {}
+            String recipientCountry,
+            // The value limits (2026-12-16) are shown only where the cell ENFORCES them.
+            // NON_NULL, so in watch or off mode the answer is byte for byte what it was.
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(example = "50000", nullable = true, description = "Present only when this cell enforces the "
+                    + "transfer value limits: the most one transfer may move, in whole points. Above it a "
+                    + "transfer is 400 TRANSFER_ABOVE_MAXIMUM. Absent otherwise.")
+            Long maxPointsPerTransfer,
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(example = "100000", nullable = true, description = "Present only when this cell enforces the "
+                    + "transfer value limits: the most the caller's wallet may send within `window`, across every "
+                    + "program. Absent otherwise.")
+            Long maxPointsPerWindow,
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(example = "2500", nullable = true, description = "Present only when this cell enforces the "
+                    + "transfer value limits: the points the caller's wallet sent within the window, summed "
+                    + "exactly as the transfer sums them. Absent otherwise.")
+            Long pointsTransferredInWindow,
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(example = "97500", nullable = true, description = "Present only when this cell enforces the "
+                    + "transfer value limits: maxPointsPerWindow - pointsTransferredInWindow, never below 0. A "
+                    + "transfer above it is 429 TRANSFER_VALUE_LIMIT_REACHED. Absent otherwise.")
+            Long pointsLeftInWindow) {
+
+        /** The answer without the value limits: what a cell that does not enforce them sends. */
+        public TransferLimitsResponse(long minPoints, boolean wholePointsOnly, Integer maxPerWindow, String window,
+                                      Long usedInWindow, Long remainingInWindow, String recipientRule,
+                                      String recipientCountry) {
+            this(minPoints, wholePointsOnly, maxPerWindow, window, usedInWindow, remainingInWindow, recipientRule,
+                    recipientCountry, null, null, null, null);
+        }
+    }
 
     /** {@code GET /loyalty/users/me/vouchers/{voucherId}/where}: where the caller's voucher can be spent. */
     @Schema(description = "Where the caller's voucher can be spent, worked out by the same rule the redeem "

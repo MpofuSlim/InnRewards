@@ -142,7 +142,10 @@ public class MerchantController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Validation failure (e.g. blank name or invalid fee schedule)",
+                    description = "Validation failure (e.g. blank name or invalid fee schedule). Only when the "
+                            + "host enforces the issuance type check (watch mode by default, which refuses "
+                            + "nothing): EARN_TYPE_NOT_ALLOWED for a `loyaltyOverride` whose `transactionType` is "
+                            + "TRANSFER, REDEMPTION or ADJUSTMENT; the merchant is not created.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -158,6 +161,14 @@ public class MerchantController {
                                     {
                                       "code": "WAIVER_REASON_REQUIRED",
                                       "message": "waiveFeesReason is required when waiving fees",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Override for a type that can't earn (only when the host enforces it)",
+                                            value = """
+                                    {
+                                      "code": "EARN_TYPE_NOT_ALLOWED",
+                                      "message": "This transaction type can't earn points.",
                                       "data": null
                                     }
                                     """)}

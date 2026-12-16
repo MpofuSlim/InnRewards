@@ -74,7 +74,11 @@ public class QrController {
                     responseCode = "400",
                     description = "Bean-validation failure (field detail in `data`), INVALID_AMOUNT for a "
                             + "negative `amount`, or UNSUPPORTED_CURRENCY when `currency` is outside the "
-                            + "cell's allowlist.",
+                            + "cell's allowlist. Only when the host enforces them (watch mode by default, which "
+                            + "refuses nothing): EARN_TYPE_NOT_ALLOWED for a MERCHANT QR whose `transactionType` "
+                            + "is TRANSFER, REDEMPTION or ADJUSTMENT (its scan would post an earn of that type), "
+                            + "and TRANSFER_ABOVE_MAXIMUM for a USER (transfer) QR whose `amount` is above the "
+                            + "cell's per-transfer maximum (50000 points by default).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -97,6 +101,22 @@ public class QrController {
                                     {
                                       "code": "UNSUPPORTED_CURRENCY",
                                       "message": "Currency GBP is not supported on this cell. Supported: USD, ZAR, ZWG.",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Merchant QR for a type that can't earn (only when the host enforces it)",
+                                            value = """
+                                    {
+                                      "code": "EARN_TYPE_NOT_ALLOWED",
+                                      "message": "This transaction type can't earn points.",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Transfer QR above the per-transfer maximum (only when the host enforces it)",
+                                            value = """
+                                    {
+                                      "code": "TRANSFER_ABOVE_MAXIMUM",
+                                      "message": "You can transfer at most 50000 points at a time.",
                                       "data": null
                                     }
                                     """)}

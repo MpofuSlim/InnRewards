@@ -1,5 +1,7 @@
 package com.innbucks.loyaltyservice.service;
 
+import com.innbucks.loyaltyservice.config.LimitMode;
+import com.innbucks.loyaltyservice.config.LoyaltyMetrics;
 import com.innbucks.loyaltyservice.config.TransferProperties;
 import com.innbucks.loyaltyservice.repository.PointsLedgerRepository;
 import com.innbucks.loyaltyservice.util.AfterCommit;
@@ -21,6 +23,7 @@ import java.util.UUID;
 
 @Service
 @Transactional
+@lombok.extern.slf4j.Slf4j
 public class TransferService {
 
     private final UserService users;
@@ -43,6 +46,23 @@ public class TransferService {
 
     /** Ledger reason of a transfer's debit leg; counted by the per-sender limit. */
     static final String TRANSFER_OUT = "transfer-out";
+
+    // The value limits (2026-12-16): how many points one transfer, and one
+    // sender's wallet in the window, may move. They report through the metrics,
+    // so a TransferService built by hand in a unit test (no metrics wired) checks
+    // no value limit, exactly as before they existed.
+    private LimitBreaches valueBreaches;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setValueLimitMetrics(LoyaltyMetrics metrics) {
+        this.valueBreaches = metrics == null ? null
+                : new LimitBreaches(log, "Transfer value limit", metrics::incTransferValueLimit,
+                        java.time.Clock.systemUTC());
+    }
+
+    /** {@code check} tag values of {@code loyalty.transfer.value_limit}. */
+    static final String PER_TRANSFER = "per_transfer";
+    static final String PER_WINDOW = "per_window";
 
     public TransferService(UserService users, WalletService walletService,
                            LoyaltyTransactionRepository transactions,
@@ -114,10 +134,11 @@ public class TransferService {
         }
         // Senders cannot be PENDING — you must be registered to spend.
         users.requireSpendable(sender);
-        // The per-sender count (FC-84) before the recipient is resolved, so a
-        // refused transfer never creates an account for the number it named.
+        // The per-sender count (FC-84) and the value limits (2026-12-16) before
+        // the recipient is resolved, so a refused transfer never creates an
+        // account for the number it named.
         Wallet from = walletService.mainWallet(sender.getPhoneNumber());
-        requireWithinSenderLimit(from);
+        requireWithinSenderLimits(from, req.points());
 
         // A phone recipient must be a mobile number of this cell's country
         // (FC-84): a transfer to an unknown number creates an account and sends
@@ -197,9 +218,17 @@ public class TransferService {
     }
 
 
-    /** {@link #requireTransferablePoints} at this cell's configured floor. */
+    /**
+     * {@link #requireTransferablePoints} at this cell's configured floor, and the
+     * per-transfer maximum (2026-12-16, same mode as the transfer's): the
+     * transfer QR's issue, so a QR its consume would refuse is never minted.
+     */
     public void requireTransferable(BigDecimal points) {
         requireTransferablePoints(points, limits.minPoints());
+        if (valueLimitsChecked()) {
+            requireWithinPerTransferMaximum(points,
+                    "caller " + com.innbucks.loyaltyservice.security.CallerDetails.currentUserId());
+        }
     }
 
     /**
@@ -233,19 +262,83 @@ public class TransferService {
      * cannot each see room: the second waits, then counts the first. Taken
      * BEFORE either wallet row lock; nothing else takes this lock, so no cycle.
      * A refused transfer writes nothing and does not count.
+     *
+     * <p>2026-12-16: then the value limits, under the SAME lock (taken once,
+     * whichever of the two needs it): at most {@code maxPointsPerTransfer} in one
+     * transfer, and at most {@code maxPointsPerWindow} sent out of the wallet in
+     * the window, this transfer included. Watch mode by default: counted and
+     * logged, never refused, until a host enforces them.
      */
-    private void requireWithinSenderLimit(Wallet from) {
+    private void requireWithinSenderLimits(Wallet from, BigDecimal points) {
         int max = limits.maxPerWindow();
-        if (ledger == null || max <= 0) {
-            return;
+        boolean counted = ledger != null && max > 0;
+        boolean valueWindow = ledger != null && valueLimitsChecked();
+        if (counted || valueWindow) {
+            ledger.lockTransferSender(from.getId().toString());
         }
-        ledger.lockTransferSender(from.getId().toString());
-        long sent = sentInWindow(from.getId());
-        if (sent >= max) {
-            throw new LoyaltyException(HttpStatus.TOO_MANY_REQUESTS, "TRANSFER_LIMIT_REACHED",
-                    "You've made " + max + " transfers in the last " + describe(limits.window())
-                            + ". Please try again later.");
+        if (counted) {
+            long sent = sentInWindow(from.getId());
+            if (sent >= max) {
+                throw new LoyaltyException(HttpStatus.TOO_MANY_REQUESTS, "TRANSFER_LIMIT_REACHED",
+                        "You've made " + max + " transfers in the last " + describe(limits.window())
+                                + ". Please try again later.");
+            }
         }
+        if (valueLimitsChecked()) {
+            requireWithinPerTransferMaximum(points, "wallet " + from.getId());
+        }
+        if (valueWindow) {
+            requireWithinValueWindow(from.getId(), points);
+        }
+    }
+
+    /** True when the value limits run here: not OFF, and the metrics they report through are wired. */
+    private boolean valueLimitsChecked() {
+        return valueBreaches != null && limits.valueLimits().checks();
+    }
+
+    /** True when the value limits REFUSE here: what the transfer-limits read shows. */
+    private boolean valueLimitsEnforced() {
+        return valueBreaches != null && limits.valueLimits() == LimitMode.ENFORCE;
+    }
+
+    private void requireWithinPerTransferMaximum(BigDecimal points, String subject) {
+        BigDecimal max = limits.maxPointsPerTransfer();
+        if (points.compareTo(max) > 0 && valueBreaches.breached(limits.valueLimits(), PER_TRANSFER, subject,
+                () -> subject + " points=" + points.stripTrailingZeros().toPlainString()
+                        + " limit=" + max.toPlainString())) {
+            throw LoyaltyException.badRequest("TRANSFER_ABOVE_MAXIMUM",
+                    "You can transfer at most " + max.stripTrailingZeros().toPlainString()
+                            + (max.compareTo(BigDecimal.ONE) == 0 ? " point" : " points") + " at a time.");
+        }
+    }
+
+    private void requireWithinValueWindow(UUID walletId, BigDecimal points) {
+        BigDecimal max = limits.maxPointsPerWindow();
+        BigDecimal sent = pointsSentInWindow(walletId);
+        if (sent.add(points).compareTo(max) > 0 && valueBreaches.breached(limits.valueLimits(), PER_WINDOW,
+                "wallet " + walletId,
+                () -> "wallet " + walletId + " sentInWindow=" + sent.stripTrailingZeros().toPlainString()
+                        + " points=" + points.stripTrailingZeros().toPlainString()
+                        + " limit=" + max.toPlainString() + " window=" + limits.window())) {
+            throw new LoyaltyException(HttpStatus.TOO_MANY_REQUESTS, "TRANSFER_VALUE_LIMIT_REACHED",
+                    "You can transfer at most " + max.stripTrailingZeros().toPlainString()
+                            + (max.compareTo(BigDecimal.ONE) == 0 ? " point" : " points")
+                            + " in " + inHours(limits.window()) + ".");
+        }
+    }
+
+    /**
+     * THE points sent out of one wallet within the window: the negated sum of
+     * the ledger's {@code transfer-out} deltas (a debit is negative) since now
+     * minus {@code window}, the same rows {@link #sentInWindow} counts. The value
+     * limit refuses on it, and the transfer-limits answer shows it when the cell
+     * enforces the value limits. Never write a second copy of this query.
+     */
+    BigDecimal pointsSentInWindow(UUID walletId) {
+        BigDecimal sum = ledger.sumDeltaByWalletIdAndReasonSince(
+                walletId, TRANSFER_OUT, Instant.now().minus(limits.window()));
+        return sum == null ? BigDecimal.ZERO : sum.negate().max(BigDecimal.ZERO);
     }
 
     /**
@@ -279,8 +372,28 @@ public class TransferService {
             used = walletService.findMainWallet(phone).map(w -> sentInWindow(w.getId())).orElse(0L);
             remaining = Math.max(0L, max - used);
         }
+        // The value limits are shown only where they REFUSE (2026-12-16): in
+        // watch or off mode the answer is exactly what it was before them.
+        Long maxPointsPerTransfer = null;
+        Long maxPointsPerWindow = null;
+        Long transferred = null;
+        Long left = null;
+        if (valueLimitsEnforced()) {
+            maxPointsPerTransfer = limits.maxPointsPerTransfer().longValueExact();
+            if (ledger != null) {
+                maxPointsPerWindow = limits.maxPointsPerWindow().longValueExact();
+                // Rounded up: a fraction of a point (only ever before FC-84) never
+                // shows more room than the transfer would allow.
+                transferred = walletService.findMainWallet(phone)
+                        .map(w -> pointsSentInWindow(w.getId()).setScale(0, java.math.RoundingMode.CEILING)
+                                .longValueExact())
+                        .orElse(0L);
+                left = Math.max(0L, maxPointsPerWindow - transferred);
+            }
+        }
         return new Dtos.TransferLimitsResponse(limits.minPoints().longValueExact(), true, max,
-                limits.window().toString(), used, remaining, RECIPIENT_LOCAL_MOBILE, users.recipientCountry());
+                limits.window().toString(), used, remaining, RECIPIENT_LOCAL_MOBILE, users.recipientCountry(),
+                maxPointsPerTransfer, maxPointsPerWindow, transferred, left);
     }
 
     /** {@code recipientRule}: a {@code toPhone} must be a mobile number of {@code recipientCountry}. */
@@ -293,5 +406,11 @@ public class TransferService {
         }
         long minutes = Math.max(1, window.toMinutes());
         return minutes == 1 ? "minute" : minutes + " minutes";
+    }
+
+    /** The window with its number: "24 hours", "1 hour"; minutes when it is not whole hours. */
+    static String inHours(java.time.Duration window) {
+        String d = describe(window);
+        return d.equals("hour") || d.equals("minute") ? "1 " + d : d;
     }
 }

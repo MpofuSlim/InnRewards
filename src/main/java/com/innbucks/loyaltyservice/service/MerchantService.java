@@ -61,8 +61,24 @@ public class MerchantService {
         this.supportedCurrencies = supportedCurrencies;
     }
 
+    // Issuance limits (2026-12-16): the onboarding loyaltyOverride creates a
+    // rule, so it gets the rule's type check. Setter-injected so a MerchantService
+    // built by hand in a unit test keeps working, with every check off.
+    private IssuanceGuard issuanceGuard = IssuanceGuard.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setIssuanceGuard(IssuanceGuard issuanceGuard) {
+        this.issuanceGuard = issuanceGuard;
+    }
+
     public Dtos.MerchantResponse create(UUID tenantId, Dtos.MerchantRequest req) {
         requireFeeAuthorityFor(req);
+        // The override's rule is checked like POST /loyalty/rules (its type
+        // defaults to PURCHASE), before the merchant is written.
+        if (req.loyaltyOverride() != null) {
+            issuanceGuard.checkEarnType(req.loyaltyOverride().transactionType(), tenantId, null,
+                    "merchant onboarding rule");
+        }
         // Duplicate-name guard: a tenant can't have two merchants with the same
         // name (case-insensitive). Trim first so " Cafe" and "Cafe" collide.
         String name = req.name() == null ? "" : req.name().trim();

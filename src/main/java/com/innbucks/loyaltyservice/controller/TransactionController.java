@@ -110,17 +110,56 @@ public class TransactionController {
                     responseCode = "400",
                     description = "Validation error, or REFERENCE_REQUIRED — staff-typed PURCHASE / "
                             + "CARD_PAYMENT earns must name the till's receipt reference so every sale "
-                            + "earn reconciles against a receipt.",
+                            + "earn reconciles against a receipt. Only when the host enforces the issuance "
+                            + "limits (they run in watch mode by default, which refuses nothing): "
+                            + "EARN_TYPE_NOT_ALLOWED (a TRANSFER, REDEMPTION or ADJUSTMENT earn), "
+                            + "SALE_AMOUNT_TOO_LARGE (the sale's USD value is above the ceiling), EARN_TOO_LARGE "
+                            + "(more points than one sale may earn) or EARN_RATE_TOO_HIGH (the rule and campaign "
+                            + "rate is above the maximum). Nothing is written on any of them.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Validation error", value = """
-                                    {
-                                      "code": "400 BAD_REQUEST",
-                                      "message": "Validation failed",
-                                      "data": { "userId": "must not be null" }
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Validation error", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "userId": "must not be null" }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Type that can't earn (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "EARN_TYPE_NOT_ALLOWED",
+                                              "message": "This transaction type can't earn points.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Sale above the ceiling (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "SALE_AMOUNT_TOO_LARGE",
+                                              "message": "This sale is above the largest amount that can earn points.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Too many points for one sale (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "EARN_TOO_LARGE",
+                                              "message": "This sale earns more points than one sale may.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Points rate above the maximum (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "EARN_RATE_TOO_HIGH",
+                                              "message": "The points rate for this sale is above the allowed maximum.",
+                                              "data": null
+                                            }
+                                            """)
+                            }
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -138,6 +177,26 @@ public class TransactionController {
                                     {
                                       "code": "DUPLICATE_REFERENCE",
                                       "message": "transaction with this merchant reference already exists",
+                                      "data": null
+                                    }
+                                    """)
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "ISSUANCE_LIMIT_REACHED, only when the host enforces the issuance budgets "
+                            + "(they run in watch mode by default, which refuses nothing): the points issued in "
+                            + "the rolling window (24 hours by default) by the same cashier or API key, the same "
+                            + "shop or the same merchant, plus this earn, would pass that budget. Nothing was "
+                            + "written; it is not a duplicate, so do not treat it as success. Try again later.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Issuance budget reached (only when the host enforces it)",
+                                    value = """
+                                    {
+                                      "code": "ISSUANCE_LIMIT_REACHED",
+                                      "message": "This shop has issued the most points allowed for now. Please try again later.",
                                       "data": null
                                     }
                                     """)
@@ -661,8 +720,10 @@ public class TransactionController {
                             + "NO_MERCHANT_CONTEXT, TRANSFER_WHOLE_POINTS_ONLY (points must be a whole number), "
                             + "TRANSFER_BELOW_MINIMUM (under the cell's minimum, 1 point by default), BAD_PHONE "
                             + "(`toPhone` is not a phone number) or RECIPIENT_NOT_LOCAL_MOBILE (`toPhone` is a "
-                            + "landline or another country's number). A cross-tenant sender or recipient "
-                            + "returns 403. "
+                            + "landline or another country's number). Only when the host enforces the transfer "
+                            + "value limits (watch mode by default, which refuses nothing): "
+                            + "TRANSFER_ABOVE_MAXIMUM (more points than one transfer may move, 50000 by default). "
+                            + "A cross-tenant sender or recipient returns 403. "
                             + "Branch on `code`: bean validation is the status-format \"400 BAD_REQUEST\" "
                             + "with the offending field in `data`, while the rest keep their domain code "
                             + "and a `data` of null.",
@@ -711,6 +772,14 @@ public class TransactionController {
                                               "message": "Points can only be sent to a local mobile number.",
                                               "data": null
                                             }
+                                            """),
+                                    @ExampleObject(name = "Above the per-transfer maximum (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "TRANSFER_ABOVE_MAXIMUM",
+                                              "message": "You can transfer at most 50000 points at a time.",
+                                              "data": null
+                                            }
                                             """)
                             }
                     )
@@ -719,17 +788,32 @@ public class TransactionController {
                     responseCode = "429",
                     description = "TRANSFER_LIMIT_REACHED: the sender has made the cell's maximum number of "
                             + "transfers in the window (by default 20 in 24 hours, across every tenant, since "
-                            + "the wallet is the phone's). Nothing moved; try again later.",
+                            + "the wallet is the phone's). Nothing moved; try again later. "
+                            + "TRANSFER_VALUE_LIMIT_REACHED, only when the host enforces the transfer value "
+                            + "limits (they run in watch mode by default, which refuses nothing): the points the "
+                            + "sender's wallet sent in the window, plus this transfer, would pass the cell's "
+                            + "maximum (by default 100000 in 24 hours). Nothing moved. The numbers in the "
+                            + "messages are the cell's.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Sender's limit reached", value = """
-                                    {
-                                      "code": "TRANSFER_LIMIT_REACHED",
-                                      "message": "You've made 20 transfers in the last 24 hours. Please try again later.",
-                                      "data": null
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Sender's limit reached", value = """
+                                            {
+                                              "code": "TRANSFER_LIMIT_REACHED",
+                                              "message": "You've made 20 transfers in the last 24 hours. Please try again later.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Sender's value limit reached (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "TRANSFER_VALUE_LIMIT_REACHED",
+                                              "message": "You can transfer at most 100000 points in 24 hours.",
+                                              "data": null
+                                            }
+                                            """)
+                            }
                     )
             )
     })

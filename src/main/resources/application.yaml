@@ -429,6 +429,49 @@ loyalty:
     min-points: ${LOYALTY_TRANSFER_MIN_POINTS:1}
     max-per-window: ${LOYALTY_TRANSFER_MAX_PER_WINDOW:20}
     window: ${LOYALTY_TRANSFER_WINDOW:24h}
+    # Value limits (2026-12-16): at most max-points-per-transfer in one transfer
+    # (also checked when a transfer QR is issued), and at most
+    # max-points-per-window sent out of one sender's wallet within `window`,
+    # this transfer included. One mode for both: off | watch | enforce. WATCH
+    # by default: counted (loyalty.transfer.value_limit{outcome=would_refuse})
+    # and logged, nothing refused. Enforce only with a guide update: the Super
+    # app then meets 400 TRANSFER_ABOVE_MAXIMUM / 429 TRANSFER_VALUE_LIMIT_REACHED.
+    # Whole points, at least 1; the numbers are placeholders.
+    value-limits: ${LOYALTY_TRANSFER_VALUE_LIMITS:watch}
+    max-points-per-transfer: ${LOYALTY_TRANSFER_MAX_POINTS_PER_TRANSFER:50000}
+    max-points-per-window: ${LOYALTY_TRANSFER_MAX_POINTS_PER_WINDOW:100000}
+  issuance:
+    # Issuance limits (2026-12-16): ceilings and budgets on every earn through
+    # the rules engine (IssuanceGuard, run in TransactionService.post before the
+    # earn is written). Each check has its own mode, off | watch | enforce, and
+    # ships in WATCH: counted (loyalty.issuance.limit{check,outcome=would_refuse})
+    # and logged at most once an hour per check and subject, nothing refused.
+    # Partners integrate against these cells: a host enforces a check only with
+    # a guide update. Numbers are placeholders; a ceiling or budget must be
+    # positive (switch a check off with off, never 0).
+    #
+    # type: an earn of type TRANSFER, REDEMPTION or ADJUSTMENT (also a merchant
+    # QR, rule or campaign set up for one). 400 EARN_TYPE_NOT_ALLOWED.
+    type-check: ${LOYALTY_EARN_TYPE_CHECK:watch}
+    # sale ceiling: the sale's USD (base) value, after FX. 400 SALE_AMOUNT_TOO_LARGE.
+    sale-ceiling-check: ${LOYALTY_EARN_SALE_CEILING_CHECK:watch}
+    max-sale-base-amount: ${LOYALTY_EARN_MAX_SALE_BASE_AMOUNT:10000}
+    # points ceiling: the points of one earn. 400 EARN_TOO_LARGE.
+    points-ceiling-check: ${LOYALTY_EARN_POINTS_CEILING_CHECK:watch}
+    max-points-per-earn: ${LOYALTY_EARN_MAX_POINTS_PER_EARN:1000000}
+    # rate ceiling: points per USD, the rule's rate x its multiplier x the
+    # campaign's. 400 EARN_RATE_TOO_HIGH.
+    rate-ceiling-check: ${LOYALTY_EARN_RATE_CEILING_CHECK:watch}
+    max-effective-rate: ${LOYALTY_EARN_MAX_EFFECTIVE_RATE:1000}
+    # budgets: points issued within `window` by one poster (the token's user),
+    # one shop and one merchant, plus this earn. 429 ISSUANCE_LIMIT_REACHED.
+    # A SOFT bound: summed with no lock, so earns at the same moment can
+    # overshoot by what they issue together. Off = no sums at all.
+    budget-check: ${LOYALTY_ISSUANCE_BUDGET_CHECK:watch}
+    window: ${LOYALTY_ISSUANCE_WINDOW:PT24H}
+    poster-budget: ${LOYALTY_ISSUANCE_POSTER_BUDGET:2000000}
+    shop-budget: ${LOYALTY_ISSUANCE_SHOP_BUDGET:2000000}
+    merchant-budget: ${LOYALTY_ISSUANCE_MERCHANT_BUDGET:20000000}
   adjustment:
     # Ceilings on manual point adjustments (POST /loyalty/transactions/adjust).
     # Adjustment is the ONLY path that mints points from nothing — earning is

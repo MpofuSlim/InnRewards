@@ -49,4 +49,18 @@ public interface PointsLedgerRepository extends JpaRepository<PointsLedger, UUID
 
     /** Ledger rows of one wallet with one reason since {@code since} (V55's (wallet_id, created_at) index). */
     long countByWalletIdAndReasonAndCreatedAtGreaterThanEqual(UUID walletId, String reason, java.time.Instant since);
+
+    /**
+     * The summed delta of one wallet's ledger rows with one reason since
+     * {@code since}, 0 when there are none (V55's (wallet_id, created_at)
+     * index). For {@code transfer-out} rows the deltas are negative: the
+     * transfer value window negates this ({@code TransferService.pointsSentInWindow}).
+     */
+    @Query("""
+        SELECT COALESCE(SUM(p.delta), 0) FROM PointsLedger p
+        WHERE p.walletId = :walletId AND p.reason = :reason AND p.createdAt >= :since
+        """)
+    BigDecimal sumDeltaByWalletIdAndReasonSince(@Param("walletId") UUID walletId,
+                                                @Param("reason") String reason,
+                                                @Param("since") java.time.Instant since);
 }

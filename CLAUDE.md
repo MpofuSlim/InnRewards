@@ -1059,6 +1059,170 @@ Pinned by `TransferAbuseLimitsTest`, `TillBalanceServiceTest.fc84_*`,
 (Postgres: the forced adjustment and transfer races, a QR burst three times the
 pool, a dust transfer creating no account).
 
+## Issuance and transfer value limits, watch mode first (2026-12-16)
+
+**Bots are abusing loyalty programmes, and points ISSUANCE and points
+TRANSFERS had no value ceilings.** An earn's amount was unbounded (below
+10^12); any `TransactionType` could be posted on the earn endpoint (a
+TRANSFER-typed earn escapes the V16 reference index and can never be reversed:
+`TRANSFER_NOT_REVERSIBLE`); a rule's points per unit times its multiplier times
+a campaign's stacked to about 10^7 points per USD (1000 x 100 x 100, each within
+its own write-time cap); nothing bounded what one poster, shop or merchant
+issued in a day; and a transfer had a count (FC-84) but no value limit. Owner's
+decisions (2026-12-16): **everything a partner could meet ships in WATCH mode**
+(tills on POS guide v2.6, the partner voucher API, the Super app all integrate
+against staging now and must see no change); a host ENFORCES a check later,
+with a guide update; the numbers are placeholders the owner will set.
+
+- **Modes** (`config/LimitMode`, bound from `off | watch | enforce` in any letter
+  case), one place that gives them meaning (`service/LimitBreaches`, shared by
+  both families):
+  - `off`: not checked at all, no query, no metric, no log line;
+  - `watch` (the default everywhere): counted `outcome=would_refuse`, warned
+    about, and the request goes on exactly as before;
+  - `enforce`: counted `outcome=refused`, warned about, and refused BEFORE
+    anything is written.
+  - The WARN is at most ONE per (check, subject) per hour, per replica, from a
+    bounded least-recently-used map (10,000 subjects), and names the check, the
+    tenant, merchant, shop and poster ids, the value and the limit. Never a
+    phone, never a reference. The metric counts every crossing; the log is the
+    pointer.
+- **The issuance guard** (`service/IssuanceGuard`, `loyalty.issuance.*`) runs in
+  ONE place: `TransactionService.post` (the 5-argument one), right after the
+  rules engine has priced the earn and before its row or any wallet is written.
+  Every door that issues points passes it: `POST /loyalty/transactions`, the
+  till's guest checkout (`ShopCheckoutService.tillCheckout`), a merchant QR's
+  consume, and the ticketing S2S earn (the internal shop checkout never earns).
+  A refusal rolls back the earn's transaction, the PENDING account
+  `findOrCreatePending` made for a new phone included. Each check has its own
+  mode:
+
+  | check (`check` tag) | key / env (default) | refusal when enforced |
+  |---|---|---|
+  | `type` | `type-check` / `LOYALTY_EARN_TYPE_CHECK` (watch): the earn's type is TRANSFER, REDEMPTION or ADJUSTMENT | `400 EARN_TYPE_NOT_ALLOWED` "This transaction type can't earn points." |
+  | `sale_ceiling` | `sale-ceiling-check` / `LOYALTY_EARN_SALE_CEILING_CHECK` (watch), `max-sale-base-amount` / `LOYALTY_EARN_MAX_SALE_BASE_AMOUNT` (10000): the sale's USD `baseAmount`, after `fx.toBaseWithRate` | `400 SALE_AMOUNT_TOO_LARGE` "This sale is above the largest amount that can earn points." |
+  | `points_ceiling` | `points-ceiling-check` / `LOYALTY_EARN_POINTS_CEILING_CHECK` (watch), `max-points-per-earn` / `LOYALTY_EARN_MAX_POINTS_PER_EARN` (1000000) | `400 EARN_TOO_LARGE` "This sale earns more points than one sale may." |
+  | `rate_ceiling` | `rate-ceiling-check` / `LOYALTY_EARN_RATE_CEILING_CHECK` (watch), `max-effective-rate` / `LOYALTY_EARN_MAX_EFFECTIVE_RATE` (1000 points per USD) | `400 EARN_RATE_TOO_HIGH` "The points rate for this sale is above the allowed maximum." |
+  | `poster_budget`, `shop_budget`, `merchant_budget` | `budget-check` / `LOYALTY_ISSUANCE_BUDGET_CHECK` (watch), `window` / `LOYALTY_ISSUANCE_WINDOW` (PT24H), `poster-budget` / `LOYALTY_ISSUANCE_POSTER_BUDGET` (2000000), `shop-budget` / `LOYALTY_ISSUANCE_SHOP_BUDGET` (2000000), `merchant-budget` / `LOYALTY_ISSUANCE_MERCHANT_BUDGET` (20000000) | `429 ISSUANCE_LIMIT_REACHED` "This shop has issued the most points allowed for now. Please try again later." (one message for all three; the metric and the log say which) |
+
+  - Checked in that order. Under watch every crossing is counted; under enforce
+    the first enforced crossing throws (a watched check before it is still
+    counted). A ceiling or budget must be positive: `off` switches a check off,
+    never 0 (a 0 fails the boot).
+  - **The rate** is `RulesEngine.Evaluation.effectiveRate`: the rule's points per
+    unit times its multiplier times the campaign's, before `maxPointsPerTxn` and
+    the FLOOR. Null when no rate was applied (no rule, REFUND / ADJUSTMENT, below
+    the earning floor), and then not checked. Worked out beside the points,
+    never into them: the points are computed exactly as before.
+  - **The type check also runs where an earn is SET UP**, same mode and metric:
+    a MERCHANT QR's issue (its `transactionType` is the type its scan earns as;
+    a USER (transfer) QR's type earns nothing and is not checked), `POST
+    /loyalty/rules`, `POST /loyalty/rules/campaigns` (a campaign with no type
+    multiplies every type and is not checked), and merchant onboarding's
+    `loyaltyOverride` (it creates a rule). Rules and campaigns have no update
+    endpoint. None of the three types is produced on an earn path by this
+    service; only a caller's own `type` (or a QR's) could name one.
+- **The budgets** sum what the same POSTER (the row's `posted_by`: the token's
+  userId, so a POS key, a cashier, or the scanning customer on a QR consume),
+  the same SHOP and the same MERCHANT issued in the rolling window, plus this
+  earn. Issued = `status = 'POSTED'` (a reversed earn no longer counts),
+  `points_delta > 0`, type not TRANSFER / REDEMPTION / ADJUSTMENT (a transfer's
+  credit leg moves points that already existed; a reversal's compensation is an
+  ADJUSTMENT). `LoyaltyTransactionRepository.ISSUED_BY_POSTER_SQL` /
+  `ISSUED_AT_SHOP_SQL` / `ISSUED_BY_MERCHANT_SQL`, binding
+  `IssuanceGuard.NON_EARNING_TYPE_NAMES` (the type check's own set: one
+  definition). A null poster (S2S) or shop skips that sum; the budget check
+  `off`, or an earn of 0 points, runs no sum at all.
+  - **A SOFT tripwire, by design: no lock.** Earns landing at the same moment can
+    each see room, so the total can overshoot by what they issue together. A
+    lock per poster, shop and merchant on every earn would serialise a
+    merchant's tills for a check that only has to notice a bot.
+  - **Cost:** up to three indexed range sums per earn that issues points, the
+    merchant's over its whole window of rows. Milliseconds at the cells'
+    volumes; a merchant with tens of thousands of earns a day pays a scan of
+    that size per earn. If that ever shows in latency, switch `budget-check` off
+    or move to per-hour bucket counters.
+- **The transfer value limits** (`loyalty.transfer.*`, `TransferService`): at most
+  `max-points-per-transfer` (`LOYALTY_TRANSFER_MAX_POINTS_PER_TRANSFER`, 50000) in
+  one transfer (`400 TRANSFER_ABOVE_MAXIMUM` "You can transfer at most 50000
+  points at a time."), and at most `max-points-per-window`
+  (`LOYALTY_TRANSFER_MAX_POINTS_PER_WINDOW`, 100000) sent out of the sender's
+  wallet in the existing `window`, this transfer included (`429
+  TRANSFER_VALUE_LIMIT_REACHED` "You can transfer at most 100000 points in 24
+  hours."). The numbers in the messages are the cell's. ONE mode for both,
+  `value-limits` (`LOYALTY_TRANSFER_VALUE_LIMITS`, watch); metric
+  `loyalty.transfer.value_limit{check=per_transfer|per_window}`. Whole points,
+  at least 1, and the per-transfer maximum at least `min-points` (else the boot
+  fails).
+  - **Under the SAME sender lock as the FC-84 count, and in this order:** lock,
+    count, per-transfer maximum, window sum, all before the recipient is
+    resolved, so a refused transfer creates no account. The lock is taken once,
+    whenever the count or the value window runs (a cell with the count off and
+    the value limits on now takes it).
+  - **THE window sum is `TransferService.pointsSentInWindow`**: the negated sum
+    of the wallet's `transfer-out` ledger deltas since now minus `window` (the
+    same rows `sentInWindow` counts; V55's `(wallet_id, created_at)` index).
+    Never a second copy.
+  - The per-transfer maximum also runs where a transfer QR is ISSUED
+    (`requireTransferable`, same mode; no lock, no ledger read).
+  - A TransferService built by hand (no metrics wired) checks no value limit, so
+    the FC-84 tests stand unchanged.
+- **The transfer-limits read** (`GET /loyalty/users/me/transfer-limits`) gains
+  `maxPointsPerTransfer`, `maxPointsPerWindow`, `pointsTransferredInWindow`,
+  `pointsLeftInWindow` ONLY when the cell ENFORCES the value limits: appended,
+  `@JsonInclude(NON_NULL)`, so in watch or off mode the body is byte for byte
+  what it was (`TransferLimitsWatchModeBodyTest` pins the exact string). Still
+  advisory and lock-free.
+- **Metrics** (every series registered at 0): `loyalty.issuance.limit{check=type|sale_ceiling|points_ceiling|rate_ceiling|poster_budget|shop_budget|merchant_budget, outcome=would_refuse|refused}`
+  and `loyalty.transfer.value_limit{check=per_transfer|per_window, outcome}`.
+  Before enforcing a check on a host, read its `would_refuse` there: that is
+  what enforcing would have refused, partners' traffic included.
+
+**Rules not to break:** refuse before any write (row, wallet, QR token, rule,
+campaign, merchant); never decide on a request field the caller can set: the
+poster is the token's, the type, USD value, points and rate are the rules
+engine's and FX's; the budgets are soft bounds, never a reason to add a lock on
+the earn path; one definition of each window sum; WATCH is the shipped default,
+and enforcing a check is partner-visible (a guide update first). The guest
+checkout, the QR consume and the ticketing S2S earn can return the issuance
+refusals too once enforced; their Swagger and the POS guide are updated with
+the enforcement, not before.
+
+**What production sees:** nothing a client can tell. Every check is in watch
+mode; the only new things are two metric families, the throttled WARN lines,
+up to three indexed sums per earn that issues points, and one ledger sum per
+transfer. Swagger gains the enforce-mode answers (named examples) on `POST
+/loyalty/transactions` (and a new 429), `POST /loyalty/transfer`, `POST
+/loyalty/qr/issue`, `POST /loyalty/rules`, `POST /loyalty/rules/campaigns`,
+`POST /loyalty/merchants`, and the transfer-limits read. No gateway change
+(`/loyalty/**` is routed); no cell key is needed (the defaults are in
+`application.yaml`).
+
+**Deploy:** loyalty-service alone. **V81** adds one index,
+`idx_txn_posted_by_created_at (posted_by, created_at)`, for the poster sum
+(`idx_txn_posted_by` alone would read every row a busy key ever posted, on every
+earn); the shop and merchant sums use V13's and V57's indexes. Plain `CREATE
+INDEX` like V57/V59/V60, not CONCURRENTLY: Flyway runs it in a transaction,
+where CONCURRENTLY is not allowed. The build holds a SHARE lock on
+`loyalty_transactions`, so earns, burns, transfers and reversals WAIT for it
+(none fails): well under a second at the cells' row counts; on a much larger
+table build it CONCURRENTLY by hand first (`IF NOT EXISTS` then makes V81 a
+no-op), or deploy at a quiet time. **Rollback:** a clean `set image`; the index
+stays and is harmless. Nothing was enforced, so no client notices either way.
+
+Pinned by `IssuanceGuardTest` (each check in the three modes, the WARN throttle,
+the series at 0, the properties), `IssuanceGuardWiringTest` (the one call in
+`TransactionService.post` with the priced earn and the token's poster, refused
+before any write, the set-up checks, the rate the rules engine reports),
+`TransferValueLimitsTest` (both limits in the three modes, under the one lock
+before the recipient, the QR issue, the read's fields only when enforced),
+`TransferLimitsWatchModeBodyTest` (the read's body through the real MVC stack)
+and `IssuanceBudgetPostgresIT` (the sums count only POSTED issuing rows of their
+subject in the window, each sum's index by EXPLAIN, the transfer window counts
+only the sender's `transfer-out` rows, and an enforced refusal leaves no row, no
+PENDING account and no wallet). `PosGuideV26ShapeTest`, `PosGuideV26ContractIT`
+and the existing tests of every service it touches pass unchanged.
+
 ## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
 
 Four findings from the 2026-12-08 security review, each checked against master
@@ -1918,7 +2082,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V79**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V81**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]

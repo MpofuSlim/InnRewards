@@ -124,7 +124,7 @@
             <dependency>
                 <groupId>com.google.guava</groupId>
                 <artifactId>guava</artifactId>
-                <version>33.7.2-android</version>
+                <version>33.8.0-android</version>
             </dependency>
             <!-- httpcore5 5.4.2 arrives transitively through httpclient5 5.6.1 (the
                  Apache HttpClient backing Spring's RestClient/RestTemplate) and so

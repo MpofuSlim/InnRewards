@@ -2739,6 +2739,18 @@ exactly once (earn: local → USD → points; redeem: points → USD → local).
   a literal `10` to a money total.
 - The temporary `requireBaseFor` rollout guard is **gone** (both paths now
   convert); don't reintroduce it.
+- **Ticketing reads InnBucks' official rate from here (TIC-180, 2026-12-16):**
+  `GET /loyalty/internal/exchange-rates/{currency}` (`InternalExchangeRateController`,
+  `X-Internal-Token`, edge-denied by `loyalty-internal-deny`). One rate for both
+  products. It resolves the PLATFORM scope only (`currentRate(null, …)`:
+  platform ADMIN, else FEED); **a tenant override never applies to ticketing**,
+  so never pass a tenant id there. 200 plain map `{currency, ratePerUsd (scale 6,
+  a JSON number), rateId, effectiveFrom, source}`; `USD` answers `ratePerUsd` 1,
+  `source` `BASE`, no row; an unsupported currency or no rate in force is 404
+  `{currency, error: "NO_FX_RATE"}` (the service's text is not passed on); a
+  missing or wrong token is a bodyless 401. Deploy before ticketing's
+  booking-service starts calling it. Pinned by `InternalExchangeRateControllerTest`
+  and `InternalExchangeRateControllerSecurityTest`.
 
 ## Transactions carry the invoice that billed them (V33, IN-9)
 

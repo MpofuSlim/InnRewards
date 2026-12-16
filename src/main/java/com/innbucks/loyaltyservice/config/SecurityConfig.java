@@ -65,6 +65,12 @@ public class SecurityConfig {
                         // rather than the user JWT. The JwtFilter also skips this
                         // path so no Authentication is required.
                         .requestMatchers("/loyalty/internal/**").permitAll()
+                        // The official exchange-rate read for ticketing's
+                        // booking-service (TIC-180). Already inside the prefix
+                        // above; named exactly as well so that narrowing that
+                        // prefix later can never 401 this call before
+                        // InternalExchangeRateController's token check runs.
+                        .requestMatchers(HttpMethod.GET, "/loyalty/internal/exchange-rates/*").permitAll()
                         // Partner registration (V40). Same posture as the
                         // internal endpoints: the controller authenticates its
                         // own caller — a signed assertion, or a shared key

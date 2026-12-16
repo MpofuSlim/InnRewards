@@ -64,6 +64,11 @@ class JwtFilterOtpSessionScopeTest {
 
     /** Mirrors exactly what user-service's LoyaltySessionTokenIssuer emits. */
     private static String mint(List<String> roles, List<String> services, String phoneNumber) {
+        return mint(roles, services, phoneNumber, false);
+    }
+
+    /** {@code phoneProof}: user-service's FC-90 claim, true on the Super app's exchange session. */
+    private static String mint(List<String> roles, List<String> services, String phoneNumber, boolean phoneProof) {
         JwtBuilder builder = Jwts.builder()
                 .subject(phoneNumber == null ? "someone@example.com" : phoneNumber)
                 .issuer(JwtUtil.TOKEN_ISSUER)
@@ -73,6 +78,7 @@ class JwtFilterOtpSessionScopeTest {
                 .claim("roles", roles)
                 .claim("services", services);
         if (phoneNumber != null) builder.claim("phoneNumber", phoneNumber);
+        if (phoneProof) builder.claim("phoneProof", true);
         return builder.signWith(KEY, Jwts.SIG.HS256).compact();
     }
 
@@ -109,12 +115,26 @@ class JwtFilterOtpSessionScopeTest {
     @Test
     @DisplayName("FC-77: the phone of every token shape user-service mints, proven or not, through the real filter")
     void whichTokensProveTheirPhone() throws Exception {
-        // Proven: the scoped loyalty session, and user-service's phone-proof
-        // session (/auth/exchange, OTP login), whose roles it narrows to CUSTOMER.
+        // Proven: the scoped loyalty sessions, and user-service's phone-proof
+        // session (/auth/exchange), whose roles it narrows to CUSTOMER and which
+        // carries phoneProof: true (FC-90, kept across refreshes).
         authenticate(mint(List.of(), List.of("loyalty-otp"), PHONE));
         assertThat(CallerDetails.currentProvenPhone()).isEqualTo(PHONE);
-        authenticate(mint(List.of("CUSTOMER"), List.of("loyalty"), PHONE));
+        authenticate(mint(List.of(), List.of("loyalty-session"), PHONE));
         assertThat(CallerDetails.currentProvenPhone()).isEqualTo(PHONE);
+        authenticate(mint(List.of("CUSTOMER"), List.of("loyalty"), PHONE, true));
+        assertThat(CallerDetails.currentProvenPhone()).isEqualTo(PHONE);
+
+        // Not proven (2026-12-16): a CUSTOMER token WITHOUT phoneProof. A
+        // customer account's password sign-in, or an account an admin set to
+        // [CUSTOMER], names a phone nobody proved. It is a customer for the role
+        // gates, and owns nothing by its phone.
+        authenticate(mint(List.of("CUSTOMER"), List.of("loyalty"), PHONE));
+        assertThat(CallerDetails.currentProvenPhone()).isNull();
+        assertThat(CallerDetails.currentUnprovenPhoneClaim()).isEqualTo(PHONE);
+        // A phoneProof claim on a token that is not a plain customer proves nothing.
+        authenticate(mint(List.of("CUSTOMER", "SALES_AGENT"), List.of("loyalty"), PHONE, true));
+        assertThat(CallerDetails.currentProvenPhone()).isNull();
 
         // Not proven: a cashier or shop admin (a supervisor typed the phone), a
         // merchant account, a gate scanner's session, a scoped token that also

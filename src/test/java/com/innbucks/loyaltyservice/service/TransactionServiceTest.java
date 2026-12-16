@@ -515,4 +515,39 @@ class TransactionServiceTest {
         assertThat(resp).isNotNull();
         verify(fraudService, never()).record(any(), any(), any(), any(), any(), any(), any(), any());
     }
+
+    @Test
+    void anEarnToAHeldPhone_isRefusedUserBlocked_whateverItsAccountSays() {
+        // V82: a fraud hold is the PHONE's. A hold leaves a PENDING projection as
+        // it is, and that projection still earns nothing while the phone is held.
+        authenticateAsCashier();
+        activeMerchant();
+        var pending = userWithPhone("+263772000000");
+        when(pending.getStatus()).thenReturn(com.innbucks.loyaltyservice.entity.LoyaltyUser.Status.PENDING);
+        when(users.findOrCreatePending(TENANT, "+263772000000", MERCHANT_A)).thenReturn(pending);
+        when(users.isPhoneHeld("+263772000000")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.post(TENANT, MERCHANT_A, phoneEarn("+263772000000", "RCT-004"),
+                com.innbucks.loyaltyservice.entity.EarnChannel.TYPED_PHONE))
+                .isInstanceOf(LoyaltyException.class)
+                .satisfies(ex -> assertThat(((LoyaltyException) ex).getCode()).isEqualTo("USER_BLOCKED"));
+        verify(transactions, never()).saveAndFlush(any());
+        verify(walletService, never()).apply(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anEarnToAPhoneThatIsNotHeld_isNotRefusedForIt() {
+        authenticateAsCashier();
+        activeMerchant();
+        var pending = userWithPhone("+263772000000");
+        when(pending.getStatus()).thenReturn(com.innbucks.loyaltyservice.entity.LoyaltyUser.Status.PENDING);
+        when(users.findOrCreatePending(TENANT, "+263772000000", MERCHANT_A)).thenReturn(pending);
+        when(transactions.findMerchantReference(any(), any())).thenReturn(Optional.empty());
+        when(rulesEngine.evaluate(any(), any(), any(), any()))
+                .thenReturn(new RulesEngine.Evaluation(BigDecimal.ZERO, null, null, null));
+
+        assertThat(service.post(TENANT, MERCHANT_A, phoneEarn("+263772000000", "RCT-005"),
+                com.innbucks.loyaltyservice.entity.EarnChannel.TYPED_PHONE)).isNotNull();
+        verify(users).isPhoneHeld("+263772000000");
+    }
 }

@@ -91,6 +91,11 @@ public final class SupportDtos {
             @Schema(example = "Duplicate earn on the same receipt", description = "1..192 characters.")
             @NotBlank @Size(max = MAX_REVERSE_REASON) String reason) {}
 
+    public record BlockRequest(
+            @Schema(example = "Customer reports codes being guessed from an unknown phone.",
+                    description = "Why. Required. Recorded as an internal note on the customer, attributed to you.")
+            @NotBlank @Size(max = 500) String reason) {}
+
     public record UnblockRequest(
             @Schema(example = "Customer verified by phone; velocity block was a shared-device false positive.",
                     description = "Why. Recorded as an internal note on the customer, attributed to you.")
@@ -225,6 +230,16 @@ public final class SupportDtos {
     public record SignOutResponse(long chainsRevoked, int tokensRevoked, UUID noteId) {}
 
     public record UnblockResponse(Membership membership, UUID noteId) {}
+
+    /**
+     * A fraud hold placed on the customer's phone (V82).
+     *
+     * @param newlyHeld          false when the phone was already held (the hold is unchanged)
+     * @param membershipsBlocked ACTIVE memberships this call blocked, in every tenant (PENDING and
+     *                           INACTIVE ones keep their status)
+     * @param tokensRevoked      loyalty refresh-token rows revoked (the phone's access tokens end too)
+     */
+    public record BlockResponse(boolean newlyHeld, int membershipsBlocked, int tokensRevoked, UUID noteId) {}
 
     // ---- Oversight ----
 

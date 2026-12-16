@@ -9,6 +9,7 @@ import com.innbucks.loyaltyservice.entity.Wallet;
 import com.innbucks.loyaltyservice.exception.EligibilityCheckDeferred;
 import com.innbucks.loyaltyservice.exception.LoyaltyException;
 import com.innbucks.loyaltyservice.repository.LoyaltyUserRepository;
+import com.innbucks.loyaltyservice.repository.PhoneHoldRepository;
 import com.innbucks.loyaltyservice.repository.PhoneRegistrationRepository;
 import com.innbucks.loyaltyservice.repository.WalletRepository;
 import com.innbucks.loyaltyservice.util.MsisdnValidator;
@@ -53,6 +54,20 @@ public class UserService {
      *  unit tests get a sensible value; @Value overrides from INNBUCKS_COUNTRY. */
     @Value("${innbucks.country:ZW}")
     private String deploymentCountry = "ZW";
+
+    /**
+     * The phone-level fraud holds (V82). Set by Spring; null only on a service
+     * built with {@code new} in a unit test, where no phone is ever held.
+     * Setter-injected so the many tests that build this service by hand keep
+     * compiling, and NOT {@code PhoneHoldService}: that service signs a phone
+     * out through {@code LoyaltySessionService}, which depends on this one.
+     */
+    private PhoneHoldRepository phoneHolds;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPhoneHolds(PhoneHoldRepository phoneHolds) {
+        this.phoneHolds = phoneHolds;
+    }
 
     public UserService(LoyaltyUserRepository users,
                        WalletRepository wallets,
@@ -161,13 +176,16 @@ public class UserService {
         java.util.Set<String> registered = new java.util.HashSet<>(registrations.findRegisteredAmong(toCreate));
         java.util.Set<String> withWallet = new java.util.HashSet<>(
                 wallets.findPhonesWithWallet(toCreate, Wallet.Type.MAIN));
+        java.util.Set<String> held = heldAmong(toCreate);
         for (String phone : toCreate) {
             LoyaltyUser u = new LoyaltyUser();
             u.setTenantId(tenantId);
             u.setMerchantId(merchantId);
             u.setPhoneNumber(phone);
             // V40: born ACTIVE when the phone is already registered, as in findOrCreatePending.
-            u.setStatus(registered.contains(phone) ? LoyaltyUser.Status.ACTIVE : LoyaltyUser.Status.PENDING);
+            // V82: BLOCKED instead of ACTIVE when the phone is under a fraud hold, as in createWithWallet.
+            u.setStatus(!registered.contains(phone) ? LoyaltyUser.Status.PENDING
+                    : held.contains(phone) ? LoyaltyUser.Status.BLOCKED : LoyaltyUser.Status.ACTIVE);
             users.save(u);
             byPhone.put(phone, u);
             if (!withWallet.contains(phone)) {
@@ -190,6 +208,29 @@ public class UserService {
      */
     public boolean isPhoneRegistered(String e164Phone) {
         return registrations.existsByPhoneNumberAndRevokedAtIsNull(e164Phone);
+    }
+
+    /**
+     * Is this phone under a fraud hold (V82)? The hold is a fact about the
+     * PHONE: the MAIN wallet is global per phone, so a hold on one tenant's
+     * projection used to leave every other tenant's projection free to spend the
+     * same wallet. See {@code PhoneHoldService}. Expects the stored E.164 form.
+     */
+    public boolean isPhoneHeld(String e164Phone) {
+        return phoneHolds != null && e164Phone != null && !e164Phone.isBlank()
+                && phoneHolds.existsById(e164Phone);
+    }
+
+    /** Which of these phones are held, in ONE query (the batch create). */
+    private java.util.Set<String> heldAmong(java.util.Collection<String> e164Phones) {
+        if (phoneHolds == null || e164Phones.isEmpty()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> held = new java.util.HashSet<>();
+        for (com.innbucks.loyaltyservice.entity.PhoneHold h : phoneHolds.findAllById(e164Phones)) {
+            held.add(h.getPhoneNumber());
+        }
+        return held;
     }
 
     /**
@@ -227,7 +268,14 @@ public class UserService {
         u.setTenantId(tenantId);
         u.setMerchantId(merchantId);
         u.setPhoneNumber(phoneNumber);
-        u.setStatus(status);
+        // V82: a phone under a fraud hold gets no ACTIVE projection anywhere, a
+        // new tenant's included: BLOCKED instead, as the hold made its other
+        // ACTIVE ones (a PENDING one stays PENDING; see PhoneHoldService). A
+        // hold placed in the same instant can still leave this row ACTIVE (the
+        // hold takes no create lock); spendabilityOf reads the hold itself, so
+        // such a row spends nothing either.
+        u.setStatus(status == LoyaltyUser.Status.ACTIVE && isPhoneHeld(phoneNumber)
+                ? LoyaltyUser.Status.BLOCKED : status);
         users.save(u);
 
         // Ensure the customer's single GLOBAL MAIN wallet exists. Keyed by phone,
@@ -268,7 +316,7 @@ public class UserService {
         OK,
         /** The phone behind this account has never proven ownership (V40). */
         PENDING_REGISTRATION,
-        /** Fraud hold — only {@code POST /loyalty/users/{id}/unblock} clears it. */
+        /** Fraud hold on the phone (V82), or a projection BLOCKED before V82 — only an unblock clears it. */
         BLOCKED,
         /** Deliberately deactivated by an operator. */
         INACTIVE
@@ -298,6 +346,13 @@ public class UserService {
      * method.)
      */
     public Spendability spendabilityOf(LoyaltyUser u) {
+        // V82: a fraud hold is a property of the PHONE, checked before the
+        // projection's own status. The projection's BLOCKED is only a cache of
+        // it, so a projection that missed the cache (created in the same instant
+        // as the hold, or not yet converged) is refused here all the same.
+        if (isPhoneHeld(u.getPhoneNumber())) {
+            return Spendability.BLOCKED;
+        }
         switch (u.getStatus()) {
             case ACTIVE -> { return Spendability.OK; }
             // V40: PENDING is now a CACHE of a phone-level fact, so this branch
@@ -396,8 +451,10 @@ public class UserService {
 
     /**
      * Throws if the user can't perform a *spending* action right now. Use this
-     * on every POINTS redemption / outgoing-transfer path so PENDING (not yet
-     * registered) and BLOCKED (fraud) accounts can accrue but not spend.
+     * on every POINTS redemption / outgoing-transfer path so a PENDING (not yet
+     * registered) account can accrue but not spend. A BLOCKED account, or any
+     * account of a held phone (V82), can do neither: the earn path refuses it
+     * on its own ({@code TransactionService.post}).
      *
      * <p>Every message here reaches a CUSTOMER — a cashier reads it off the till
      * or the app renders it verbatim — so all branches stay in the same plain
@@ -508,44 +565,9 @@ public class UserService {
         return u;
     }
 
-    public LoyaltyUser block(UUID tenantId, UUID userId) {
-        LoyaltyUser u = require(tenantId, userId);
-        u.setStatus(LoyaltyUser.Status.BLOCKED);
-        return u;
-    }
-
-    /**
-     * Lifts a fraud hold, returning the account to ACTIVE.
-     *
-     * <p>Until this existed, nothing in the service ever transitioned a row OUT
-     * of BLOCKED — {@code FraudService}'s velocity rule could set it and there
-     * was no way back except hand-written SQL against production. That was
-     * survivable only while the block was believed to be self-inflicted; it was
-     * not (any caller could block any account by naming its id), so a remedy is
-     * part of fixing that, not a separate feature.
-     *
-     * <p>Refuses anything that is not actually blocked, rather than silently
-     * flipping it to ACTIVE: a PENDING account is unproven and an INACTIVE one
-     * was aged out or deactivated, and neither is a fraud hold to lift. Turning
-     * this into a general "make the account active" lever is exactly how it
-     * would end up used to bypass those.
-     */
-    public LoyaltyUser unblock(UUID tenantId, UUID userId) {
-        LoyaltyUser u = require(tenantId, userId);
-        if (u.getStatus() != LoyaltyUser.Status.BLOCKED) {
-            throw LoyaltyException.conflict("USER_NOT_BLOCKED",
-                    "This account is not blocked (status " + u.getStatus() + ").");
-        }
-        u.setStatus(LoyaltyUser.Status.ACTIVE);
-        // Clear the reason too. FraudService blocks any row that is not already
-        // BLOCKED — including one sitting at INACTIVE/OPERATOR — so a hold can be
-        // stamped over a deactivation, and lifting it without clearing would
-        // leave an ACTIVE row still claiming an operator deactivated it. Nothing
-        // reads statusReason on an ACTIVE row today, which is exactly why a stale
-        // one would survive long enough to mislead whoever reads it first.
-        u.setStatusReason(null);
-        return u;
-    }
+    // Placing and lifting a fraud hold live in PhoneHoldService (V82): a hold is
+    // a property of the PHONE, so it is placed on, and lifted from, every
+    // projection of the phone at once, never one tenant's row.
 
     public LoyaltyUser require(UUID tenantId, UUID userId) {
         LoyaltyUser u = users.findById(userId)
@@ -708,17 +730,22 @@ public class UserService {
         }
         registrations.save(reg);
 
+        // V82: a proof never frees a held phone. Every projection this
+        // registration would make ACTIVE becomes BLOCKED instead (the
+        // born-BLOCKED rule of createWithWallet), and the hold's lift returns
+        // them to ACTIVE. Only the ones made spendable count as promoted.
+        boolean held = isPhoneHeld(phone);
         int promoted = 0;
         for (LoyaltyUser u : users.findByPhoneNumber(phone)) {
-            if (u.getStatus() == LoyaltyUser.Status.PENDING) {
-                u.setStatus(LoyaltyUser.Status.ACTIVE);
+            boolean moves = u.getStatus() == LoyaltyUser.Status.PENDING
+                    || (u.getStatus() == LoyaltyUser.Status.INACTIVE
+                        && u.getStatusReason() == LoyaltyUser.StatusReason.PENDING_EXPIRED);
+            if (moves) {
+                u.setStatus(held ? LoyaltyUser.Status.BLOCKED : LoyaltyUser.Status.ACTIVE);
                 u.setStatusReason(null);
-                promoted++;
-            } else if (u.getStatus() == LoyaltyUser.Status.INACTIVE
-                    && u.getStatusReason() == LoyaltyUser.StatusReason.PENDING_EXPIRED) {
-                u.setStatus(LoyaltyUser.Status.ACTIVE);
-                u.setStatusReason(null);
-                promoted++;
+                if (!held) {
+                    promoted++;
+                }
             }
         }
         metrics.incPendingPromoted(promoted);

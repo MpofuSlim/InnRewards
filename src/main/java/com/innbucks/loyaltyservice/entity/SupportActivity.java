@@ -85,6 +85,12 @@ public class SupportActivity {
         SESSIONS_REVOKED,
         POINTS_ADJUSTED,
         TRANSACTION_REVERSED,
-        MEMBERSHIP_UNBLOCKED
+        MEMBERSHIP_UNBLOCKED,
+        /**
+         * A fraud hold placed on the customer's PHONE (V82). Detail: newlyHeld,
+         * membershipsBlocked, tokensRevoked, noteId; through the admin endpoint
+         * also authority and via.
+         */
+        PHONE_HELD
     }
 }

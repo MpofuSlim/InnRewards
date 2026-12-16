@@ -59,11 +59,21 @@ import java.util.UUID;
  * merchant-admin grant on the cashier's employer.
  */
 public record CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUID userId,
-                            UUID organizationId) {
+                            UUID organizationId, boolean phoneProven) {
 
-    /** A caller with no loyalty organization — shop staff, customers, platform staff. */
+    /**
+     * For TESTS: a caller whose phone counts as proven. Main code builds the
+     * canonical form and says whether the token proved its phone
+     * ({@code CallerDetailsConstructionTest} fails the build otherwise).
+     */
+    public CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUID userId,
+                         UUID organizationId) {
+        this(merchantId, shopId, phoneClaim, userId, organizationId, true);
+    }
+
+    /** For TESTS: a caller with no loyalty organization whose phone counts as proven. */
     public CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUID userId) {
-        this(merchantId, shopId, phoneClaim, userId, null);
+        this(merchantId, shopId, phoneClaim, userId, null, true);
     }
 
     /**
@@ -123,15 +133,24 @@ public record CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUI
      * treated as owning no phone; staff keep whatever their ROLE allows.
      *
      * <p>Role-set equality, not a deny-list, so a role invented later fails
-     * closed. user-service puts no phone-proof marker on the access token (the
-     * proof is recorded on the refresh family, {@code refresh_tokens.phone_proof},
-     * which no access token carries), so the role set is the only signal there
-     * is.
+     * closed.
+     *
+     * <p><b>And the token must say a phone proved it (2026-12-16, the bot-abuse
+     * review):</b> {@link #phoneProven()}, which {@link JwtFilter} sets for a
+     * {@code loyalty-otp} / {@code loyalty-session} scoped session and for a fleet
+     * token carrying user-service's {@code phoneProof: true} (FC-90: the Super
+     * app's {@code /auth/exchange}, kept across refreshes). The role set alone was
+     * the only signal until user-service added that claim, and it let through
+     * every {@code [CUSTOMER]} token minted WITHOUT a phone proof: a password
+     * sign-in after an email reset, an account an admin set to {@code [CUSTOMER]},
+     * a business account whose business role a suspension withheld. Each names a
+     * phone that was only ever typed.
      */
     public static String currentProvenPhone() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (!isPlainCustomer(auth)) return null;
-        String phone = phoneClaimOf(auth);
+        if (!(auth.getDetails() instanceof CallerDetails cd) || !cd.phoneProven()) return null;
+        String phone = cd.phoneClaim();
         return phone == null || phone.isBlank() ? null : phone;
     }
 

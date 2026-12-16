@@ -78,7 +78,10 @@ class FraudVelocityByCallerTest {
 
         LoyaltyProperties props = mock(LoyaltyProperties.class);
         when(props.voucher()).thenReturn(new LoyaltyProperties.Voucher("s", 365, THRESHOLD, 60));
-        service = new FraudService(fraud, users, props, mock(LoyaltyMetrics.class));
+        when(users.findByPhoneNumber(ALICE)).thenReturn(List.of(alice));
+        when(users.findByPhoneNumber(BOB)).thenReturn(List.of(bob));
+        service = new FraudService(fraud, new com.innbucks.loyaltyservice.testsupport.PhoneHolds(users).service,
+                props, mock(LoyaltyMetrics.class));
     }
 
     @AfterEach

@@ -2,9 +2,7 @@ package com.innbucks.loyaltyservice.service;
 
 import com.innbucks.loyaltyservice.config.LoyaltyProperties;
 import com.innbucks.loyaltyservice.entity.FraudAttempt;
-import com.innbucks.loyaltyservice.entity.LoyaltyUser;
 import com.innbucks.loyaltyservice.repository.FraudAttemptRepository;
-import com.innbucks.loyaltyservice.repository.LoyaltyUserRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +18,7 @@ public class FraudService {
     private static final Logger log = LoggerFactory.getLogger(FraudService.class);
 
     private final FraudAttemptRepository fraud;
-    private final LoyaltyUserRepository users;
+    private final PhoneHoldService holds;
     private final LoyaltyProperties props;
     private final com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics;
 
@@ -52,11 +50,11 @@ public class FraudService {
             FraudAttempt.Reason.NOT_ASSIGNEE);
 
     public FraudService(FraudAttemptRepository fraud,
-                        LoyaltyUserRepository users,
+                        PhoneHoldService holds,
                         LoyaltyProperties props,
                         com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics) {
         this.fraud = fraud;
-        this.users = users;
+        this.holds = holds;
         this.props = props;
         this.metrics = metrics;
     }
@@ -125,8 +123,7 @@ public class FraudService {
     }
 
     /**
-     * Blocks the AUTHENTICATED CALLER's own loyalty account in the attempt's
-     * tenant, and nobody else's.
+     * Holds the AUTHENTICATED CALLER's own PHONE, and nobody else's (V82).
      *
      * <p><b>This used to block {@code userId}, the parameter above.</b> On the
      * voucher-redeem path that value is {@code req.userId()}: a raw body field,
@@ -134,32 +131,33 @@ public class FraudService {
      * before any ownership check. Five malformed redeems naming a victim's UUID
      * flipped that victim to BLOCKED. The rule now is the one that should always
      * have applied to a punitive action: <b>act only on an identity the request
-     * has PROVEN</b> — the plain customer's proven phone (FC-77), looked up in
-     * the attempt's tenant (FC-84), and since 2026-12-09 also the key the
-     * attempts are COUNTED by, so nothing the caller chooses can steer either
-     * the count or the block.
+     * has PROVEN</b> — the plain customer's proven phone (FC-77), which since
+     * 2026-12-09 is also the key the attempts are COUNTED by, so nothing the
+     * caller chooses can steer either the count or the hold.
      *
-     * <p><b>A staff-operated till blocks nobody</b> (it has no proven phone): at
+     * <p><b>The hold is the phone's, in every tenant (V82, 2026-12-16).</b> It
+     * used to block the caller's projection in the attempt's tenant only, which
+     * froze nothing: the MAIN wallet is global per phone, so the same phone spent
+     * it through its projection in every other tenant, and a caller with no
+     * projection in the attempt's tenant was not held at all.
+     * {@link PhoneHoldService#holdAutomatically} blocks every projection, signs
+     * the phone out and makes any new projection born BLOCKED.
+     *
+     * <p><b>A staff-operated till holds nobody</b> (it has no proven phone): at
      * a till the device is the shop's while the person presenting bad codes is a
-     * customer, and blocking the cashier would let any customer disable a member
+     * customer, and holding the cashier would let any customer disable a member
      * of staff. Same for the S2S paths. Those attempts are still recorded and
      * still counted on {@code loyalty.fraud.rejected}; only the automatic
      * punishment is withheld where it cannot be aimed.
+     *
+     * <p>Runs inside {@link #record}'s own transaction, which every counted path
+     * opens after the refused work's transaction has ended
+     * ({@code FraudEvidence}), so it never waits on a row lock the same request
+     * still holds.
      */
     private void blockCaller(UUID tenantId, String callerPhone, long count) {
-        String masked = com.innbucks.loyaltyservice.util.MsisdnMasking.mask(callerPhone);
-        if (tenantId == null) {
-            log.warn("Velocity threshold hit ({} refused attempts from caller {}) with no tenant — "
-                    + "recording only, blocking nobody", count, masked);
-            return;
-        }
-        users.findByTenantIdAndPhoneNumber(tenantId, callerPhone).ifPresentOrElse(u -> {
-            if (u.getStatus() != LoyaltyUser.Status.BLOCKED) {
-                u.setStatus(LoyaltyUser.Status.BLOCKED);
-                log.warn("Auto-blocking caller's loyalty account {} after {} refused attempts from caller {}",
-                        u.getId(), count, masked);
-            }
-        }, () -> log.warn("Velocity threshold hit ({} refused attempts from caller {}) but the caller has no "
-                + "account in tenant {} — recording only, blocking nobody", count, masked, tenantId));
+        // PhoneHoldService logs the hold (masked phone, accounts blocked, the
+        // tenant that tripped it) and counts it on loyalty.phone_hold.
+        holds.holdAutomatically(tenantId, callerPhone, count);
     }
 }

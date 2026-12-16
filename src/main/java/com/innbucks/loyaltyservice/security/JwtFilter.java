@@ -300,6 +300,10 @@ public class JwtFilter extends OncePerRequestFilter {
             // same shape.
             boolean phoneScopedSession =
                     services.contains(LOYALTY_OTP_SCOPE) || services.contains(LOYALTY_SESSION_SCOPE);
+            // Whether this token PROVED its phone (2026-12-16): the scoped session
+            // below, or a fleet token user-service marked phoneProof (FC-90).
+            // Ownership reads it through CallerDetails.currentProvenPhone().
+            boolean phoneProven = jwtUtil.extractPhoneProof(token);
             if (roles.isEmpty()
                     && phoneScopedSession
                     && phoneNumber != null && !phoneNumber.isBlank()) {
@@ -315,6 +319,7 @@ public class JwtFilter extends OncePerRequestFilter {
                     return;
                 }
                 authorities.add(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
+                phoneProven = true;
                 // What POST /loyalty/session/exchange checks before it opens a
                 // chain: how fresh the proof is, that it is used once, and that
                 // it was not itself handed out by a chain (FC-83).
@@ -341,7 +346,8 @@ public class JwtFilter extends OncePerRequestFilter {
             }
 
             var auth = new UsernamePasswordAuthenticationToken(email, null, authorities);
-            auth.setDetails(new CallerDetails(merchantId, shopId, phoneNumber, userId, loyaltyOrganizationId));
+            auth.setDetails(new CallerDetails(merchantId, shopId, phoneNumber, userId, loyaltyOrganizationId,
+                    phoneProven));
             SecurityContextHolder.getContext().setAuthentication(auth);
             // TRACE, not DEBUG: this line carries the subject (email = PII) plus
             // the caller's roles on every authenticated request. Keep it off by

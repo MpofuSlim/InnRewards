@@ -80,7 +80,9 @@ class FraudVelocityCountsOnlyGuessingTest {
 
         LoyaltyProperties props = mock(LoyaltyProperties.class);
         when(props.voucher()).thenReturn(new LoyaltyProperties.Voucher("s", 365, THRESHOLD, 60));
-        service = new FraudService(fraud, users, props, metrics);
+        when(users.findByPhoneNumber(ALICE)).thenReturn(List.of(alice));
+        service = new FraudService(fraud, new com.innbucks.loyaltyservice.testsupport.PhoneHolds(users).service,
+                props, metrics);
 
         var auth = new UsernamePasswordAuthenticationToken("customer", null,
                 List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));

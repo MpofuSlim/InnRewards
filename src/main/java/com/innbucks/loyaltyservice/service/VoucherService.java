@@ -693,6 +693,16 @@ public class VoucherService {
     }
 
     /**
+     * Is this voucher's holder under a fraud hold: its phone held (V82), or its
+     * account in the voucher's tenant BLOCKED from before V82? False for bulk
+     * stock, which has no holder.
+     */
+    private boolean holderUnderFraudHold(Voucher v) {
+        return userService.isPhoneHeld(holderPhone(v))
+                || holderAccount(v).map(u -> u.getStatus() == LoyaltyUser.Status.BLOCKED).orElse(false);
+    }
+
+    /**
      * The loyalty account that HOLDS this voucher, resolved from the voucher
      * itself — never from a request field.
      *
@@ -1733,8 +1743,14 @@ public class VoucherService {
         // holder is bound by phone above, so the holder's loyalty account state
         // (often a PENDING projection nobody uses) has nothing to say about it.
         java.util.Optional<LoyaltyUser> holder = partner != null ? java.util.Optional.empty() : holderAccount(v);
-        if (holder.isPresent()) {
-            switch (userService.spendabilityOf(holder.get())) {
+        // V82: a fraud hold is the PHONE's, so it refuses a held holder's voucher
+        // even in a tenant where the holder has no account (an empty holder above
+        // used to mean "no account to check"). Bulk stock has no holder phone.
+        UserService.Spendability verdict = holder.isPresent() ? userService.spendabilityOf(holder.get())
+                : partner == null && userService.isPhoneHeld(holderPhone(v)) ? UserService.Spendability.BLOCKED
+                : null;
+        if (verdict != null) {
+            switch (verdict) {
                 case OK -> { /* spendable */ }
                 case BLOCKED -> {
                     rejectRedemption(v, merchantId, req, "holder account blocked");
@@ -2311,6 +2327,16 @@ public class VoucherService {
         // staff role through, SHOP_USER included, and a transfer re-points the
         // voucher's code at a phone the caller chooses.
         boolean staffActing = requireCallerMayTransferVoucher(tenantId, v);
+
+        // A voucher under a fraud hold does not move (V82, 2026-12-16). Without
+        // this, a held holder (who can no longer redeem) passed the voucher to
+        // an accomplice, whose own account then redeemed it. The hold is the
+        // phone's (PhoneHoldService); a holder account BLOCKED before V82 counts
+        // the same. Refused for everyone, staff included: lift the hold first.
+        if (holderUnderFraudHold(v)) {
+            throw LoyaltyException.forbidden("USER_BLOCKED",
+                    "This voucher's account is currently suspended. Please contact support.");
+        }
 
         // THE single-hop rule.
         if (v.getTransferredAt() != null) {

@@ -17,6 +17,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -579,37 +580,91 @@ class UserServiceTest {
         assertThat(revoked.getRevokedReason()).isNull();
     }
 
+    // The unblock cases moved to PhoneHoldServiceTest with the unblock itself
+    // (V82: a fraud hold is the PHONE's, placed and lifted by PhoneHoldService).
+
     @Test
-    void unblock_clearsTheStatusReason_soAnActiveRowMakesNoStaleClaim() {
-        // Only visible where the two changes meet. FraudService blocks any row
-        // that is not already BLOCKED — including one sitting at
-        // INACTIVE/OPERATOR — so a hold can be stamped over a deactivation.
-        // Lifting it without clearing the reason would leave an ACTIVE row still
-        // claiming an operator deactivated it. Nothing reads statusReason on an
-        // ACTIVE row, which is precisely why a stale one would survive.
-        LoyaltyUser u = withStatus(LoyaltyUser.Status.BLOCKED);
-        u.setStatusReason(LoyaltyUser.StatusReason.OPERATOR);
-        UUID id = u.getId();
-        when(users.findById(id)).thenReturn(Optional.of(u));
+    void v82_aHeldPhoneIsBlocked_whateverItsAccountSays() {
+        // The account's own status is only a cache of the hold: an ACTIVE row on
+        // a held phone (created in the instant of the hold) spends nothing.
+        com.innbucks.loyaltyservice.testsupport.PhoneHolds holds =
+                new com.innbucks.loyaltyservice.testsupport.PhoneHolds(users);
+        service.setPhoneHolds(holds.repository);
+        LoyaltyUser u = withStatus(LoyaltyUser.Status.ACTIVE);
+        holds.held.add(u.getPhoneNumber());
 
-        service.unblock(TENANT, id);
-
-        assertThat(u.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
-        assertThat(u.getStatusReason()).isNull();
+        assertThat(service.spendabilityOf(u)).isEqualTo(UserService.Spendability.BLOCKED);
+        assertThatThrownBy(() -> service.requireSpendable(u))
+                .isInstanceOfSatisfying(LoyaltyException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo("USER_BLOCKED"));
     }
 
     @Test
-    void unblock_refusesAnAccountThatIsNotBlocked() {
-        // Must not become a general make-it-active lever: PENDING is unproven
-        // and INACTIVE was aged out or deactivated, and neither is a fraud hold.
-        LoyaltyUser u = withStatus(LoyaltyUser.Status.PENDING);
-        UUID id = u.getId();
-        when(users.findById(id)).thenReturn(Optional.of(u));
+    void v82_aNewAccountOfAHeldPhoneIsBornBlocked_evenWhenRegistered() {
+        com.innbucks.loyaltyservice.testsupport.PhoneHolds holds =
+                new com.innbucks.loyaltyservice.testsupport.PhoneHolds(users);
+        service.setPhoneHolds(holds.repository);
+        holds.held.add(PHONE);
+        when(registrations.existsByPhoneNumberAndRevokedAtIsNull(PHONE)).thenReturn(true);
+        when(users.findByTenantIdAndPhoneNumber(TENANT, PHONE)).thenReturn(Optional.empty());
+        when(users.save(any(LoyaltyUser.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        assertThatThrownBy(() -> service.unblock(TENANT, id))
-                .isInstanceOfSatisfying(LoyaltyException.class,
-                        ex -> assertThat(ex.getCode()).isEqualTo("USER_NOT_BLOCKED"));
-        assertThat(u.getStatus()).isEqualTo(LoyaltyUser.Status.PENDING);
+        LoyaltyUser created = service.findOrCreatePending(TENANT, PHONE, null);
+
+        assertThat(created.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+    }
+
+    @Test
+    void v82_aNewAccountOfAHeldUnregisteredPhoneIsBornPending() {
+        // PENDING spends nothing anyway, and staying PENDING is what keeps a
+        // later lift (BLOCKED -> ACTIVE) from ever skipping a registration.
+        com.innbucks.loyaltyservice.testsupport.PhoneHolds holds =
+                new com.innbucks.loyaltyservice.testsupport.PhoneHolds(users);
+        service.setPhoneHolds(holds.repository);
+        holds.held.add(PHONE);
+        when(registrations.existsByPhoneNumberAndRevokedAtIsNull(PHONE)).thenReturn(false);
+        when(users.findByTenantIdAndPhoneNumber(TENANT, PHONE)).thenReturn(Optional.empty());
+        when(users.save(any(LoyaltyUser.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        LoyaltyUser created = service.findOrCreatePending(TENANT, PHONE, null);
+
+        assertThat(created.getStatus()).isEqualTo(LoyaltyUser.Status.PENDING);
+        assertThat(service.spendabilityOf(created)).isEqualTo(UserService.Spendability.BLOCKED);
+    }
+
+    @Test
+    void v82_aProofNeverFreesAHeldPhone_itsAccountsBecomeBlocked() {
+        // A customer signing in (or ticketing's webhook) while their phone is
+        // held: the registration is recorded, and every account it would have
+        // made ACTIVE becomes BLOCKED instead, for the lift to release.
+        com.innbucks.loyaltyservice.testsupport.PhoneHolds holds =
+                new com.innbucks.loyaltyservice.testsupport.PhoneHolds(users);
+        service.setPhoneHolds(holds.repository);
+        holds.held.add(PHONE);
+        LoyaltyUser pending = withStatus(LoyaltyUser.Status.PENDING);
+        LoyaltyUser agedOut = withStatus(LoyaltyUser.Status.INACTIVE);
+        agedOut.setStatusReason(LoyaltyUser.StatusReason.PENDING_EXPIRED);
+        when(registrations.lockByPhoneNumber(PHONE)).thenReturn(Optional.empty());
+        when(users.findByPhoneNumber(PHONE)).thenReturn(java.util.List.of(pending, agedOut));
+
+        UserService.RegistrationResult result = service.registerPhone(
+                PHONE, PhoneRegistration.Source.TICKETING_OTP, null, null, null);
+
+        assertThat(result.newlyRegistered()).isTrue();
+        assertThat(result.projectionsPromoted()).isZero();
+        assertThat(pending.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+        assertThat(agedOut.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+        assertThat(agedOut.getStatusReason()).isNull();
+        verify(registrations).save(any(PhoneRegistration.class));
+    }
+
+    @Test
+    void v82_noHoldStore_meansNoPhoneIsHeld() {
+        // A service built by hand (no setter called) behaves exactly as before V82.
+        LoyaltyUser u = withStatus(LoyaltyUser.Status.ACTIVE);
+
+        assertThat(service.isPhoneHeld(u.getPhoneNumber())).isFalse();
+        assertThat(service.spendabilityOf(u)).isEqualTo(UserService.Spendability.OK);
     }
 
     @Test

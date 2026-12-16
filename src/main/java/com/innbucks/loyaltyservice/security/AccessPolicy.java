@@ -597,6 +597,36 @@ public final class AccessPolicy {
                 "Lifting a fraud hold needs SUPER_ADMIN or " + SupportPermissions.SUPERVISE);
     }
 
+    /** How a caller places a fraud hold: see {@link #fraudHoldPlacer()}. */
+    public enum FraudHoldPlacer {
+        /** Unbound, on the account the request names in the tenant it names. */
+        SUPER_ADMIN,
+        /** Bound to the agent's own live support lookup of the phone. */
+        SUPPORT
+    }
+
+    /**
+     * Who may PLACE a fraud hold on a phone (V82, 2026-12-16): SUPER_ADMIN, and
+     * the InnBucks support team holding {@link SupportPermissions#MANAGE}, the
+     * permission an agent already signs a customer out with. Placing a hold is
+     * the protective half: an agent who sees fraud freezes it at once, and the
+     * hold is recorded with the agent's reason. LIFTING it stays
+     * {@link #fraudHoldLifter()}'s (a supervisor or SUPER_ADMIN), so one agent
+     * can stop a phone but never free one. Nobody else, a merchant above all: a
+     * hold reaches the phone in every tenant, which no business owns.
+     */
+    @Decision
+    public static FraudHoldPlacer fraudHoldPlacer() {
+        if (CallerDetails.hasAnyRole(SUPER_ADMIN)) {
+            return FraudHoldPlacer.SUPER_ADMIN;
+        }
+        if (CallerDetails.hasAnyRole(SupportPermissions.MANAGE)) {
+            return FraudHoldPlacer.SUPPORT;
+        }
+        throw new org.springframework.security.access.AccessDeniedException(
+                "Placing a fraud hold needs SUPER_ADMIN or " + SupportPermissions.MANAGE);
+    }
+
     // =====================================================================
     // Partners (the InnBucks middleware selling a merchant's vouchers, V62)
     // =====================================================================

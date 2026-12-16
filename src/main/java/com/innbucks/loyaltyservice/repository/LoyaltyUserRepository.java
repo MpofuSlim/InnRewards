@@ -39,6 +39,10 @@ public interface LoyaltyUserRepository extends JpaRepository<LoyaltyUser, UUID> 
      * spend gate heals whichever the customer touches; this converges the rest
      * so a report or an admin screen never shows a registered customer as
      * pending.
+     *
+     * <p>A held phone (V82) is left out: healing would make it ACTIVE under the
+     * hold. Its PENDING rows stay PENDING (they spend nothing) and are healed by
+     * the first sweep after the hold is lifted.
      */
     @Query("""
         SELECT u FROM LoyaltyUser u
@@ -46,6 +50,8 @@ public interface LoyaltyUserRepository extends JpaRepository<LoyaltyUser, UUID> 
            AND EXISTS (SELECT 1 FROM PhoneRegistration r
                         WHERE r.phoneNumber = u.phoneNumber
                           AND r.revokedAt IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM PhoneHold h
+                            WHERE h.phoneNumber = u.phoneNumber)
         """)
     List<LoyaltyUser> findPendingButRegistered();
 

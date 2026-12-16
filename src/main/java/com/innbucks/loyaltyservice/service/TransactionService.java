@@ -182,8 +182,10 @@ public class TransactionService {
                 ? users.require(tenantId, req.userId())
                 : users.findOrCreatePending(tenantId, req.assigneePhone(), merchantId);
         // Accrual is allowed for PENDING (the whole point of the feature);
-        // BLOCKED still rejects so fraud holds stick.
-        if (u.getStatus() == LoyaltyUser.Status.BLOCKED) {
+        // BLOCKED still rejects so fraud holds stick, and since V82 so does a
+        // held PHONE whatever this projection's status: a PENDING projection of
+        // the phone, or one created in the same instant as the hold.
+        if (u.getStatus() == LoyaltyUser.Status.BLOCKED || users.isPhoneHeld(u.getPhoneNumber())) {
             throw LoyaltyException.forbidden("USER_BLOCKED", "Your account is currently suspended. Please contact support.");
         }
         if (channel == EarnChannel.TYPED_PHONE && props.earn().selfBlock()) {

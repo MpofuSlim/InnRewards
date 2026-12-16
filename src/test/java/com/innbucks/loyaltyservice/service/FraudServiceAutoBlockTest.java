@@ -7,6 +7,7 @@ import com.innbucks.loyaltyservice.entity.LoyaltyUser;
 import com.innbucks.loyaltyservice.repository.FraudAttemptRepository;
 import com.innbucks.loyaltyservice.repository.LoyaltyUserRepository;
 import com.innbucks.loyaltyservice.security.CallerDetails;
+import com.innbucks.loyaltyservice.testsupport.PhoneHolds;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -33,6 +34,9 @@ import static org.mockito.Mockito.when;
  *
  * <p>Answer: only the authenticated caller's own. Everything else here is a way
  * of trying to break that.
+ *
+ * <p>Since V82 (2026-12-16) the hold is the caller's PHONE's, in every tenant,
+ * through a real {@code PhoneHoldService} over these mocks.
  */
 class FraudServiceAutoBlockTest {
 
@@ -43,6 +47,7 @@ class FraudServiceAutoBlockTest {
 
     private FraudAttemptRepository fraud;
     private LoyaltyUserRepository users;
+    private PhoneHolds holds;
     private FraudService service;
 
     private LoyaltyUser attacker;
@@ -59,13 +64,16 @@ class FraudServiceAutoBlockTest {
         when(props.voucher()).thenReturn(
                 new LoyaltyProperties.Voucher("s", 365, 5, 60));
 
-        service = new FraudService(fraud, users, props, metrics);
+        holds = new PhoneHolds(users);
+        service = new FraudService(fraud, holds.service, props, metrics);
 
         attacker = user(ATTACKER_PHONE);
         victim = user(VICTIM_PHONE);
-        // The caller's account is found by (tenant, PROVEN phone) — FC-84.
+        // The hold is the caller's PROVEN phone's (FC-84, V82): every account of it.
         when(users.findByTenantIdAndPhoneNumber(TENANT, ATTACKER_PHONE)).thenReturn(Optional.of(attacker));
         when(users.findByTenantIdAndPhoneNumber(TENANT, VICTIM_PHONE)).thenReturn(Optional.of(victim));
+        when(users.findByPhoneNumber(ATTACKER_PHONE)).thenReturn(List.of(attacker));
+        when(users.findByPhoneNumber(VICTIM_PHONE)).thenReturn(List.of(victim));
 
         // Every call in this class is at or over the velocity threshold, so the
         // block branch is always reached; what differs is who it may act on.
@@ -131,6 +139,7 @@ class FraudServiceAutoBlockTest {
         assertThat(victim.getStatus())
                 .as("a victim named only in the request body must never be blocked by it")
                 .isEqualTo(LoyaltyUser.Status.ACTIVE);
+        assertThat(holds.held).doesNotContain(VICTIM_PHONE);
     }
 
     @Test
@@ -174,6 +183,7 @@ class FraudServiceAutoBlockTest {
 
             assertThat(victim.getStatus()).as(other).isEqualTo(LoyaltyUser.Status.ACTIVE);
         }
+        assertThat(holds.held).isEmpty();
     }
 
     @Test
@@ -190,6 +200,7 @@ class FraudServiceAutoBlockTest {
 
         assertThat(victim.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
         assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        assertThat(holds.held).isEmpty();
     }
 
     @Test
@@ -201,6 +212,7 @@ class FraudServiceAutoBlockTest {
         recordAttempt(victim.getId());
 
         assertThat(victim.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        assertThat(holds.held).isEmpty();
     }
 
     @Test
@@ -244,29 +256,50 @@ class FraudServiceAutoBlockTest {
     }
 
     @Test
-    @DisplayName("FC-84: the block stays in the attempt's tenant: the same phone elsewhere is untouched")
-    void theBlockIsTheAttemptsTenantOnly() {
+    @DisplayName("V82: the hold is the PHONE's: the same phone's account in another tenant is blocked too")
+    void theHoldReachesTheSamePhoneInEveryTenant() {
+        // Flipped from FC-84's "the block stays in the attempt's tenant". That
+        // froze nothing: the MAIN wallet is global per phone, so the same phone
+        // kept spending it through its account in every other tenant.
         LoyaltyUser elsewhere = user(ATTACKER_PHONE);
-        UUID otherTenant = UUID.randomUUID();
-        elsewhere.setTenantId(otherTenant);
-        when(users.findByTenantIdAndPhoneNumber(otherTenant, ATTACKER_PHONE)).thenReturn(Optional.of(elsewhere));
+        elsewhere.setTenantId(UUID.randomUUID());
+        when(users.findByPhoneNumber(ATTACKER_PHONE)).thenReturn(List.of(attacker, elsewhere));
         authenticateAsCustomer(attacker);
 
         recordAttempt(attacker.getId());
 
         assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
-        assertThat(elsewhere.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+        assertThat(elsewhere.getStatus()).isEqualTo(LoyaltyUser.Status.BLOCKED);
+        assertThat(holds.held).containsExactly(ATTACKER_PHONE);
     }
 
     @Test
-    @DisplayName("a caller with no account in the tenant blocks nobody")
-    void noAccountInTheTenant_blocksNobody() {
-        authenticateAsCustomer("+263773333333", UUID.randomUUID());
+    @DisplayName("V82: a caller with no account in the tenant still has its own phone held, and nobody else's")
+    void noAccountInTheTenant_holdsTheCallersPhoneOnly() {
+        // Flipped from "blocks nobody": with no account in the attempt's tenant
+        // the caller escaped entirely. The phone is held, so any account it has
+        // or opens later is BLOCKED.
+        String stranger = "+263773333333";
+        when(users.findByPhoneNumber(stranger)).thenReturn(List.of());
+        authenticateAsCustomer(stranger, UUID.randomUUID());
 
         recordAttempt(victim.getId());
 
+        assertThat(holds.held).containsExactly(stranger);
         assertThat(victim.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
         assertThat(attacker.getStatus()).isEqualTo(LoyaltyUser.Status.ACTIVE);
+    }
+
+    @Test
+    @DisplayName("V82: the hold signs the caller's phone out of every loyalty session")
+    void theHoldSignsThePhoneOut() {
+        authenticateAsCustomer(attacker);
+
+        recordAttempt(attacker.getId());
+
+        org.mockito.Mockito.verify(holds.sessions).revokeAllForPhone(ATTACKER_PHONE, "fraud_hold");
+        org.mockito.Mockito.verify(holds.sessions, org.mockito.Mockito.never())
+                .revokeAllForPhone(org.mockito.ArgumentMatchers.eq(VICTIM_PHONE), any());
     }
 
     @Test

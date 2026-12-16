@@ -812,18 +812,33 @@ vouchers and wallet.
 use it for ownership: a plain customer token, role set exactly `{CUSTOMER}`
 (`CallerDetails.isPlainCustomer`, the same role-set equality as `TenantContext`,
 ignoring `SERVICE_*` / `TIER_*` / `VERIFIED` / permission codes). That covers:
-- user-service's phone-proof sessions (`/auth/exchange`, the OTP login), whose
-  roles it narrows to `[CUSTOMER]` at the mint;
-- a customer account's own sign-in: user-service creates a CUSTOMER only after
-  an OTP, an exchange assertion or an SMS code proved the number;
+- user-service's phone-proof sessions (`/auth/exchange`, the gate sign-in),
+  whose roles it narrows to `[CUSTOMER]` at the mint and which it marks
+  `phoneProof: true` (FC-90, kept across refreshes);
 - loyalty's `loyalty-otp` / `loyalty-session` scoped tokens, which `JwtFilter`
   turns into `ROLE_CUSTOMER` and nothing else.
 
-**There is no phone-proof marker on the access token** (read in user-service,
-2026-12-08): `AuthService.buildResponse` records the proof on the REFRESH family
-(`refresh_tokens.phone_proof`) and narrows the roles, and `JwtUtil.generateToken`
-mints no claim for it. So the role set is the only signal; if user-service ever
-adds a marker claim, prefer it and keep the role rule beside it.
+**And the token must say a phone proved it (2026-12-16, the bot-abuse review).**
+`JwtFilter` puts `CallerDetails.phoneProven` on the request: true for a
+`loyalty-otp` / `loyalty-session` scoped session, and for a fleet token carrying
+user-service's `phoneProof: true` (`JwtUtil.PHONE_PROOF_CLAIM`,
+`extractPhoneProof`, false on anything else). `currentProvenPhone()` needs BOTH
+the plain-customer role set and `phoneProven`. Until user-service added the
+claim, the role set was the only signal, and it let through every `[CUSTOMER]`
+token minted WITHOUT a proof: a password sign-in to a customer account (its
+email reset by email alone), an account an admin `setRoles`'d to `[CUSTOMER]`,
+a business account whose business role a service suspension withheld. Each named
+a phone that was only ever typed.
+- **Main code builds `CallerDetails` with all six arguments** (the canonical
+  constructor, stating `phoneProven`). The four- and five-argument constructors
+  are for tests and count the phone as proven; `CallerDetailsConstructionTest`
+  fails the build on a main-code caller of either.
+- **Deploy:** needs user-service with FC-90 (the `phoneProof` claim) live first,
+  or every Super app session loses its proven phone here until its next refresh.
+  Staging runs it (ticketing #921, 2026-12-08); before production, check that
+  production's user-service image includes #921. Test tokens: `TestJwtFactory` marks a token
+  whose roles are exactly `[CUSTOMER]` `phoneProof: true` unless told otherwise
+  (`phoneProof(false)` models a password sign-in).
 
 - **Where the proven phone is read:** `UserService.requireCallerOwns` (points
   transfer, transfer-QR issue, QR consume), `requireCallerOwnsOrIsAdmin`'s owner
@@ -856,11 +871,10 @@ adds a marker claim, prefer it and keep the role rule beside it.
   supervisor burns, redeems, lists by phone and marks viewed through the STAFF
   branches (roles + `MerchantAuthz`), which never read the phone. The POS guide
   v2.4 tests pass unchanged.
-- **Stated residuals, user-service's to close:** a business account that gained
-  CUSTOMER (`mayAlsoBeCustomer`) and then has its business role withheld by a
-  service suspension mints `[CUSTOMER]` on its password sign-in; and an admin
-  can `setRoles` an account to `[CUSTOMER]` alone. Either is a plain customer
-  token on a phone typed at creation.
+- **Closed 2026-12-16 (they were user-service's residuals):** a business account
+  that gained CUSTOMER and then had its business role withheld, and an account
+  an admin `setRoles`'d to `[CUSTOMER]` alone, mint `[CUSTOMER]` on a password
+  sign-in, which carries no `phoneProof`: their phone no longer counts here.
 - **Rule not to break:** a new ownership decision uses `currentProvenPhone()`.
   A new raw read must be a refusing guard or a stamp, listed with its reason.
 - **Deploy:** loyalty-service alone, no migration. Rollback is a clean
@@ -872,13 +886,16 @@ adds a marker claim, prefer it and keep the role rule beside it.
   `MeStatementAndVouchersTest`, `PhoneVoucherViewTest`, `VoucherTransferStaffTest`,
   `QrShopAttributionAndStatusTest`, `VoucherRedemptionGuardsTest`,
   `LoyaltySessionControllerTest`, `FraudServiceAutoBlockTest`,
-  `VoucherGuessGuardTest`, and through the real chain `MeControllerSecurityTest`
-  and `VoucherControllerSecurityTest`.
+  `VoucherGuessGuardTest`, `CallerDetailsConstructionTest` (2026-12-16), the
+  `phoneProof` cases in `JwtFilterOtpSessionScopeTest`, and through the real
+  chain `MeControllerSecurityTest` and `VoucherControllerSecurityTest`.
 
 ## The fraud auto-block may only ever act on the CALLER
 
 `FraudService.record` writes an evidence row and, past the velocity threshold,
-can set `LoyaltyUser.status = BLOCKED`. Two rules, both learned the hard way:
+puts the caller's PHONE under a fraud hold (V82, next section; until 2026-12-16
+it set one projection's `status = BLOCKED`). Two rules, both learned the hard
+way:
 
 - **The block subject is resolved from the security context, never from a
   parameter.** It used to block the `userId` argument, which on the voucher
@@ -886,8 +903,9 @@ can set `LoyaltyUser.status = BLOCKED`. Two rules, both learned the hard way:
   `VoucherService.doRedeem`, before the voucher is known to exist and before any
   ownership check. Five malformed redeems naming a victim's UUID blocked that
   victim, in any tenant. Only a plain customer (`CallerDetails.currentProvenPhone()`
-  non-null) can be blocked, and only ever themselves: the account found by
-  their PROVEN phone in the attempt's tenant (FC-84). The token's `userId` claim
+  non-null) can be blocked, and only ever themselves: their PROVEN phone, held
+  in every tenant since V82 (FC-84 found their account in the attempt's tenant
+  only). The token's `userId` claim
   is never read for it: it is user-service's account uuid (loyalty's own session
   tokens carry none), never a `loyalty_users.id`, which is why the old
   `findById(userId claim)` lookup found nothing and the block never fired.
@@ -904,8 +922,9 @@ still counted (`fraud_attempts`, `loyalty.fraud.rejected`); only the automatic
 punishment is withheld where it cannot be aimed.
 
 Unblock is the **only** way out of BLOCKED — nothing else in the service
-clears it. It refuses a non-BLOCKED account rather than becoming a general
-make-it-active lever that bypasses PENDING/INACTIVE.
+clears it. Since V82 it lifts the PHONE's hold and releases every programme. It
+refuses an account that is neither BLOCKED nor on a held phone rather than
+becoming a general make-it-active lever that bypasses PENDING/INACTIVE.
 
 **Who lifts a fraud hold (owner decision, 2026-12-09): SUPER_ADMIN and the
 InnBucks support team, never a merchant.** Until then any MERCHANT_ADMIN member
@@ -943,6 +962,102 @@ merchant could undo the hold its fraud rule exists to keep. One rule,
 - Pinned by `FraudHoldUnblockAuthorityTest` (real chain, Postgres),
   `LoyaltyUserAdminControllerSecurityTest`, `AccessPolicyTest` and the known
   gaps in `AuthorizationPolicyEnforcementTest`.
+
+## A fraud hold is a property of the PHONE (V82, 2026-12-16)
+
+**A fraud hold freezes the phone in every programme, not one membership.**
+No ticket (owner decision: the bot-abuse batches run without tickets,
+2026-12-16). Found in the bot-abuse review: the MAIN wallet is global per
+phone, so `status = BLOCKED` on one per-tenant projection froze nothing. The
+same phone spent the same wallet through its membership in any other
+programme, and a new membership elsewhere started ACTIVE.
+
+- **`phone_holds` (V82) is the fact; a projection's BLOCKED is its cache.** One
+  row per held phone: `kind` (AUTOMATIC / MANUAL), `held_at`, `held_by` (the
+  agent's login or the SUPER_ADMIN's email; null when automatic), `tenant_id`
+  (where an automatic hold tripped), `note` (the reason, at most 500). Written
+  only by `PhoneHoldService` (`insertIfAbsent`, `ON CONFLICT DO NOTHING`;
+  `deleteByPhone`).
+- **Every gate reads the fact first.** `UserService.spendabilityOf` answers
+  BLOCKED for a held phone whatever its projection says, so every points spend,
+  points transfer and voucher redeem refuses it `403 USER_BLOCKED`. The holder's
+  own voucher transfer refuses it too ("This voucher's account is currently
+  suspended. Please contact support.", also for a holder account BLOCKED before
+  V82), and so does every earn (`TransactionService.post`, every channel), as
+  it refused a BLOCKED account. A held phone still RECEIVES points and vouchers
+  from someone else; it can use them after the lift. A voucher redeem whose
+  holder has no account in the voucher's tenant reads the hold too.
+- **Placing a hold** (`PhoneHoldService`):
+  - every ACTIVE projection of the phone becomes BLOCKED, in every tenant.
+    PENDING and INACTIVE keep their status: they spend nothing, and leaving them
+    is what lets the lift restore BLOCKED to ACTIVE without ever skipping a
+    registration;
+  - the phone is signed out of every loyalty session
+    (`LoyaltySessionService.revokeAllForPhone`, reason `fraud_hold` /
+    `manual_hold`: every refresh chain, and its access tokens through the Redis
+    cutoff after commit). A fleet CUSTOMER token from user-service stays valid,
+    but everything it reaches here is refused;
+  - holding a held phone again keeps the first hold row and its reason, still
+    blocks any ACTIVE projection, signs out again, and is recorded;
+  - a newly placed hold counts on `loyalty.phone_hold{action=placed,kind=automatic|manual}`
+    (registered at 0).
+- **While held, nothing makes the phone spendable:** a membership created is
+  born BLOCKED where it would have been born ACTIVE (`createWithWallet`, the
+  batch create); a registration makes BLOCKED what it would have made ACTIVE
+  (`registerPhone`: still recorded, not counted as promoted); the sweeper's heal
+  arm skips a held phone (`findPendingButRegistered`); the spend gate's PENDING
+  heal never runs (the hold is checked first).
+- **Who places one:**
+  - the velocity rule (`FraudService`, AUTOMATIC), only on the caller's own
+    PROVEN phone ("The fraud auto-block may only ever act on the CALLER");
+  - InnBucks support: `POST /loyalty/support/lookups/{lookupId}/block`
+    (`loyalty-support:manage`, the agent's own live lookup, `reason` Required),
+    answering `{newlyHeld, membershipsBlocked, tokensRevoked, noteId}`; one
+    `PHONE_HELD` activity row, the reason in a note;
+  - SUPER_ADMIN: `POST /loyalty/users/{userId}/block` (`X-Tenant-Id` Required,
+    `reason` Required), the same hold on the account's phone; `PHONE_HELD` with
+    `authority: SUPER_ADMIN`, `via: admin_endpoint`;
+  - `AccessPolicy.fraudHoldPlacer()` is the rule (SUPER_ADMIN, else
+    `loyalty-support:manage`). Never a merchant: a merchant admin, shop staff
+    and customers are 403 on both.
+- **Who lifts one: unchanged** (`fraudHoldLifter()`: SUPER_ADMIN, or
+  `loyalty-support:supervise` bound to a lookup), so one agent can stop a phone
+  but never free one. The unblock lifts the PHONE: it deletes the hold and
+  returns every BLOCKED projection of the phone, in every tenant, to ACTIVE
+  (status reason cleared); PENDING and INACTIVE keep theirs. It is allowed when
+  the named account is BLOCKED or its phone is held (so a held phone whose
+  memberships are all PENDING can be released), else `409 USER_NOT_BLOCKED`.
+  Counted on `loyalty.phone_hold{action=lifted,kind=manual}`.
+- **Locks: none added.** An automatic hold runs in `FraudService.record`
+  (REQUIRES_NEW, after the work's transaction through `FraudEvidence`), so it
+  never waits on a row its caller holds. Not taken: the per-phone create lock.
+  A membership created in the same instant as a hold can be left ACTIVE; the
+  spend gate and the earn guard read the hold, so it earns and spends nothing,
+  and the lift or the next hold converges it.
+- **Residuals, stated:** a partner voucher of a held phone still redeems
+  through the partner's own API (that path never reads the holder's account, so
+  partners see no change); a fleet CUSTOMER access token is not signed out (it
+  reaches nothing here, and user-service's sessions are user-service's).
+- **What clients see:** the Super app gets `403 USER_BLOCKED` on spends,
+  transfers and voucher transfers in every programme for a held phone, and its
+  loyalty session ends. Tills: a held customer's earn and burn are
+  `403 USER_BLOCKED`, a code the POS guide already lists; the POS guide tests
+  pass unchanged. The Foundry portal and the support portal: the two new block
+  endpoints, and the unblock now releases every programme.
+- **Deploy:** loyalty-service alone, after V81 (#306). V82 is one new table.
+  Rollback is a clean `set image` with a caveat: the old image ignores
+  `phone_holds`, so a hold placed on the new image remains only as BLOCKED
+  projections (per-tenant blocks the old unblock lifts), and a held phone's
+  PENDING or new memberships are no longer refused. Lift holds before rolling
+  back.
+- Pinned by `PhoneHoldServiceTest`, `FraudServiceAutoBlockTest`,
+  `FraudVelocityByCallerTest`, `FraudVelocityCountsOnlyGuessingTest`, the `v82_*`
+  cases in `UserServiceTest`, the held-phone earn in `TransactionServiceTest`,
+  `PhoneHoldFlowTest` (real chain and Postgres: placing by an agent and by
+  SUPER_ADMIN, every refusal, spends refused in every programme, receiving and
+  born BLOCKED, the lift releasing every programme),
+  `FraudHoldUnblockAuthorityTest`, `AuthorizationPolicyEnforcementTest` and
+  `SwaggerResponseCodeUniquenessTest`.
 
 ## Points abuse paths closed (FC-84, security review 2026-12-08)
 
@@ -2082,7 +2197,7 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V81**; never edit an applied
+Flyway, `ddl-auto: validate`). Current head is **V82**; never edit an applied
 migration — add the next version.
 
 > [!IMPORTANT]

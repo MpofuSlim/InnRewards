@@ -33,10 +33,12 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * Lifting a loyalty account's fraud hold.
+ * Placing and lifting a fraud hold on a loyalty customer.
  *
- * <p>Exists because {@code FraudService}'s velocity rule can set
- * {@code BLOCKED} and nothing else in this service ever unsets it.
+ * <p>A hold is the PHONE's (V82, 2026-12-16): placing one, through
+ * {@code POST /loyalty/users/{userId}/block} (SUPER_ADMIN only) or
+ * {@code FraudService}'s velocity rule, blocks every membership of the phone in
+ * every tenant; lifting it through any one of them releases them all.
  *
  * <p><b>Who (owner decision, 2026-12-09): SUPER_ADMIN and the InnBucks support
  * team, nobody else</b> ({@link AccessPolicy#fraudHoldLifter()}). It used to be
@@ -61,7 +63,8 @@ import java.util.UUID;
 @Slf4j
 @RequestMapping("/loyalty/users")
 @Tag(name = "Loyalty User Admin",
-     description = "Lifting a loyalty account's fraud hold: SUPER_ADMIN, or InnBucks support bound to a lookup.")
+     description = "Fraud holds on a loyalty customer's phone: SUPER_ADMIN places them; SUPER_ADMIN, or "
+             + "InnBucks support bound to a lookup, lifts them.")
 public class LoyaltyUserAdminController {
 
     private final SupportActionService actions;
@@ -72,13 +75,95 @@ public class LoyaltyUserAdminController {
         this.tenantContext = tenantContext;
     }
 
+    @PostMapping("/{userId}/block")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Operation(summary = "Put a loyalty customer's phone under a fraud hold (SUPER_ADMIN)",
+            description = """
+                    Holds the PHONE of the account named, in the tenant `X-Tenant-Id` names (V82): every \
+                    ACTIVE membership of that phone, in every loyalty programme, becomes BLOCKED \
+                    (PENDING and INACTIVE ones keep their status: they spend nothing anyway); the \
+                    customer is signed out of every loyalty session; a membership created later is born \
+                    BLOCKED where it would have been born ACTIVE. While held, the phone cannot earn \
+                    or spend points, redeem or transfer a voucher, or send points, anywhere; it can \
+                    still receive points and vouchers. A partner voucher is still redeemed through the \
+                    partner's own API.
+
+                    **Who:** SUPER_ADMIN only. InnBucks support holds a phone from the support console \
+                    (`POST /loyalty/support/lookups/{lookupId}/block`, `loyalty-support:manage`). \
+                    `X-Tenant-Id` Required; body Required, with `reason` Required.
+
+                    Lifted by `POST /loyalty/users/{userId}/unblock` on any membership of the phone. \
+                    Holding a phone already held keeps the hold as it was (it still blocks any ACTIVE \
+                    membership and signs the phone out again). Every call writes a PHONE_HELD support \
+                    activity row and keeps the reason as a note on the customer.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Phone held; the account is BLOCKED",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "Phone put under a fraud hold",
+                                      "data": {
+                                        "id": "8f14e45f-ceea-467a-9ba6-7c3f0e2a1b44",
+                                        "tenantId": "0a571c1c-7c75-4000-a000-000000000001",
+                                        "phoneNumber": "+263771234567",
+                                        "role": "END_USER",
+                                        "status": "BLOCKED"
+                                      }
+                                    }"""))),
+            @ApiResponse(responseCode = "400", description = "No X-Tenant-Id; no reason, or empty once formatting is removed",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "No tenant", value = """
+                                            {
+                                              "code": "MISSING_TENANT",
+                                              "message": "X-Tenant-Id or X-Tenant-Code header is required",
+                                              "data": null
+                                            }"""),
+                                    @ExampleObject(name = "Blank reason", value = SupportSwaggerExamples.REASON_BLANK),
+                                    @ExampleObject(name = "Empty after stripping", value = SupportSwaggerExamples.INVALID_REASON)})),
+            @ApiResponse(responseCode = "403",
+                    description = "Not SUPER_ADMIN; or CROSS_TENANT, the account belongs to another tenant than X-Tenant-Id",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Not permitted", value = SupportSwaggerExamples.FORBIDDEN),
+                                    @ExampleObject(name = "Another tenant", value = """
+                                            {
+                                              "code": "CROSS_TENANT",
+                                              "message": "user belongs to a different tenant",
+                                              "data": null
+                                            }""")})),
+            @ApiResponse(responseCode = "404", description = "No such account",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "code": "404 NOT_FOUND",
+                                      "message": "user not found",
+                                      "data": null
+                                    }""")))
+    })
+    public ResponseEntity<ApiResult<Dtos.UserResponse>> block(
+            @PathVariable UUID userId, @Valid @RequestBody SupportDtos.BlockRequest body) {
+        SupportAgent actor = SupportAgent.current();
+        LoyaltyUser user = actions.blockAsSuperAdmin(actor, tenantContext.requireTenantId(), userId, body.reason());
+        log.info("Fraud hold placed on the phone of loyalty user {} in tenant {} by {}",
+                userId, user.getTenantId(), actor.uuid());
+        return ResponseEntity.ok(ApiResult.ok("Phone put under a fraud hold", UserService.toResponse(user)));
+    }
+
     @PostMapping("/{userId}/unblock")
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + SupportPermissions.HAS_SUPERVISE)
     @Operation(summary = "Lift a fraud hold on a loyalty account (SUPER_ADMIN or InnBucks support)",
             description = """
-                    Returns a BLOCKED account to ACTIVE so it can spend again. This is the only \
-                    way out of BLOCKED: the velocity auto-block in FraudService sets it and \
-                    nothing else clears it.
+                    Lifts the fraud hold on the account's PHONE (V82) and returns every BLOCKED \
+                    membership of that phone, in every programme, to ACTIVE, so it can spend again \
+                    (a PENDING or INACTIVE membership keeps its status). This is the only way out of \
+                    BLOCKED: the velocity auto-block in FraudService and the block endpoints set it \
+                    and nothing else clears it.
 
                     **Who:** SUPER_ADMIN, or InnBucks support holding `loyalty-support:supervise`. \
                     A merchant admin, shop staff or a customer is refused 403 (owner decision, \
@@ -97,9 +182,9 @@ public class LoyaltyUserAdminController {
                     Every lift writes a MEMBERSHIP_UNBLOCKED support activity row naming who lifted \
                     it and by what authority.
 
-                    Refuses an account that is not blocked. PENDING and INACTIVE are different \
-                    states with different remedies, and this must not become a general \
-                    make-it-active lever that bypasses them.""")
+                    Refuses an account that is neither blocked nor on a held phone. PENDING and \
+                    INACTIVE are different states with different remedies, and this must not become \
+                    a general make-it-active lever that bypasses them.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Hold lifted; the account is ACTIVE again",
                     content = @Content(mediaType = "application/json",

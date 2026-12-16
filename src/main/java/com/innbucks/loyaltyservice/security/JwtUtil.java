@@ -312,6 +312,25 @@ public class JwtUtil {
         }
     }
 
+    /**
+     * user-service's {@code JwtUtil.PHONE_PROOF_CLAIM} (FC-90): {@code true} only on
+     * a session a phone proved (the Super app's {@code /auth/exchange}, kept across
+     * refreshes, and the gate sign-in). Never set on a password sign-in.
+     */
+    public static final String PHONE_PROOF_CLAIM = "phoneProof";
+
+    /**
+     * True only when the token carries {@link #PHONE_PROOF_CLAIM} as a JSON
+     * {@code true}. A string, a number or anything else is no proof.
+     */
+    public boolean extractPhoneProof(String token) {
+        try {
+            return Boolean.TRUE.equals(getClaims(token).get(PHONE_PROOF_CLAIM));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** True when the token was minted from a refresh chain ({@link #SESSION_CHAIN_CLAIM}). */
     public boolean extractSessionChain(String token) {
         try {

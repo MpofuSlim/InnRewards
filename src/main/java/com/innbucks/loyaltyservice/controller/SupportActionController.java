@@ -169,6 +169,58 @@ public class SupportActionController {
                 actions.signOut(SupportAgent.current(), lookupId, body.reason())));
     }
 
+    @PostMapping("/block")
+    @PreAuthorize(SupportPermissions.HAS_MANAGE)
+    @Operation(summary = "Put the customer's phone under a fraud hold",
+            description = """
+                    Holds the looked-up customer's PHONE (V82): every ACTIVE membership, in every \
+                    loyalty programme, becomes BLOCKED (PENDING and INACTIVE ones keep their status: they \
+                    spend nothing anyway); the customer is signed out of every loyalty session (as the \
+                    sign-out above); and a membership created later is born BLOCKED where it would have \
+                    been born ACTIVE. \
+                    While held, the phone cannot earn or spend points, redeem or transfer a voucher, \
+                    or send points, in any programme; it can still receive points and vouchers. A \
+                    partner voucher is still redeemed through the partner's own API.
+
+                    Lifting it needs `loyalty-support:supervise` (the membership unblock below) or \
+                    SUPER_ADMIN: one agent can stop a phone, never free one. Holding a phone that is \
+                    already held keeps the hold as it was (`newlyHeld: false`), still blocks any ACTIVE \
+                    membership and signs the phone out again, and is recorded.
+
+                    The reason is required and recorded as an internal note on the customer. Writes a \
+                    PHONE_HELD activity row naming the note.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Phone held",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "Customer's phone put under a fraud hold",
+                                      "data": {
+                                        "newlyHeld": true,
+                                        "membershipsBlocked": 2,
+                                        "tokensRevoked": 2,
+                                        "noteId": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b"
+                                      }
+                                    }"""))),
+            @ApiResponse(responseCode = "400", description = "Missing, or empty once formatting is removed",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Blank", value = REASON_BLANK),
+                            @ExampleObject(name = "Empty after stripping", value = INVALID_REASON)})),
+            @ApiResponse(responseCode = "401", description = "No or invalid token",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = UNAUTHORIZED))),
+            @ApiResponse(responseCode = "403", description = "Token lacks loyalty-support:manage",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = FORBIDDEN))),
+            @ApiResponse(responseCode = "404", description = "Lookup expired or not yours",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = LOOKUP_NOT_FOUND)))
+    })
+    public ResponseEntity<ApiResult<SupportDtos.BlockResponse>> block(
+            @PathVariable UUID lookupId, @Valid @RequestBody SupportDtos.BlockRequest body) {
+        return SupportCustomerController.noStore(ApiResult.ok("Customer's phone put under a fraud hold",
+                actions.block(SupportAgent.current(), lookupId, body.reason())));
+    }
+
     @PostMapping("/points/adjust")
     @PreAuthorize(SupportPermissions.HAS_SUPERVISE)
     @Operation(summary = "Credit or debit points on one of the customer's memberships",
@@ -343,12 +395,15 @@ public class SupportActionController {
 
     @PostMapping("/memberships/{userId}/unblock")
     @PreAuthorize(SupportPermissions.HAS_SUPERVISE)
-    @Operation(summary = "Lift a fraud hold on one of the customer's memberships",
+    @Operation(summary = "Lift the fraud hold on the customer's phone, through one of its memberships",
             description = """
-                    BLOCKED -> ACTIVE on a membership of the looked-up customer, through the same rule as \
-                    the merchant unblock: anything not BLOCKED (PENDING, INACTIVE) is refused 409 \
-                    USER_NOT_BLOCKED rather than made active. The reason is recorded as an internal note on \
-                    the customer. Writes a MEMBERSHIP_UNBLOCKED activity row naming the note.""")
+                    A fraud hold is the PHONE's (V82), so lifting it through one membership lifts it in \
+                    every programme: every BLOCKED membership of the phone goes back to ACTIVE (a hold \
+                    never blocks a PENDING or INACTIVE one, so a lift never skips a registration). The \
+                    named membership must be BLOCKED, or its phone held; anything else (PENDING, \
+                    INACTIVE on a phone that is not held) is refused 409 USER_NOT_BLOCKED rather than \
+                    made active. The reason is recorded as an internal note on the customer. Writes a \
+                    MEMBERSHIP_UNBLOCKED activity row naming the note.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Hold lifted",
                     content = @Content(mediaType = "application/json",

@@ -18,6 +18,7 @@ import com.innbucks.loyaltyservice.security.SupportAgent;
 import com.innbucks.loyaltyservice.util.HtmlSanitizer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -54,7 +55,7 @@ public class SupportActionService {
     private final SupportNoteService notes;
     private final SupportActivityService activity;
     private final TransactionService transactionService;
-    private final UserService userService;
+    private final PhoneHoldService phoneHolds;
     private final LoyaltySessionService sessions;
     private final LoyaltyRefreshTokenRepository refreshTokens;
     private final LoyaltyTransactionRepository transactions;
@@ -63,7 +64,7 @@ public class SupportActionService {
 
     public SupportActionService(SupportCustomerService customers, SupportNoteService notes,
                                 SupportActivityService activity, TransactionService transactionService,
-                                UserService userService, LoyaltySessionService sessions,
+                                PhoneHoldService phoneHolds, LoyaltySessionService sessions,
                                 LoyaltyRefreshTokenRepository refreshTokens,
                                 LoyaltyTransactionRepository transactions, MerchantRepository merchants,
                                 TenantRepository tenants) {
@@ -71,7 +72,7 @@ public class SupportActionService {
         this.notes = notes;
         this.activity = activity;
         this.transactionService = transactionService;
-        this.userService = userService;
+        this.phoneHolds = phoneHolds;
         this.sessions = sessions;
         this.refreshTokens = refreshTokens;
         this.transactions = transactions;
@@ -159,9 +160,78 @@ public class SupportActionService {
     }
 
     /**
-     * Lifts a fraud hold on one of the customer's memberships through
-     * {@link UserService#unblock} — BLOCKED only; anything else keeps its
-     * {@code 409 USER_NOT_BLOCKED}.
+     * Places a fraud hold on the looked-up customer's PHONE (V82,
+     * 2026-12-16): every ACTIVE membership in every tenant BLOCKED,
+     * every loyalty session signed out, and any membership created later born
+     * BLOCKED, until a supervisor or SUPER_ADMIN lifts it
+     * ({@link #unblock}). Needs {@code loyalty-support:manage}
+     * ({@link AccessPolicy#fraudHoldPlacer()}). Holding a phone already held
+     * changes nothing and is still recorded, with the reason.
+     */
+    @Transactional
+    public SupportDtos.BlockResponse block(SupportAgent agent, UUID lookupId, String rawReason) {
+        AccessPolicy.fraudHoldPlacer();
+        SupportCustomerService.Customer customer = customers.resolve(agent, lookupId);
+        String reason = cleanReason(rawReason);
+        PhoneHoldService.HoldOutcome outcome = phoneHolds.holdManually(customer.phone(), heldBy(agent), reason);
+        SupportNote note = notes.recordActionReason(agent, customer.phone(), heldText(outcome, reason));
+        activity.record(agent, SupportActivity.Action.PHONE_HELD, SupportActivity.SUBJECT_PHONE,
+                customer.phone(), SupportActivityService.detail("lookupId", lookupId,
+                        "newlyHeld", outcome.newlyHeld(), "membershipsBlocked", outcome.membershipsBlocked(),
+                        "tokensRevoked", outcome.sessionsRevoked(), "noteId", note.getId()));
+        return new SupportDtos.BlockResponse(outcome.newlyHeld(), outcome.membershipsBlocked(),
+                outcome.sessionsRevoked(), note.getId());
+    }
+
+    /**
+     * SUPER_ADMIN's {@code POST /loyalty/users/{userId}/block}: the same hold on
+     * the PHONE of the account named in the tenant the request names, unbound,
+     * with a required reason, recorded like support's (one PHONE_HELD row naming
+     * the actor, authority SUPER_ADMIN and the endpoint, and the reason as a
+     * note).
+     */
+    @Transactional
+    public LoyaltyUser blockAsSuperAdmin(SupportAgent actor, UUID tenantId, UUID userId, String rawReason) {
+        if (AccessPolicy.fraudHoldPlacer() != AccessPolicy.FraudHoldPlacer.SUPER_ADMIN) {
+            throw new AccessDeniedException(
+                    "The admin block endpoint is SUPER_ADMIN's");
+        }
+        String reason = cleanReason(rawReason);
+        LoyaltyUser account = phoneHolds.requireAccount(tenantId, userId);
+        PhoneHoldService.HoldOutcome outcome =
+                phoneHolds.holdManually(account.getPhoneNumber(), heldBy(actor), reason);
+        SupportNote note = notes.recordActionReason(actor, account.getPhoneNumber(), heldText(outcome, reason));
+        activity.record(actor, SupportActivity.Action.PHONE_HELD, SupportActivity.SUBJECT_PHONE,
+                account.getPhoneNumber(), SupportActivityService.detail(
+                        "userId", account.getId(), "tenantId", tenantId,
+                        "newlyHeld", outcome.newlyHeld(), "membershipsBlocked", outcome.membershipsBlocked(),
+                        "tokensRevoked", outcome.sessionsRevoked(), "noteId", note.getId(),
+                        "authority", "SUPER_ADMIN", "via", ADMIN_ENDPOINT));
+        return account;
+    }
+
+    /** {@code phone_holds.held_by}: the actor's login (an email for staff), else its uuid. 254 at most. */
+    static String heldBy(SupportAgent agent) {
+        String who = agent.login() != null && !agent.login().isBlank() ? agent.login() : agent.uuid();
+        return who == null ? null : who.length() > 254 ? who.substring(0, 254) : who;
+    }
+
+    private static String heldText(PhoneHoldService.HoldOutcome outcome, String reason) {
+        return (outcome.newlyHeld()
+                ? "Placed a fraud hold on the customer's phone: " + outcome.membershipsBlocked()
+                        + " membership(s) blocked in every programme, every loyalty session signed out."
+                : "The customer's phone was already under a fraud hold; " + outcome.membershipsBlocked()
+                        + " more membership(s) blocked, every loyalty session signed out again.")
+                + " Reason: " + reason;
+    }
+
+    /**
+     * Lifts the fraud hold on the customer's PHONE (V82) through one of its
+     * memberships ({@link PhoneHoldService#unblock}): the membership must be
+     * BLOCKED, or its phone held; anything else keeps its
+     * {@code 409 USER_NOT_BLOCKED}. Every BLOCKED membership of the phone, in
+     * every tenant, goes back to ACTIVE; a PENDING or INACTIVE one keeps its
+     * status.
      */
     @Transactional
     public SupportDtos.UnblockResponse unblock(SupportAgent agent, UUID lookupId, UUID userId, String rawReason) {
@@ -194,7 +264,7 @@ public class SupportActionService {
      */
     @Transactional
     public LoyaltyUser unblockAsSuperAdmin(SupportAgent actor, UUID tenantId, UUID userId, String rawReason) {
-        LoyaltyUser unblocked = userService.unblock(tenantId, userId);
+        LoyaltyUser unblocked = phoneHolds.unblock(tenantId, userId);
         UUID noteId = null;
         if (rawReason != null) {
             String reason = cleanReason(rawReason);
@@ -217,7 +287,7 @@ public class SupportActionService {
         SupportCustomerService.Customer customer = customers.resolve(agent, lookupId);
         LoyaltyUser membership = customers.requireMembership(customer, userId);
         String reason = cleanReason(rawReason);
-        LoyaltyUser unblocked = userService.unblock(membership.getTenantId(), membership.getId());
+        LoyaltyUser unblocked = phoneHolds.unblock(membership.getTenantId(), membership.getId());
         String tenantName = tenants.findById(membership.getTenantId()).map(Tenant::getName).orElse(null);
         SupportNote note = notes.recordActionReason(agent, customer.phone(),
                 liftedText(membership, tenantName, reason));
@@ -234,7 +304,8 @@ public class SupportActionService {
 
     private static String liftedText(LoyaltyUser membership, String tenantName, String reason) {
         return "Lifted the fraud hold on membership " + membership.getId()
-                + (tenantName == null ? "" : " (" + tenantName + ")") + ". Reason: " + reason;
+                + (tenantName == null ? "" : " (" + tenantName + ")")
+                + ", and with it the hold on the customer's phone in every programme. Reason: " + reason;
     }
 
     /** What the refresh-token rows record as the revocation reason: who, not why. */

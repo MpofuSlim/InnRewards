@@ -128,6 +128,10 @@ public class LoyaltyMetrics {
                 transferValueLimit(check, outcome);
             }
         }
+        // Registered at 0, so increase() sees the first hold (V82).
+        phoneHold(PHONE_HOLD_PLACED, PHONE_HOLD_AUTOMATIC);
+        phoneHold(PHONE_HOLD_PLACED, PHONE_HOLD_MANUAL);
+        phoneHold(PHONE_HOLD_LIFTED, PHONE_HOLD_MANUAL);
     }
 
     // ---- issuance and transfer value limits, watch mode first (2026-12-16) ----
@@ -175,6 +179,25 @@ public class LoyaltyMetrics {
     /** A transfer value limit was crossed: {@code would_refuse} in watch mode, {@code refused} when enforced. */
     public void incTransferValueLimit(String check, String outcome) {
         transferValueLimit(check, outcome).increment();
+    }
+
+    public static final String PHONE_HOLD_PLACED = "placed";
+    public static final String PHONE_HOLD_LIFTED = "lifted";
+    public static final String PHONE_HOLD_AUTOMATIC = "automatic";
+    public static final String PHONE_HOLD_MANUAL = "manual";
+
+    private Counter phoneHold(String action, String kind) {
+        return Counter.builder("loyalty.phone_hold")
+                .description("Fraud holds placed on or lifted from a phone (V82): automatic = the "
+                        + "velocity rule, manual = support or a SUPER_ADMIN")
+                .tag("action", action)
+                .tag("kind", kind)
+                .register(registry);
+    }
+
+    /** A hold placed on, or lifted from, a phone. A lift is always manual. */
+    public void incPhoneHold(String action, String kind) {
+        phoneHold(action, kind).increment();
     }
 
     // ---- customer presence codes (2026-12-09) ----------------------------

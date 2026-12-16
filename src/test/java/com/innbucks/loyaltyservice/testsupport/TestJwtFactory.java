@@ -96,6 +96,7 @@ public final class TestJwtFactory {
         private List<String> products;
         private boolean withoutOrganization;
         private List<String> permissions;
+        private Boolean phoneProof;
         // Default: token is valid for 1 hour from now.
         private long ttlMillis = 3_600_000L;
 
@@ -130,6 +131,18 @@ public final class TestJwtFactory {
 
         public Builder phoneNumber(String phoneNumber) {
             this.phoneNumber = phoneNumber;
+            return this;
+        }
+
+        /**
+         * The {@code phoneProof} claim (user-service FC-90). Left unset, a token
+         * whose roles are exactly {@code [CUSTOMER]} carries {@code true}: that is
+         * the Super app's {@code /auth/exchange} session, the only CUSTOMER-only
+         * session our clients use. Pass {@code false} for a customer account's
+         * password sign-in, whose phone nobody proved.
+         */
+        public Builder phoneProof(boolean phoneProof) {
+            this.phoneProof = phoneProof;
             return this;
         }
 
@@ -195,6 +208,9 @@ public final class TestJwtFactory {
                     .claim("verified", verified);
             if (phoneNumber != null && !phoneNumber.isBlank()) {
                 builder.claim("phoneNumber", phoneNumber);
+            }
+            if (phoneProof != null ? phoneProof : roles.equals(List.of("CUSTOMER"))) {
+                builder.claim("phoneProof", true);
             }
             if (merchantId != null) {
                 builder.claim("merchantId", merchantId.toString());

@@ -635,8 +635,10 @@ public class PublicTestController {
                 var auth = new UsernamePasswordAuthenticationToken(
                         "public-test@" + MsisdnMasking.mask(customer.getPhoneNumber()),
                         null, List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
+                // Proven by construction: this staging-only surface acts AS the
+                // customer it names (see above), never on a token.
                 auth.setDetails(new CallerDetails(null, null,
-                        customer.getPhoneNumber(), customer.getId()));
+                        customer.getPhoneNumber(), customer.getId(), null, true));
                 SecurityContextHolder.getContext().setAuthentication(auth);
             }
             return work.get();

@@ -77,6 +77,8 @@ class VoucherListServiceTest {
         when(userService.normalizePhone(anyString())).thenAnswer(inv -> MsisdnValidator
                 .normalizeToE164(inv.getArgument(0), "ZW")
                 .orElseThrow(() -> LoyaltyException.badRequest("BAD_PHONE", "Invalid phone number")));
+        when(userService.isLocalMobile(anyString()))
+                .thenAnswer(inv -> MsisdnValidator.isLocalMobile(inv.getArgument(0), "ZW"));
         when(voucherService.prepareListTerms(eq(TENANT), eq(merchant), any())).thenReturn(
                 new VoucherService.ListTerms("USD", a -> null, null, null, List.of()));
         when(userService.findOrCreatePendingAll(eq(TENANT), any(), eq(MERCHANT))).thenAnswer(inv -> {

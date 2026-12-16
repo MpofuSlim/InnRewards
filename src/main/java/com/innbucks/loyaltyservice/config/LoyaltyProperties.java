@@ -130,9 +130,33 @@ public record LoyaltyProperties(
      *                         the obvious evasion — slicing one large
      *                         adjustment into many small ones. Non-positive
      *                         disables the check.
+     * @param maxCountPerOperator {@code LOYALTY_MAX_ADJUSTMENTS_PER_OPERATOR} (default 200):
+     *                         how MANY adjustments one operator may post on the
+     *                         merchant screen in a rolling 24h (2026-12-16). Each one
+     *                         texts the customer, and the points ceiling alone let
+     *                         20,000 one-point adjustments a day through. 0 = off.
+     * @param maxCountPerCustomer {@code LOYALTY_MAX_ADJUSTMENTS_PER_CUSTOMER} (default 10):
+     *                         how many adjustments one customer account may receive
+     *                         on the merchant screen in a rolling 24h. 0 = off.
      */
     public record Adjustment(java.math.BigDecimal maxPerAdjustment,
-                             java.math.BigDecimal maxDailyPerOperator) {}
+                             java.math.BigDecimal maxDailyPerOperator,
+                             Integer maxCountPerOperator,
+                             Integer maxCountPerCustomer) {
+        // Bound explicitly: with the back-compat constructor below, Spring Boot
+        // cannot pick the record's own one by itself, and an unbound Adjustment
+        // silently falls back to every default (MessageLimitsBindingTest).
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
+        public Adjustment {
+            if (maxCountPerOperator == null) maxCountPerOperator = 200;
+            if (maxCountPerCustomer == null) maxCountPerCustomer = 10;
+        }
+
+        /** Back-compat for callers built before the count caps (2026-12-16): defaults. */
+        public Adjustment(java.math.BigDecimal maxPerAdjustment, java.math.BigDecimal maxDailyPerOperator) {
+            this(maxPerAdjustment, maxDailyPerOperator, null, null);
+        }
+    }
     public record Qr(String secret, int ttlSeconds) {}
     public record Integration(boolean mpesaEnabled) {}
     /**

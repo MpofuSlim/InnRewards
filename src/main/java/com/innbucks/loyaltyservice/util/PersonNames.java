@@ -85,6 +85,20 @@ public final class PersonNames {
         return null;
     }
 
+    /**
+     * A business name (a merchant's or a shop's) printed in customer messages
+     * (2026-12-16): refused with the standard {@code 400 "Validation failed"},
+     * {@code {field: "can't contain a link or a web address"}}, when it reads as a
+     * link. Only the link rule: a business name keeps its own length limit (200),
+     * and a long one is shortened in the message instead ({@code MessageNames}).
+     */
+    public static void refuseLink(String field, String name) {
+        if (containsLink(normalize(name))) {
+            throw new LoyaltyDataException(HttpStatus.BAD_REQUEST, "400 BAD_REQUEST", "Validation failed",
+                    new LinkedHashMap<>(Map.of(field, LINK_MESSAGE)));
+        }
+    }
+
     /** A fresh check for one request's names. */
     public static Check check() {
         return new Check();

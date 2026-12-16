@@ -32,8 +32,30 @@ public class GuestCheckoutNotifier {
         this.whatsApp = whatsApp;
     }
 
+    /**
+     * Asked once per message, before the first channel (2026-12-16).
+     * Setter-injected: a notifier built by hand in a unit test lets every message
+     * through.
+     */
+    private CustomerMessageGuard guard = CustomerMessageGuard.permitAll();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGuard(CustomerMessageGuard guard) {
+        this.guard = guard == null ? CustomerMessageGuard.permitAll() : guard;
+    }
+
     @Async("notificationExecutor")
     public void notifyPointsEarned(String shopName, String phoneNumber,
+                                   BigDecimal pointsEarned, BigDecimal totalPoints) {
+        notifyPointsEarned(null, shopName, phoneNumber, pointsEarned, totalPoints);
+    }
+
+    /**
+     * As above, counted against {@code merchantId}'s message budget too
+     * (2026-12-16): the merchant whose till rang the sale up.
+     */
+    @Async("notificationExecutor")
+    public void notifyPointsEarned(java.util.UUID merchantId, String shopName, String phoneNumber,
                                    BigDecimal pointsEarned, BigDecimal totalPoints) {
         if (phoneNumber == null || phoneNumber.isBlank()
                 || pointsEarned == null || pointsEarned.signum() <= 0) {
@@ -43,6 +65,9 @@ public class GuestCheckoutNotifier {
             return;
         }
 
+        if (!guard.permits(phoneNumber, CustomerMessageGuard.Kind.GUEST_CHECKOUT, merchantId)) {
+            return;
+        }
         String message = buildMessage(shopName, pointsEarned, totalPoints);
 
         // Primary channel: SMS (universal, reaches a guest with no InnBucks account).
@@ -64,7 +89,10 @@ public class GuestCheckoutNotifier {
     }
 
     private String buildMessage(String shopName, BigDecimal pointsEarned, BigDecimal totalPoints) {
-        String shop = (shopName == null || shopName.isBlank()) ? DEFAULT_SHOP_NAME : shopName;
+        // As it may be printed (2026-12-16): a shop name that reads as a link is
+        // left out ("our shop"), a long one shortened; the stored name is unchanged.
+        String printable = com.innbucks.loyaltyservice.util.MessageNames.forMessage(shopName);
+        String shop = printable == null ? DEFAULT_SHOP_NAME : printable;
         // Written to survive SmsTextSanitizer untouched: the gateway rejects
         // ! : / ? " * ; so anything containing them gets rewritten on the way
         // out — "Register/Sign in" would reach the customer as "Register Sign

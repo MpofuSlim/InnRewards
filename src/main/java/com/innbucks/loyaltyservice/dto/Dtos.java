@@ -1337,7 +1337,9 @@ public class Dtos {
                     description = "Recipient's loyalty user ID. Mutually exclusive with toPhone.")
             UUID toUserId,
             @Schema(example = "+263771234567", nullable = true,
-                    description = "Recipient's phone number. If no LoyaltyUser exists, a PENDING one is "
+                    description = "Recipient's phone number: a mobile number of this cell's country "
+                                + "(400 RECIPIENT_NOT_LOCAL_MOBILE otherwise, 2026-12-16). If no LoyaltyUser "
+                                + "exists, a PENDING one is "
                                 + "created — the voucher becomes redeemable once they register.")
             String toPhone,
             @Schema(example = "Passing this on to my sister", nullable = true, maxLength = 200,

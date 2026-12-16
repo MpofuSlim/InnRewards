@@ -139,7 +139,8 @@ public class TransactionService {
                     ? req.assigneePhone()
                     : users.require(tenantId, req.userId()).getPhoneNumber();
             // After COMMIT: an earn that rolls back must not be announced.
-            AfterCommit.run(() -> memberNotifier.notifyPointsEarned(phone, resp.pointsDelta(), resp.balanceAfter()));
+            AfterCommit.run(() -> memberNotifier.notifyPointsEarnedAt(merchantId, phone, resp.pointsDelta(),
+                    resp.balanceAfter()));
         }
         return resp;
     }
@@ -488,10 +489,40 @@ public class TransactionService {
         return false;
     }
 
+    /** {@code 400}: a merchant-screen adjustment of 0 points (2026-12-16). */
+    public static final String ADJUSTMENT_ZERO = "ADJUSTMENT_ZERO";
+    /** {@code 400}: a merchant-screen adjustment that is not a whole number of points (2026-12-16). */
+    public static final String ADJUSTMENT_WHOLE_POINTS_ONLY = "ADJUSTMENT_WHOLE_POINTS_ONLY";
+    /** {@code 403}: the operator's adjustments in 24 hours are at their count cap (2026-12-16). */
+    public static final String ADJUSTMENT_COUNT_LIMIT_EXCEEDED = "ADJUSTMENT_COUNT_LIMIT_EXCEEDED";
+    /** {@code 403}: the customer's adjustments in 24 hours are at their count cap (2026-12-16). */
+    public static final String ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED = "ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED";
+
+    /**
+     * The merchant screen's adjustment ({@code POST /loyalty/transactions/adjust}).
+     * Since 2026-12-16 it moves a WHOLE number of points, at least 1 either way
+     * ({@code 400 ADJUSTMENT_ZERO} / {@code ADJUSTMENT_WHOLE_POINTS_ONLY}, before
+     * anything is read or written), and counts against the per-operator and
+     * per-customer COUNT caps besides the points ceilings. Each adjustment texts
+     * the customer: 0.0001 points (stored as 0.0001), or 0.00001 (stored as 0
+     * after a free ride past the ceilings), each bought one SMS.
+     */
     public Dtos.TransactionResponse adjust(UUID tenantId, UUID userId, UUID merchantId,
                                            BigDecimal points, String reason) {
+        requireWholeAdjustment(points);
         return adjustAs(tenantId, userId, merchantId, points, reason,
-                com.innbucks.loyaltyservice.security.CallerDetails.currentUserId(), false);
+                com.innbucks.loyaltyservice.security.CallerDetails.currentUserId(), false, true);
+    }
+
+    /** Whole points, not 0: {@code 400} otherwise. Package-visible for its tests. */
+    static void requireWholeAdjustment(BigDecimal points) {
+        if (points == null || points.signum() == 0) {
+            throw LoyaltyException.badRequest(ADJUSTMENT_ZERO, "An adjustment must move at least 1 point.");
+        }
+        if (points.stripTrailingZeros().scale() > 0) {
+            throw LoyaltyException.badRequest(ADJUSTMENT_WHOLE_POINTS_ONLY,
+                    "Points can only be adjusted in whole numbers.");
+        }
     }
 
     /**
@@ -509,12 +540,29 @@ public class TransactionService {
     public Dtos.TransactionResponse adjustAs(UUID tenantId, UUID userId, UUID merchantId,
                                              BigDecimal points, String reason, UUID operator,
                                              boolean ceilingsForEveryRole) {
+        // The support path (the bank's support portal) is unchanged by the count
+        // caps: it already refuses fractions and 0 itself, and nothing new may
+        // reach a partner (2026-12-16).
+        return adjustAs(tenantId, userId, merchantId, points, reason, operator, ceilingsForEveryRole, false);
+    }
+
+    private Dtos.TransactionResponse adjustAs(UUID tenantId, UUID userId, UUID merchantId,
+                                              BigDecimal points, String reason, UUID operator,
+                                              boolean ceilingsForEveryRole, boolean countCaps) {
+        // An adjustment of nothing writes nothing (2026-12-16). It used to return
+        // early from the ceilings below, then write a row, a ledger entry and send
+        // nothing worth sending. Both entry points refuse it first in their own
+        // words; this is the backstop.
+        if (points == null || points.signum() == 0) {
+            throw LoyaltyException.badRequest(ADJUSTMENT_ZERO, "An adjustment must move at least 1 point.");
+        }
         // Sanitize the operator-supplied reason once — it is persisted both as the
         // transaction reference AND in the wallet ledger entry (stored-XSS hardening).
         reason = HtmlSanitizer.stripAll(reason);
         Merchant m = merchants.requireMerchant(tenantId, merchantId);
         LoyaltyUser u = users.require(tenantId, userId);
-        requireWithinAdjustmentCeilings(tenantId, u, merchantId, points, operator, ceilingsForEveryRole);
+        requireWithinAdjustmentCeilings(tenantId, u, merchantId, points, operator, ceilingsForEveryRole,
+                countCaps);
         LoyaltyTransaction t = new LoyaltyTransaction();
         t.setTenantId(tenantId);
         t.setMerchantId(merchantId);
@@ -536,7 +584,7 @@ public class TransactionService {
         metrics.incTransactionPosted("ADJUSTMENT");
         // Unexpected balance changes are worth surfacing (credit or debit).
         String phone = u.getPhoneNumber();
-        AfterCommit.run(() -> memberNotifier.notifyPointsAdjusted(phone, points, balance));
+        AfterCommit.run(() -> memberNotifier.notifyPointsAdjustedAt(merchantId, phone, points, balance));
         return toResponse(t, balance);
     }
 
@@ -562,10 +610,7 @@ public class TransactionService {
      */
     private void requireWithinAdjustmentCeilings(UUID tenantId, LoyaltyUser target,
                                                  UUID merchantId, BigDecimal points, UUID operator,
-                                                 boolean ceilingsForEveryRole) {
-        if (points == null || points.signum() == 0) {
-            return;
-        }
+                                                 boolean ceilingsForEveryRole, boolean countCaps) {
         if (!ceilingsForEveryRole
                 && com.innbucks.loyaltyservice.security.CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
             return;
@@ -586,13 +631,19 @@ public class TransactionService {
         // server-side). The daily sum is keyed on postedBy, so it cannot be
         // attributed — the per-adjustment cap above still applies, which is the
         // half that bounds a single movement.
-        if (dailyCap != null && dailyCap.signum() > 0 && operator != null) {
+        boolean dailySum = dailyCap != null && dailyCap.signum() > 0 && operator != null;
+        Integer perOperatorCount = props.adjustment().maxCountPerOperator();
+        boolean operatorCount = countCaps && operator != null && perOperatorCount != null && perOperatorCount > 0;
+        if (dailySum || operatorCount) {
             // FC-84: one operator's capped adjustments queue here, so the sum
-            // below sees every adjustment that committed before this one. Without
-            // it, N parallel requests each read the same "already" and all passed.
+            // (and, since 2026-12-16, the count) below sees every adjustment that
+            // committed before this one. Without it, N parallel requests each
+            // read the same "already" and all passed.
             transactions.lockAdjustmentOperator(operator.toString());
-            BigDecimal already = transactions.sumAbsAdjustmentsByOperatorSince(
-                    operator, Instant.now().minus(24, ChronoUnit.HOURS));
+        }
+        Instant since = Instant.now().minus(24, ChronoUnit.HOURS);
+        if (dailySum) {
+            BigDecimal already = transactions.sumAbsAdjustmentsByOperatorSince(operator, since);
             if (already == null) already = BigDecimal.ZERO;
             BigDecimal projected = already.add(magnitude);
             if (projected.compareTo(dailyCap) > 0) {
@@ -601,6 +652,33 @@ public class TransactionService {
                                 + ", cap " + dailyCap.toPlainString(),
                         "ADJUSTMENT_DAILY_LIMIT_EXCEEDED",
                         "You've reached your daily adjustment limit. "
+                                + "Ask a super admin to make this one.");
+            }
+        }
+
+        // How MANY (2026-12-16, merchant screen only): every adjustment texts its
+        // customer, and the points ceilings alone let thousands of 1-point
+        // adjustments a day through. Same exemption, same refusal shape.
+        if (operatorCount) {
+            long posted = transactions.countAdjustmentsByOperatorSince(operator, since);
+            if (posted + 1 > perOperatorCount) {
+                rejectAdjustment(tenantId, target, merchantId, operator,
+                        "operator 24h adjustment count would reach " + (posted + 1) + ", cap " + perOperatorCount,
+                        ADJUSTMENT_COUNT_LIMIT_EXCEEDED,
+                        "You've posted the most adjustments allowed in 24 hours. "
+                                + "Ask a super admin to make this one.");
+            }
+        }
+        Integer perCustomerCount = props.adjustment().maxCountPerCustomer();
+        if (countCaps && perCustomerCount != null && perCustomerCount > 0) {
+            // Taken after the operator lock, before any wallet lock; nothing else takes it.
+            transactions.lockAdjustmentCustomer(target.getId().toString());
+            long received = transactions.countAdjustmentsForUserSince(target.getId(), since);
+            if (received + 1 > perCustomerCount) {
+                rejectAdjustment(tenantId, target, merchantId, operator,
+                        "customer 24h adjustment count would reach " + (received + 1) + ", cap " + perCustomerCount,
+                        ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED,
+                        "This customer has had the most adjustments allowed in 24 hours. "
                                 + "Ask a super admin to make this one.");
             }
         }

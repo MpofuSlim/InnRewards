@@ -792,12 +792,32 @@ public class UserService {
     }
 
     public String normalizeLocalMobile(String raw) {
+        return normalizeLocalMobile(raw, "Points can only be sent to a local mobile number.");
+    }
+
+    /** The FC-84 recipient code for a recipient that is not a local mobile. */
+    public static final String RECIPIENT_NOT_LOCAL_MOBILE = "RECIPIENT_NOT_LOCAL_MOBILE";
+
+    /** What a voucher recipient that is not a local mobile is told (2026-12-16). */
+    public static final String VOUCHER_RECIPIENT_NOT_LOCAL_MOBILE =
+            "Vouchers can only be sent to a local mobile number.";
+
+    /**
+     * {@link #normalizeLocalMobile(String)} with the refusal's own words: the
+     * same {@code 400 RECIPIENT_NOT_LOCAL_MOBILE}, for a voucher recipient typed on
+     * the portal or by a customer (2026-12-16). Unparseable stays {@code BAD_PHONE}.
+     */
+    public String normalizeLocalMobile(String raw, String message) {
         String e164 = normalizePhone(raw);
-        if (!MsisdnValidator.isLocalMobile(e164, deploymentCountry)) {
-            throw LoyaltyException.badRequest("RECIPIENT_NOT_LOCAL_MOBILE",
-                    "Points can only be sent to a local mobile number.");
+        if (!isLocalMobile(e164)) {
+            throw LoyaltyException.badRequest(RECIPIENT_NOT_LOCAL_MOBILE, message);
         }
         return e164;
+    }
+
+    /** Whether an E.164 number is a mobile number of this cell's country. */
+    public boolean isLocalMobile(String e164) {
+        return MsisdnValidator.isLocalMobile(e164, deploymentCountry);
     }
 
     public static Dtos.UserResponse toResponse(LoyaltyUser u) {

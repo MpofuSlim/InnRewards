@@ -73,6 +73,19 @@ public final class VoucherListCsv {
      * empty for a number that is not valid for the cell.
      */
     public static List<Line> parse(byte[] bytes, int maxRows, Function<String, Optional<String>> phoneNormalizer) {
+        return parse(bytes, maxRows, phoneNormalizer, phone -> true);
+    }
+
+    /** What a line whose phone is not a local mobile is told (2026-12-16). */
+    public static final String NOT_LOCAL_MOBILE = "Vouchers can only be sent to a local mobile number.";
+
+    /**
+     * {@link #parse(byte[], int, Function)}, and a valid phone that
+     * {@code localMobile} refuses is a line error ({@link #NOT_LOCAL_MOBILE}): every
+     * line of a list is texted its voucher's code (2026-12-16).
+     */
+    public static List<Line> parse(byte[] bytes, int maxRows, Function<String, Optional<String>> phoneNormalizer,
+                                   java.util.function.Predicate<String> localMobile) {
         if (bytes == null || bytes.length == 0) {
             throw LoyaltyException.badRequest("LIST_FILE_REQUIRED",
                     "Attach the list as a CSV file in the `file` part.");
@@ -152,6 +165,9 @@ public final class VoucherListCsv {
                 Optional<String> canonical = phoneNormalizer.apply(rawPhone);
                 if (canonical.isEmpty()) {
                     errors.add(new LineError(line, COL_PHONE, "This is not a valid phone number."));
+                    ok = false;
+                } else if (!localMobile.test(canonical.get())) {
+                    errors.add(new LineError(line, COL_PHONE, NOT_LOCAL_MOBILE));
                     ok = false;
                 } else {
                     phone = canonical.get();

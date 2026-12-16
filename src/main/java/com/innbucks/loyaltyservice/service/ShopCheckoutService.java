@@ -135,6 +135,12 @@ public class ShopCheckoutService {
             throw LoyaltyException.badRequest("CASH_EARN_NOT_ACCEPTED",
                     "Points for a cash purchase are earned at the till or by scanning the shop's QR code.");
         }
+        // The S2S checkout is the customer's own spend from the Super app, through
+        // payment-service: whole points only (2026-12-16), like /loyalty/redeem
+        // with a customer's token. The till's checkout is unchanged.
+        if (hasPoints && earnChannel == com.innbucks.loyaltyservice.entity.EarnChannel.CHECKOUT_S2S) {
+            RedemptionService.requireWholePointsSpend(pointsAmount);
+        }
 
         Shop shop = shops.findById(shopId)
                 .orElseThrow(() -> LoyaltyException.notFound("shop"));

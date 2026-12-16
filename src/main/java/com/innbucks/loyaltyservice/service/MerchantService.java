@@ -82,6 +82,10 @@ public class MerchantService {
         // Duplicate-name guard: a tenant can't have two merchants with the same
         // name (case-insensitive). Trim first so " Cafe" and "Cafe" collide.
         String name = req.name() == null ? "" : req.name().trim();
+        // The name is printed in customer messages ("your InnBucks voucher for
+        // {name} is ready"): a link there would come from InnBucks' own sender
+        // (2026-12-16). Refused before anything is read or written.
+        com.innbucks.loyaltyservice.util.PersonNames.refuseLink("name", name);
         if (merchants.existsByTenantIdAndNameIgnoreCase(tenantId, name)) {
             throw LoyaltyException.conflict("MERCHANT_NAME_TAKEN",
                     "A merchant with that name already exists.");

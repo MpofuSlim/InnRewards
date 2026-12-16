@@ -15,10 +15,10 @@ import java.util.concurrent.ThreadPoolExecutor;
 
 /**
  * Enables {@link org.springframework.scheduling.annotation.Async @Async} app-wide
- * and provides the three executors messages run on.
+ * and provides the four executors messages run on.
  *
  * <h2>{@code notificationExecutor} — every per-request message (drop and count)</h2>
- * Voucher delivery and the sender copy, points earned / redeemed / transferred /
+ * The voucher sender copy (the code itself has its own pool, below), points earned / redeemed / transferred /
  * adjusted, guest checkout, tenant attach. Every one names it explicitly
  * ({@code @Async("notificationExecutor")}). Submitted AFTER the caller's transaction commits
  * ({@link com.innbucks.loyaltyservice.util.AfterCommit}), so a rolled-back spend
@@ -34,6 +34,19 @@ import java.util.concurrent.ThreadPoolExecutor;
  *       change, while that thread held the spend's row locks. A message is
  *       best-effort; the spend is not.</li>
  * </ul>
+ *
+ * <h2>{@code voucherDeliveryExecutor} — a voucher's code to its holder (drop and count, its own pool)</h2>
+ * {@code NotificationGateway.deliver} (issue, a paid order's issue, a transfer's
+ * rotated code) and {@code notifyPayAtRedeemCode} (the Flow 2 code). The code
+ * message IS the product, and it shared the pool above with every courtesy
+ * notice: a flood of earn or redeem notices (a bot, or a busy till hour) filled
+ * the queue and the next voucher's code was dropped with them (2026-12-16).
+ * Its own pool (core 1 / max 2 / queue 1000) means other notices can no longer
+ * crowd it out. It still drops and counts when itself full, for the same reason
+ * as above (never on the caller, never a rollback), on
+ * {@code loyalty.notify.rejected{executor="voucher_delivery"}}: alert on any
+ * increase. Voucher LISTS are not on it: the list queue sends synchronously from
+ * its own job and retries.
  *
  * <h2>{@code expiryWarningExecutor} — the 08:00 bulk sweep only (caller runs)</h2>
  * {@link com.innbucks.loyaltyservice.scheduler.ExpiryWarningSweeper} stamps
@@ -84,6 +97,23 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setTaskDecorator(TracingConfig.traceContextTaskDecorator());
         executor.setRejectedExecutionHandler(
                 new DropAndCountPolicy("notification", rejectedCounter("notification")));
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
+        executor.initialize();
+        return executor;
+    }
+
+    /** See the class comment: voucher codes only, so other notices cannot crowd them out. */
+    @Bean(name = "voucherDeliveryExecutor")
+    public Executor voucherDeliveryExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(1000);
+        executor.setThreadNamePrefix("loyalty-voucher-send-");
+        executor.setTaskDecorator(TracingConfig.traceContextTaskDecorator());
+        executor.setRejectedExecutionHandler(
+                new DropAndCountPolicy("voucher_delivery", rejectedCounter("voucher_delivery")));
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
         executor.initialize();

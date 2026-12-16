@@ -75,6 +75,21 @@ class ShopCheckoutServiceTest {
     }
 
     @Test
+    void checkout_s2sFractionOfAPoint_isRefused_beforeAnythingIsReadOrWritten() {
+        // 2026-12-16: the customer's own spend is whole points; 0.0001 points was a
+        // ledger row and a customer message each.
+        assertThatThrownBy(() -> service.checkout(UUID.randomUUID(), "+263782606983",
+                null, new BigDecimal("0.0001"), "SHOP-4"))
+                .isInstanceOf(LoyaltyException.class)
+                .satisfies(ex -> {
+                    assertThat(((LoyaltyException) ex).getCode()).isEqualTo("REDEEM_WHOLE_POINTS_ONLY");
+                    assertThat(ex.getMessage()).isEqualTo("Points can only be spent in whole numbers.");
+                });
+
+        verifyNoInteractions(shops, merchants, users, transactionService, redemptionService);
+    }
+
+    @Test
     void checkout_s2sPointsOnly_burnsAndNeverEarns() {
         UUID tenantId = UUID.randomUUID();
         UUID merchantId = UUID.randomUUID();

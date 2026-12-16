@@ -69,8 +69,9 @@ public class NotificationGateway {
         try {
             java.util.Map<java.util.UUID, String> byId = new java.util.HashMap<>();
             for (Merchant m : merchants.findAllById(ids)) {
-                if (m.getName() != null && !m.getName().isBlank()) {
-                    byId.put(m.getId(), m.getName().trim());
+                String name = com.innbucks.loyaltyservice.util.MessageNames.forMessage(m.getName());
+                if (name != null) {
+                    byId.put(m.getId(), name);
                 }
             }
             return ids.stream().filter(id -> !id.equals(voucher.getMerchantId()))
@@ -113,8 +114,7 @@ public class NotificationGateway {
         try {
             return tenants.findById(voucher.getTenantId())
                     .map(com.innbucks.loyaltyservice.entity.Tenant::getName)
-                    .map(String::trim)
-                    .filter(n -> !n.isEmpty())
+                    .map(com.innbucks.loyaltyservice.util.MessageNames::forMessage)
                     .orElse(null);
         } catch (RuntimeException e) {
             log.warn("Voucher id={} brand name lookup failed; message sent without it: {}",
@@ -124,6 +124,23 @@ public class NotificationGateway {
     }
 
     private com.innbucks.loyaltyservice.repository.TenantRepository tenants;
+
+    /**
+     * Every message here asks it first (2026-12-16): local mobiles only, and the
+     * recipient and merchant budgets. Setter-injected like the lookups above; a
+     * gateway built by hand in a unit test lets every message through.
+     */
+    private CustomerMessageGuard guard = CustomerMessageGuard.permitAll();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGuard(CustomerMessageGuard guard) {
+        this.guard = guard == null ? CustomerMessageGuard.permitAll() : guard;
+    }
+
+    /** Whether the message may go out; the guard counts and logs a refusal (never the phone). */
+    private boolean allowed(String phone, CustomerMessageGuard.Kind kind, java.util.UUID merchantId) {
+        return guard.permits(phone, kind, merchantId);
+    }
 
     /** Setter-injected, like every other best-effort lookup here: a gateway built
      *  by hand in a unit test names the merchant, as before V72. */
@@ -145,10 +162,11 @@ public class NotificationGateway {
             return null;
         }
         try {
+            // As it may be PRINTED (2026-12-16): a name that reads as a link is
+            // left out, a long one shortened; the stored name is unchanged.
             return merchants.findById(merchantId)
                     .map(Merchant::getName)
-                    .map(String::trim)
-                    .filter(n -> !n.isEmpty())
+                    .map(com.innbucks.loyaltyservice.util.MessageNames::forMessage)
                     .orElse(null);
         } catch (RuntimeException e) {
             log.warn("Voucher id={} merchant name lookup failed; message sent without it: {}",
@@ -177,13 +195,16 @@ public class NotificationGateway {
      * person holding it. Only an explicit {@code NONE} suppresses now, which is
      * the single value in the enum that ever described something real.
      */
-    @Async("notificationExecutor")
+    @Async("voucherDeliveryExecutor")
     public void deliver(Voucher voucher, String recipientPhone) {
         if (voucher.getDeliveryChannel() == Voucher.DeliveryChannel.NONE) {
             return;
         }
         if (recipientPhone == null || recipientPhone.isBlank()) {
             log.info("Voucher id={} has no deliverable phone — not sent (still issued)", voucher.getId());
+            return;
+        }
+        if (!allowed(recipientPhone, CustomerMessageGuard.Kind.VOUCHER, voucher.getMerchantId())) {
             return;
         }
         String message = buildMessage(voucher);
@@ -220,6 +241,9 @@ public class NotificationGateway {
      */
     public void warnExpiring(Voucher voucher, String recipientPhone, LocalDate expiresOn) {
         if (voucher == null || recipientPhone == null || recipientPhone.isBlank() || expiresOn == null) {
+            return;
+        }
+        if (!allowed(recipientPhone, CustomerMessageGuard.Kind.VOUCHER_NOTICE, voucher.getMerchantId())) {
             return;
         }
         String worth = describeValue(voucher);
@@ -267,6 +291,9 @@ public class NotificationGateway {
             return;
         }
         if (senderPhone == null || senderPhone.isBlank()) {
+            return;
+        }
+        if (!allowed(senderPhone, CustomerMessageGuard.Kind.VOUCHER, voucher.getMerchantId())) {
             return;
         }
         String message = buildSenderCopyMessage(voucher);
@@ -335,6 +362,11 @@ public class NotificationGateway {
         if (use == null || use.holderPhone() == null || use.holderPhone().isBlank()) {
             return;
         }
+        // Counted against the merchant where it was USED: that merchant's till caused it.
+        if (!allowed(use.holderPhone(), CustomerMessageGuard.Kind.VOUCHER_NOTICE,
+                use.usedAtMerchantId() != null ? use.usedAtMerchantId() : use.merchantId())) {
+            return;
+        }
         String issuer = merchantName(use.voucherId(), use.merchantId());
         String usedAt = use.usedAtMerchantId() == null || use.usedAtMerchantId().equals(use.merchantId())
                 ? issuer : merchantName(use.voucherId(), use.usedAtMerchantId());
@@ -373,9 +405,12 @@ public class NotificationGateway {
      * the message, as an issued voucher's is; it is worth nothing until paid.
      * SMS-safe as written (no {@code : / $ ! ?}).
      */
-    @Async("notificationExecutor")
+    @Async("voucherDeliveryExecutor")
     public void notifyPayAtRedeemCode(PayAtRedeemCode c) {
         if (c == null || c.phone() == null || c.phone().isBlank()) {
+            return;
+        }
+        if (!allowed(c.phone(), CustomerMessageGuard.Kind.VOUCHER, c.merchantId())) {
             return;
         }
         send(c.phone(), payAtRedeemCodeMessage(c, merchantName(c.orderId(), c.merchantId())),
@@ -409,6 +444,9 @@ public class NotificationGateway {
     @Async("notificationExecutor")
     public void notifyPaidAtRedeem(PaidAtRedeem p) {
         if (p == null || p.phone() == null || p.phone().isBlank()) {
+            return;
+        }
+        if (!allowed(p.phone(), CustomerMessageGuard.Kind.VOUCHER_NOTICE, p.merchantId())) {
             return;
         }
         send(p.phone(), paidAtRedeemMessage(p, merchantName(p.orderId(), p.merchantId())),
@@ -445,8 +483,22 @@ public class NotificationGateway {
      * status, "unreachable"), never the message text or the phone.
      */
     public SentVia sendNow(String phone, String message, String ref) {
+        return sendNow(phone, message, ref, null);
+    }
+
+    /**
+     * {@link #sendNow(String, String, String)}, counted against {@code merchantId}'s
+     * message budget too (2026-12-16). A message the guard stops is a
+     * {@link NotificationDeliveryException} saying why, sent on no channel, so the
+     * caller records it like any failed attempt.
+     */
+    public SentVia sendNow(String phone, String message, String ref, java.util.UUID merchantId) {
         if (phone == null || phone.isBlank() || message == null || message.isBlank()) {
             throw new NotificationDeliveryException("No phone or no message to send");
+        }
+        CustomerMessageGuard.Verdict verdict = guard.check(phone, CustomerMessageGuard.Kind.VOUCHER, merchantId);
+        if (verdict != CustomerMessageGuard.Verdict.SEND) {
+            throw new NotificationDeliveryException(notSentBecause(verdict));
         }
         String whatsAppReason;
         try {
@@ -464,6 +516,16 @@ public class NotificationGateway {
             log.warn("{} failed on both channels for {}: {}", ref, MsisdnMasking.mask(phone), e.getMessage());
             throw new NotificationDeliveryException("WhatsApp: " + whatsAppReason + "; SMS: " + e.getMessage(), e);
         }
+    }
+
+    /** Why a message the guard stopped was not sent, in words for the portal's delivery report. */
+    static String notSentBecause(CustomerMessageGuard.Verdict verdict) {
+        return switch (verdict) {
+            case NOT_LOCAL_MOBILE -> "Not sent: messages go only to local mobile numbers.";
+            case RECIPIENT_BUDGET -> "Not sent: this number has had the most messages allowed for now.";
+            case MERCHANT_BUDGET -> "Not sent: this merchant has sent the most messages allowed for now.";
+            case SEND -> "Sent.";
+        };
     }
 
     /** WhatsApp first, SMS fallback; logs name {@code what} and a masked phone only, never the text. */

@@ -186,6 +186,48 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
             nativeQuery = true)
     Integer lockAdjustmentOperator(@Param("operator") String operator);
 
+    /**
+     * How MANY adjustments one operator posted since {@code since} (2026-12-16),
+     * whatever became of them: each one texted its customer. A reversal's
+     * compensating ADJUSTMENT row ({@code reverses_id} set) is not one. Read
+     * under {@link #lockAdjustmentOperator}. V81's {@code (posted_by, created_at)}
+     * index.
+     */
+    @Query("""
+        SELECT COUNT(t)
+        FROM LoyaltyTransaction t
+        WHERE t.postedBy = :postedBy
+          AND t.type = com.innbucks.loyaltyservice.entity.TransactionType.ADJUSTMENT
+          AND t.reversesId IS NULL
+          AND t.createdAt >= :since
+        """)
+    long countAdjustmentsByOperatorSince(@Param("postedBy") UUID postedBy, @Param("since") Instant since);
+
+    /**
+     * How many adjustments one customer account received since {@code since}
+     * (2026-12-16), by anyone; reversal rows excluded. Read under
+     * {@link #lockAdjustmentCustomer}. {@code idx_txn_user}.
+     */
+    @Query("""
+        SELECT COUNT(t)
+        FROM LoyaltyTransaction t
+        WHERE t.userId = :userId
+          AND t.type = com.innbucks.loyaltyservice.entity.TransactionType.ADJUSTMENT
+          AND t.reversesId IS NULL
+          AND t.createdAt >= :since
+        """)
+    long countAdjustmentsForUserSince(@Param("userId") UUID userId, @Param("since") Instant since);
+
+    /**
+     * Serialises the adjustments one customer account receives (2026-12-16), so
+     * the count above sees every one that committed before. Key space
+     * {@code adjustment-customer:}; taken after {@link #lockAdjustmentOperator}
+     * and before any wallet row lock, and nothing else takes it.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('adjustment-customer:' || :userId, 0))",
+            nativeQuery = true)
+    Integer lockAdjustmentCustomer(@Param("userId") String userId);
+
     Page<LoyaltyTransaction> findByTenantIdAndShopIdOrderByCreatedAtDesc(UUID tenantId, UUID shopId, Pageable pageable);
 
     // Detailed per-shop points report: every transaction at a shop within

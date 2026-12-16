@@ -35,16 +35,45 @@ public class MemberActivityNotifier {
         this.whatsApp = whatsApp;
     }
 
+    /**
+     * Every message here asks it first (2026-12-16). Setter-injected: a notifier
+     * built by hand in a unit test lets every message through.
+     */
+    private CustomerMessageGuard guard = CustomerMessageGuard.permitAll();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGuard(CustomerMessageGuard guard) {
+        this.guard = guard == null ? CustomerMessageGuard.permitAll() : guard;
+    }
+
     @Async("notificationExecutor")
     public void notifyPointsEarned(String phone, BigDecimal earned, BigDecimal balance) {
+        notifyPointsEarnedAt(null, phone, earned, balance);
+    }
+
+    /**
+     * {@link #notifyPointsEarned}, counted against {@code merchantId}'s message
+     * budget too (2026-12-16): the merchant whose till or QR issued the points.
+     */
+    @Async("notificationExecutor")
+    public void notifyPointsEarnedAt(java.util.UUID merchantId, String phone, BigDecimal earned, BigDecimal balance) {
         if (isBlank(phone) || isNonPositive(earned)) return;
-        dispatch(phone, "You earned " + fmt(earned) + " InnBucks loyalty points. New balance " + fmt(balance) + ".");
+        dispatch(merchantId, phone,
+                "You earned " + fmt(earned) + " InnBucks loyalty points. New balance " + fmt(balance) + ".");
     }
 
     @Async("notificationExecutor")
     public void notifyPointsRedeemed(String phone, BigDecimal redeemed, BigDecimal balance) {
+        notifyPointsRedeemedAt(null, phone, redeemed, balance);
+    }
+
+    /** {@link #notifyPointsRedeemed}, counted against {@code merchantId}'s budget too. */
+    @Async("notificationExecutor")
+    public void notifyPointsRedeemedAt(java.util.UUID merchantId, String phone, BigDecimal redeemed,
+                                       BigDecimal balance) {
         if (isBlank(phone) || isNonPositive(redeemed)) return;
-        dispatch(phone, "You redeemed " + fmt(redeemed) + " InnBucks loyalty points. New balance " + fmt(balance) + ".");
+        dispatch(merchantId, phone,
+                "You redeemed " + fmt(redeemed) + " InnBucks loyalty points. New balance " + fmt(balance) + ".");
     }
 
     @Async("notificationExecutor")
@@ -61,11 +90,18 @@ public class MemberActivityNotifier {
 
     @Async("notificationExecutor")
     public void notifyPointsAdjusted(String phone, BigDecimal delta, BigDecimal balance) {
+        notifyPointsAdjustedAt(null, phone, delta, balance);
+    }
+
+    /** {@link #notifyPointsAdjusted}, counted against {@code merchantId}'s budget too. */
+    @Async("notificationExecutor")
+    public void notifyPointsAdjustedAt(java.util.UUID merchantId, String phone, BigDecimal delta,
+                                       BigDecimal balance) {
         if (isBlank(phone) || delta == null || delta.signum() == 0) return;
         String body = delta.signum() > 0
                 ? "Your InnBucks loyalty balance was credited " + fmt(delta) + " points."
                 : "Your InnBucks loyalty balance was reduced by " + fmt(delta.abs()) + " points.";
-        dispatch(phone, body + " New balance " + fmt(balance) + ".");
+        dispatch(merchantId, phone, body + " New balance " + fmt(balance) + ".");
     }
 
     /**
@@ -117,7 +153,7 @@ public class MemberActivityNotifier {
             body.append(" It expires on ").append(expiresOn).append('.');
         }
         body.append(" Open the app to view and use it.");
-        dispatch(phone, body.toString());
+        dispatch(phone, body.toString(), CustomerMessageGuard.Kind.VOUCHER_NOTICE);
     }
 
     /** Confirms to the sender that the voucher left their wallet. */
@@ -125,7 +161,7 @@ public class MemberActivityNotifier {
     public void notifyVoucherSent(String phone, BigDecimal value, String currency) {
         if (isBlank(phone)) return;
         dispatch(phone, "You sent " + describeVoucher(value, currency)
-                + " from your InnBucks wallet. It can't be sent on again.");
+                + " from your InnBucks wallet. It can't be sent on again.", CustomerMessageGuard.Kind.VOUCHER_NOTICE);
     }
 
     /**
@@ -140,8 +176,27 @@ public class MemberActivityNotifier {
         return (isBlank(currency) ? "" : currency + " ") + fmt(value) + " off";
     }
 
-    /** SMS-primary, WhatsApp-fallback; best-effort — never throws. */
+    /** A points message, no merchant: see {@link #dispatch(java.util.UUID, String, String, CustomerMessageGuard.Kind)}. */
     private void dispatch(String phone, String message) {
+        dispatch(null, phone, message, CustomerMessageGuard.Kind.POINTS);
+    }
+
+    private void dispatch(java.util.UUID merchantId, String phone, String message) {
+        dispatch(merchantId, phone, message, CustomerMessageGuard.Kind.POINTS);
+    }
+
+    private void dispatch(String phone, String message, CustomerMessageGuard.Kind kind) {
+        dispatch(null, phone, message, kind);
+    }
+
+    /**
+     * SMS-primary, WhatsApp-fallback; best-effort — never throws. The guard is
+     * asked once, before the first channel (2026-12-16).
+     */
+    private void dispatch(java.util.UUID merchantId, String phone, String message, CustomerMessageGuard.Kind kind) {
+        if (!guard.permits(phone, kind, merchantId)) {
+            return;
+        }
         try {
             sms.sendSms(phone, message, null);
             return;

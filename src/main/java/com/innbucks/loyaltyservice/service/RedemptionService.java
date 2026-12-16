@@ -124,6 +124,21 @@ public class RedemptionService {
      */
     public record RedemptionResult(UUID transactionId, BigDecimal balance) {}
 
+    /** {@code 400}: a customer's own spend of a fraction of a point (2026-12-16). */
+    public static final String REDEEM_WHOLE_POINTS_ONLY = "REDEEM_WHOLE_POINTS_ONLY";
+
+    /**
+     * A customer-initiated spend moves a whole number of points (2026-12-16):
+     * {@code 400 REDEEM_WHOLE_POINTS_ONLY} "Points can only be spent in whole
+     * numbers." otherwise. A non-positive value is left to the caller's own
+     * BAD_AMOUNT.
+     */
+    public static void requireWholePointsSpend(BigDecimal points) {
+        if (points != null && points.signum() > 0 && points.stripTrailingZeros().scale() > 0) {
+            throw LoyaltyException.badRequest(REDEEM_WHOLE_POINTS_ONLY, "Points can only be spent in whole numbers.");
+        }
+    }
+
     /**
      * Redeem points for in-platform credit (e.g. discount). Returns the new
      * balance plus the ledger transaction id for receipts/reconciliation.
@@ -275,6 +290,13 @@ public class RedemptionService {
         } else {
             pointsToDebit = req.points();
         }
+        // A plain customer spends WHOLE points (2026-12-16): every burn texts the
+        // customer, and 0.0001 points was a row and a message each. The till keeps
+        // its fractional points burns (POS guide). An amount already converts to
+        // whole points, so only a customer's own `points` can be refused here.
+        if (customersOwn) {
+            requireWholePointsSpend(pointsToDebit);
+        }
         // FC-84: a burn that would debit nothing is refused. A small amount
         // (a few ZWG, or a sub-cent USD amount) converts to 0 whole points, and
         // a points burn under 0.00005 is stored as 0: either way the till was
@@ -361,7 +383,8 @@ public class RedemptionService {
         // after COMMIT: a redemption that rolls back (a lost race, a failed
         // flush) must not tell the customer points left their wallet.
         String phone = u.getPhoneNumber();
-        AfterCommit.run(() -> memberNotifier.notifyPointsRedeemed(phone, pointsToDebit, balance));
+        UUID burnMerchantId = m.getId();
+        AfterCommit.run(() -> memberNotifier.notifyPointsRedeemedAt(burnMerchantId, phone, pointsToDebit, balance));
         return new RedemptionResult(t.getId(), balance);
     }
 

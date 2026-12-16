@@ -43,6 +43,17 @@ public class TenantMemberNotifier {
         this.sms = sms;
     }
 
+    /**
+     * Asked before the phone legs (2026-12-16); the email leg is not a phone
+     * message. Setter-injected: a notifier built by hand lets every message through.
+     */
+    private CustomerMessageGuard guard = CustomerMessageGuard.permitAll();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGuard(CustomerMessageGuard guard) {
+        this.guard = guard == null ? CustomerMessageGuard.permitAll() : guard;
+    }
+
     @Async("notificationExecutor")
     public void notifyAddedToTenant(UUID userId, String tenantName) {
         if (userId == null) {
@@ -84,6 +95,10 @@ public class TenantMemberNotifier {
         if (!hasPhone) {
             // Email was the only channel and it failed — nothing left to try.
             log.warn("Tenant-attach notification: email failed and no phone on file for userId={}", userId);
+            return;
+        }
+
+        if (!guard.permits(phone, CustomerMessageGuard.Kind.TENANT_MEMBER, null)) {
             return;
         }
 

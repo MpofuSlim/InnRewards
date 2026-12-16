@@ -440,6 +440,22 @@ loyalty:
     value-limits: ${LOYALTY_TRANSFER_VALUE_LIMITS:watch}
     max-points-per-transfer: ${LOYALTY_TRANSFER_MAX_POINTS_PER_TRANSFER:50000}
     max-points-per-window: ${LOYALTY_TRANSFER_MAX_POINTS_PER_WINDOW:100000}
+  messages:
+    # What bounds the customer messages (SMS / WhatsApp) loyalty sends
+    # (2026-12-16, CustomerMessageGuard). Nothing here refuses a request: a
+    # message that is stopped is simply not sent, and counted on
+    # loyalty.message.suppressed{reason,kind}.
+    # Only mobile numbers of this cell's country (innbucks.country) are messaged;
+    # false sends to any valid number again (the rollback lever).
+    local-mobile-only: ${LOYALTY_MESSAGES_LOCAL_MOBILE_ONLY:true}
+    # Budgets kept in Redis, each key with its TTL set in the same Lua call. At
+    # most recipient-budget messages to one phone, and merchant-budget messages
+    # caused by one merchant, per window (a fixed window from the first message).
+    # Redis unavailable: the message is SENT and counted on
+    # loyalty.message.budget_unavailable{kind}. 0 = that budget off.
+    recipient-budget: ${LOYALTY_MESSAGES_RECIPIENT_BUDGET:20}
+    merchant-budget: ${LOYALTY_MESSAGES_MERCHANT_BUDGET:10000}
+    window: ${LOYALTY_MESSAGES_BUDGET_WINDOW:24h}
   issuance:
     # Issuance limits (2026-12-16): ceilings and budgets on every earn through
     # the rules engine (IssuanceGuard, run in TransactionService.post before the
@@ -492,6 +508,14 @@ loyalty:
     # shop manager should be able to make unaided.
     max-per-adjustment: ${LOYALTY_MAX_PER_ADJUSTMENT:5000}
     max-daily-per-operator: ${LOYALTY_MAX_DAILY_ADJUSTMENT_PER_OPERATOR:20000}
+    # How MANY adjustments (2026-12-16): each one texts the customer, so the
+    # points ceilings alone let thousands of 1-point adjustments (and SMSes) a
+    # day through. On the merchant screen only (POST /loyalty/transactions/adjust;
+    # the bank support portal is unchanged), SUPER_ADMIN exempt like the
+    # ceilings above. Over either: 403 ADJUSTMENT_COUNT_LIMIT_EXCEEDED /
+    # ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED, nothing posted. 0 = off.
+    max-count-per-operator: ${LOYALTY_MAX_ADJUSTMENTS_PER_OPERATOR:200}
+    max-count-per-customer: ${LOYALTY_MAX_ADJUSTMENTS_PER_CUSTOMER:10}
   reconciliation:
     # Daily integrity check: wallet.balance must equal sum(points_ledger.delta).
     # auto-fix=false is detection-only (ERROR log + loyalty.reconciliation.drift

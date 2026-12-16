@@ -64,7 +64,9 @@ public class VoucherListController {
                     + "(optional, defaults to the merchant's; allowlist-checked, and a non-USD currency needs "
                     + "an exchange rate in force), `senderName` and `senderPhone` (optional; the message then "
                     + "reads \"<senderName> sent you an InnBucks voucher\"; no sender copy is sent).\n\n"
-                    + "ALL OR NOTHING: every line is checked first (phone valid for this country, amount above "
+                    + "ALL OR NOTHING: every line is checked first (phone a MOBILE number of this country: "
+                    + "a valid number that is not reads \"Vouchers can only be sent to a local mobile number.\" "
+                    + "(2026-12-16), amount above "
                     + "0 with at most 2 decimals, name at most 40 characters with no link or web address, each "
                     + "phone once). Any bad line "
                     + "refuses the whole list with `400 LIST_INVALID`, listing every problem by line number "
@@ -105,6 +107,18 @@ public class VoucherListController {
                                                   { "line": 3, "field": "amount", "message": "Amount can have at most 2 decimal places." },
                                                   { "line": 5, "field": "line", "message": "This line has a value in a column with no header. Name the column (phone, amount or name) or remove the value." },
                                                   { "line": 5, "field": "phone", "message": "The same phone number is also on line 2. Each person can be on a list once." }
+                                                ]
+                                              }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A phone that is not a local mobile", value = """
+                                            {
+                                              "code": "LIST_INVALID",
+                                              "message": "Nothing was issued: 1 line has a problem. Fix every line listed and upload the list again.",
+                                              "data": {
+                                                "lineCount": 2,
+                                                "errors": [
+                                                  { "line": 3, "field": "phone", "message": "Vouchers can only be sent to a local mobile number." }
                                                 ]
                                               }
                                             }

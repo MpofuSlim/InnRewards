@@ -190,7 +190,9 @@ public class InternalMerchantLookupController {
                           "points are burned from the customer's wallet. pointsAmount must be > 0. A " +
                           "positive cashAmount is refused 400 CASH_EARN_NOT_ACCEPTED: this path does " +
                           "not earn, because nothing here proves the cash was paid. Cash sales earn " +
-                          "at the till or through a merchant QR.")
+                          "at the till or through a merchant QR. pointsAmount must be a whole number " +
+                          "(2026-12-16): a fraction is 400 REDEEM_WHOLE_POINTS_ONLY \"Points can only be " +
+                          "spent in whole numbers.\", before anything is read or written.")
     public ResponseEntity<?> shopCheckout(@RequestHeader(value = "X-Internal-Token", required = false) String token,
                                           @RequestBody Dtos.ShopCheckoutInternalRequestDTO body) {
         if (!authorized(token)) {

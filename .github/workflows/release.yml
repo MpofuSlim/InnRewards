@@ -109,9 +109,20 @@ jobs:
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        # The builder image and every Docker Hub base image (eclipse-temurin)
+        # come through Google's public mirror of Docker Hub. On 2026-12-16
+        # Docker Hub refused GitHub's runners (401, then 429 on its token
+        # endpoint), which failed the builder's own pull before any build ran.
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'

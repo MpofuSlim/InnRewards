@@ -6599,7 +6599,12 @@ Invariants — weakening any needs a deliberate, called-out reason:
   prefix covers every image Testcontainers starts, `testcontainers/ryuk`
   included. **A new test image must exist on the mirror** (check
   `https://mirror.gcr.io/v2/<repo>/manifests/<tag>`); local runs are
-  unaffected. The same change is in ticketing-system; change them together.
+  unaffected. The Release image build uses the same mirror: `setup-qemu-action`
+  pulls `mirror.gcr.io/tonistiigi/binfmt`, `setup-buildx-action` runs
+  `mirror.gcr.io/moby/buildkit:buildx-stable-1` and mirrors `docker.io` (the
+  `eclipse-temurin` base images) through `buildkitd-config-inline`. A new base
+  image must be on the mirror too. The same change is in ticketing-system;
+  change them together.
 - **The full test suite gates the image build.** `release.yml`'s `test` job is
   a `needs:` of the build job, because the Dockerfile builds with `-DskipTests`
   and `ci.yml` is a SEPARATE workflow with no ordering relationship to this one

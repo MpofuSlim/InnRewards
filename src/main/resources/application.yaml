@@ -500,6 +500,19 @@ loyalty:
     auto-fix: ${LOYALTY_RECONCILIATION_AUTO_FIX:false}
   voucher:
     secret: ${LOYALTY_VOUCHER_SECRET:change-me-voucher-secret-change-me-voucher-secret}
+    # Until 2026-12-16 loyalty.voucher.* was never bound (LoyaltyProperties.Voucher
+    # had no @ConstructorBinding), so every voucher was signed with the public
+    # placeholder above whatever LOYALTY_VOUCHER_SECRET said. Those signatures are
+    # accepted while this is true, and VoucherSignatureRekeyJob re-signs them with
+    # the configured secret. Set false once
+    # loyalty_voucher_legacy_signature_total{outcome="accepted"} stays flat and
+    # the job logs "none left".
+    accept-legacy-signature: ${LOYALTY_VOUCHER_ACCEPT_LEGACY_SIGNATURE:true}
+    rekey:
+      enabled: ${LOYALTY_VOUCHER_REKEY_ENABLED:true}
+      batch-size: ${LOYALTY_VOUCHER_REKEY_BATCH_SIZE:500}
+      initial-delay: ${LOYALTY_VOUCHER_REKEY_INITIAL_DELAY:PT2M}
+      fixed-delay: ${LOYALTY_VOUCHER_REKEY_FIXED_DELAY:PT1H}
     default-validity-days: ${LOYALTY_VOUCHER_DEFAULT_VALIDITY_DAYS:365}
     # How long a voucher purchase order (V47) stays payable before it lapses.
     # payment-service extends it while a payment instrument is live, so the

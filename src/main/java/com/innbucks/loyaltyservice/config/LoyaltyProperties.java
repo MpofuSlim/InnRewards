@@ -77,6 +77,16 @@ public record LoyaltyProperties(
                           String cardPosCurrencies, int bulkMaxQuantity) {
         public static final int DEFAULT_BULK_MAX_QUANTITY = 1000;
 
+        /**
+         * The constructor Spring binds {@code loyalty.voucher.*} through. It MUST
+         * carry {@code @ConstructorBinding}: with the back-compat constructors
+         * below, Spring Boot cannot tell which one to bind, binds none, and
+         * {@link LoyaltyProperties} falls back to its placeholder defaults, so
+         * every {@code LOYALTY_VOUCHER_*} value a host set was ignored and vouchers
+         * were signed with the public placeholder secret (found 2026-12-16).
+         * {@code VoucherPropertiesBindingTest} pins it.
+         */
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
         public Voucher {
             if (purchaseOrderTtl == null) purchaseOrderTtl = java.time.Duration.ofMinutes(30);
             if (cardPosCurrencies == null || cardPosCurrencies.isBlank()) cardPosCurrencies = "USD,ZWG";

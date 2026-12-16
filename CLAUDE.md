@@ -6553,6 +6553,57 @@ builds the same surface; change them only in lock-step.
   `SupportMessageComposerTest`, `SupportReasonWidthTest`, `PhoneSpellingsTest`
   and the `LoyaltyDataException` case in `GlobalExceptionHandlerDispatchTest`.
 
+## `loyalty.voucher.*` binds; old vouchers are re-signed (2026-12-16)
+
+**`LoyaltyProperties.Voucher`'s canonical constructor carries
+`@ConstructorBinding`, so `loyalty.voucher.*` binds.** Found in the bot-abuse
+work (2026-12-16), no ticket (owner: these batches run without tickets). The
+record has back-compat constructors, so Spring Boot found no constructor to
+bind, bound nothing, and `LoyaltyProperties` fell back to its placeholder:
+every voucher was signed with `change-me-voucher-secret-…` (public, in this
+repository) whatever `LOYALTY_VOUCHER_SECRET` said, and every other
+`LOYALTY_VOUCHER_*` / `LOYALTY_FRAUD_*` / `LOYALTY_CARD_POS_CURRENCIES` value a
+host set was ignored. `ProductionSecretsGuard` reads the raw property, so it
+passed. **A record with more than one constructor bound by
+`@ConfigurationProperties` must mark the one to bind**: without it nothing
+fails, the defaults just stay.
+
+- **What the signature guards:** a voucher is found by its code in the
+  database and its stored signature is then checked, so the placeholder let
+  anyone who could write `vouchers` rows insert a voucher that verifies. It did
+  not let anyone forge a code from outside.
+- **What changes when this deploys:** vouchers are signed with the host's
+  configured secret; any `LOYALTY_VOUCHER_*` override a host set starts to
+  apply. The unbound fallbacks equal the yaml defaults (365 days, fraud 5 per
+  60 s, 30-minute orders, USD/ZWG, 1000 a bulk), so a host that overrides
+  nothing sees only the secret change.
+- **Old vouchers keep working:** `VoucherSignatureCheck` accepts a signature
+  under the configured secret, or under the placeholder while
+  `loyalty.voucher.accept-legacy-signature` (`LOYALTY_VOUCHER_ACCEPT_LEGACY_SIGNATURE`,
+  default true) holds, counted on
+  `loyalty.voucher.legacy_signature{outcome="accepted"}`. Constant-time.
+- **`VoucherSignatureRekeyJob` re-signs them** (2 minutes after start, then
+  hourly, ShedLock `voucherSignatureRekey`): keyset pages of 500, each page its
+  own transaction, a guarded `UPDATE … WHERE id = ? AND signature = <old>` only
+  for a row whose stored signature is the placeholder's signature of its own
+  payload. The version column is not bumped, so an in-flight redeem never fails
+  for it; if that redeem saves the old signature back, the next run fixes it.
+  Stops scanning after a run that re-signs nothing; does nothing when the
+  configured secret is the placeholder. Counted on `outcome="resigned"`.
+  `LOYALTY_VOUCHER_REKEY_ENABLED=false` switches it off; the test profiles do.
+- **Then switch legacy off:** once `outcome="accepted"` stays flat and the job
+  logs "none left on the placeholder secret", set
+  `LOYALTY_VOUCHER_ACCEPT_LEGACY_SIGNATURE=false` on the host. Until then, a
+  placeholder-signed row inserted by someone with database write access still
+  verifies, as before this fix.
+- **Rollback:** the previous image ignores `loyalty.voucher.*` again and signs
+  with the placeholder, so vouchers the job re-signed would fail its check
+  (`BAD_SIGNATURE`). Roll back only with the job not yet run, or accept those
+  refusals; rolling forward again is clean.
+- Pinned by `VoucherPropertiesBindingTest` (fails without the annotation: the
+  bound secret is the placeholder), `VoucherSignatureCheckTest` and
+  `VoucherSignatureRekeyJobTest`.
+
 ## Cryptography & key management (OWASP A02)
 
 At-rest sensitive fields are keyed/hashed, never plaintext: loyalty voucher/QR

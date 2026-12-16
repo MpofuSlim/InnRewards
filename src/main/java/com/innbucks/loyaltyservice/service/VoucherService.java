@@ -1,6 +1,7 @@
 package com.innbucks.loyaltyservice.service;
 
 import com.innbucks.loyaltyservice.config.LoyaltyProperties;
+import com.innbucks.loyaltyservice.security.VoucherSignatureCheck;
 import com.innbucks.loyaltyservice.dto.Dtos;
 import com.innbucks.loyaltyservice.entity.FraudAttempt;
 import com.innbucks.loyaltyservice.entity.LoyaltyRule;
@@ -126,6 +127,7 @@ public class VoucherService {
         this.metrics = metrics;
         this.memberNotifier = memberNotifier;
         this.signer = new CryptoSigner(props.voucher().secret());
+        this.signatureCheck = new VoucherSignatureCheck(props.voucher().secret(), LEGACY_PLACEHOLDER_SECRET, null);
         this.fx = fx;
         this.defaultValidityDays = props.voucher().defaultValidityDays();
         int cap = props.voucher().bulkMaxQuantity();
@@ -961,6 +963,51 @@ public class VoucherService {
      * template id (or its absence) is exactly what the signature binds, which
      * is why verify sites must always pass {@code v.getTemplateId()}.
      */
+    /**
+     * The placeholder secret {@code loyalty.voucher.secret} defaulted to while
+     * the {@code loyalty.voucher.*} settings were not bound (until 2026-12-16):
+     * every voucher issued before then was signed with it, whatever the host
+     * configured. Public: it is in this repository.
+     */
+    public static final String LEGACY_PLACEHOLDER_SECRET = "change-me-voucher-secret-change-me-voucher-secret";
+
+    /**
+     * Checks a stored signature: the configured secret, or the placeholder while
+     * legacy signatures are accepted ({@code VoucherSignatureRekeyJob} re-signs
+     * them). Built from the properties in the constructor so a service made with
+     * {@code new} accepts legacy signatures too; Spring then applies
+     * {@code loyalty.voucher.accept-legacy-signature} and the counter.
+     */
+    private VoucherSignatureCheck signatureCheck;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void configureLegacySignatures(
+            @org.springframework.beans.factory.annotation.Value("${loyalty.voucher.accept-legacy-signature:true}")
+            boolean acceptLegacy,
+            LoyaltyProperties props,
+            org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> meters) {
+        io.micrometer.core.instrument.MeterRegistry registry = meters.getIfAvailable();
+        io.micrometer.core.instrument.Counter accepted = registry == null ? null
+                : io.micrometer.core.instrument.Counter.builder(LEGACY_SIGNATURE_METRIC)
+                        .tag("outcome", "accepted")
+                        .description("Vouchers redeemed on a signature made with the old placeholder secret")
+                        .register(registry);
+        this.signatureCheck = new VoucherSignatureCheck(props.voucher().secret(),
+                acceptLegacy ? LEGACY_PLACEHOLDER_SECRET : null, accepted);
+    }
+
+    /** {@code loyalty.voucher.legacy_signature{outcome=accepted|resigned}}. */
+    public static final String LEGACY_SIGNATURE_METRIC = "loyalty.voucher.legacy_signature";
+
+    boolean signatureValid(Voucher v) {
+        return signatureCheck.valid(signPayload(v.getTenantId(), v.getTemplateId(), v.getCode()), v.getSignature());
+    }
+
+    /** The signed payload of a voucher; {@code VoucherSignatureRekeyJob} uses the same. */
+    public static String signedPayload(UUID tenantId, UUID templateId, String code) {
+        return signPayload(tenantId, templateId, code);
+    }
+
     private static String signPayload(UUID tenantId, UUID templateId, String code) {
         return tenantId + ":" + (templateId == null ? "-" : templateId) + ":" + code;
     }
@@ -1461,8 +1508,7 @@ public class VoucherService {
         // Signed with the voucher's OWN tenant: a partner merchant of another
         // program redeems it too (V68). The same value as before for every
         // voucher used in its own program.
-        String expectedSig = signer.sign(signPayload(v.getTenantId(), v.getTemplateId(), v.getCode()));
-        if (!expectedSig.equals(v.getSignature())) {
+        if (!signatureValid(v)) {
             recordAttempt(tenantId, req, merchantId, v.getCode(),
                     FraudAttempt.Reason.BAD_SIGNATURE, "tampered signature");
             throw LoyaltyException.forbidden("BAD_SIGNATURE", "This voucher couldn't be verified — its signature is invalid.");

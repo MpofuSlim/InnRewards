@@ -6590,6 +6590,16 @@ Invariants — weakening any needs a deliberate, called-out reason:
 - **Every workflow declares least-privilege `permissions:`.** Default
   `contents: read`; escalate per-job only where needed (`pull-requests: write`
   for dependency-review; `packages/id-token/attestations: write` on Release).
+- **Testcontainers pulls through `mirror.gcr.io` in CI** (2026-12-16, owner's
+  go, no ticket): the `verify` steps of `ci.yml` and `release.yml` set
+  `TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/`, Google's public
+  mirror of Docker Hub. On 2026-12-16 from about 20:16 UTC Docker Hub answered
+  GitHub's runners 401 "incorrect username or password" for anonymous pulls
+  (CI never logs in), so every Postgres and Redis test failed to start. The
+  prefix covers every image Testcontainers starts, `testcontainers/ryuk`
+  included. **A new test image must exist on the mirror** (check
+  `https://mirror.gcr.io/v2/<repo>/manifests/<tag>`); local runs are
+  unaffected. The same change is in ticketing-system; change them together.
 - **The full test suite gates the image build.** `release.yml`'s `test` job is
   a `needs:` of the build job, because the Dockerfile builds with `-DskipTests`
   and `ci.yml` is a SEPARATE workflow with no ordering relationship to this one

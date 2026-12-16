@@ -65,7 +65,15 @@ jobs:
           echo "::error::Maven wrapper bootstrap failed after 3 attempts (transient Maven Central download issue)."
           exit 1
 
+      # Testcontainers pulls its images (postgres, redis, ryuk) through Google's
+      # public mirror of Docker Hub, not Docker Hub itself. On 2026-12-16 from
+      # about 20:16 UTC Docker Hub answered GitHub's runners 401 "incorrect
+      # username or password" for anonymous pulls (we never log in), and every
+      # database and Redis test failed to start. The prefix applies to every
+      # image Testcontainers starts, ryuk included; local runs are unaffected.
       - name: Build + test + integration-test
+        env:
+          TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/
         run: ./mvnw -B -ntp verify
 
       - name: Summarise JaCoCo coverage per module

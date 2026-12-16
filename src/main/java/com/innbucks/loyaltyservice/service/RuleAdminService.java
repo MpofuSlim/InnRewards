@@ -39,6 +39,17 @@ public class RuleAdminService {
         this.props = props;
     }
 
+    // Issuance limits (2026-12-16): a rule or campaign priced for a TRANSFER,
+    // REDEMPTION or ADJUSTMENT earn sets up an earn that must not be. Setter-
+    // injected so a RuleAdminService built by hand in a unit test keeps working,
+    // with every check off.
+    private IssuanceGuard issuanceGuard = IssuanceGuard.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setIssuanceGuard(IssuanceGuard issuanceGuard) {
+        this.issuanceGuard = issuanceGuard;
+    }
+
     public LoyaltyRule createRule(UUID tenantId, UUID merchantId, Dtos.RuleRequest req) {
         authorizeRuleScopeWrite(tenantId, merchantId);
         // Fees are InnBucks' to set (V67): a merchant admin writes the brand's
@@ -48,6 +59,9 @@ public class RuleAdminService {
                 && !FeesPermissions.callerMaySetFees()) {
             throw LoyaltyException.forbidden(FeesPermissions.REFUSED_CODE, FeesPermissions.REFUSED_MESSAGE);
         }
+        // After the caller is known to be allowed: counted in watch mode, 400
+        // EARN_TYPE_NOT_ALLOWED before anything is saved when enforced.
+        issuanceGuard.checkEarnType(req.transactionType(), tenantId, merchantId, "rule");
         return rules.save(build(tenantId, merchantId, req,
                 props.earnRate().maxPointsPerUnit(), props.earnRate().maxMultiplier()));
     }
@@ -214,6 +228,9 @@ public class RuleAdminService {
 
     public Campaign createCampaign(UUID tenantId, UUID merchantId, Dtos.CampaignRequest req) {
         authorizeRuleScopeWrite(tenantId, merchantId);
+        // A campaign with no type multiplies every type's earn and is not
+        // checked; one aimed at a type that must not earn is (2026-12-16).
+        issuanceGuard.checkEarnType(req.transactionType(), tenantId, merchantId, "campaign");
         // Same platform ceiling as a rule's multiplier — a campaign multiplier
         // stacks on top of the rule rate into the same liability, so an
         // unbounded campaign is the same mint vector by another door.

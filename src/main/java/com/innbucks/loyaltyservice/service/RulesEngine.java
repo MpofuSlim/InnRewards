@@ -23,7 +23,22 @@ public class RulesEngine {
         this.campaigns = campaigns;
     }
 
-    public record Evaluation(BigDecimal points, UUID ruleId, UUID campaignId, String pocket) {}
+    /**
+     * @param effectiveRate the points per base (USD) unit the earn was priced
+     *        at: the rule's points per unit times its multiplier times the
+     *        campaign's, before {@code maxPointsPerTxn} and the rounding. Null
+     *        when no rate was applied (no rule, REFUND / ADJUSTMENT, or an
+     *        amount below the earning floor). Read by {@code IssuanceGuard}'s
+     *        rate ceiling only; it never changes the points.
+     */
+    public record Evaluation(BigDecimal points, UUID ruleId, UUID campaignId, String pocket,
+                             BigDecimal effectiveRate) {
+
+        /** An evaluation that applied no rate. */
+        public Evaluation(BigDecimal points, UUID ruleId, UUID campaignId, String pocket) {
+            this(points, ruleId, campaignId, pocket, null);
+        }
+    }
 
     /**
      * Evaluate the most-specific applicable rule. Merchant-specific rules win
@@ -69,11 +84,16 @@ public class RulesEngine {
 
         BigDecimal points = amount.multiply(rule.getPointsPerUnit())
                 .multiply(rule.getMultiplier());
+        // The rate the points above were priced at, for the issuance guard's
+        // rate ceiling (2026-12-16). Worked out beside the points, never into
+        // them: the points are computed exactly as before.
+        BigDecimal effectiveRate = rule.getPointsPerUnit().multiply(rule.getMultiplier());
 
         Campaign campaign = campaigns.findActive(tenantId, merchantId, type, now)
                 .stream().findFirst().orElse(null);
         if (campaign != null) {
             points = points.multiply(campaign.getMultiplier());
+            effectiveRate = effectiveRate.multiply(campaign.getMultiplier());
         }
 
         if (rule.getMaxPointsPerTxn() != null && points.compareTo(rule.getMaxPointsPerTxn()) > 0) {
@@ -90,6 +110,6 @@ public class RulesEngine {
         // before this change; new rows have scale 0 stored as 1.0000.
         points = points.setScale(0, RoundingMode.FLOOR);
         return new Evaluation(points, rule.getId(),
-                campaign == null ? null : campaign.getId(), rule.getPocket());
+                campaign == null ? null : campaign.getId(), rule.getPocket(), effectiveRate);
     }
 }

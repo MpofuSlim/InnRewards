@@ -113,6 +113,68 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
     BigDecimal sumAbsAdjustmentsByOperatorSince(@Param("postedBy") UUID postedBy,
                                                 @Param("since") Instant since);
 
+    // ---- issuance budgets (IssuanceGuard, 2026-12-16) -----------------------
+
+    /**
+     * The rows that count as points ISSUED, shared by the three budget sums
+     * below: POSTED (a reversed earn is REVERSED and no longer counts), a
+     * positive points delta (a 0-point earn issued nothing; a burn is negative),
+     * and not one of {@code :excluded} — the caller passes
+     * {@code IssuanceGuard.NON_EARNING_TYPE_NAMES} (TRANSFER, REDEMPTION,
+     * ADJUSTMENT): a transfer's credit leg moves points that already existed, a
+     * reversal's compensating row is an ADJUSTMENT, and a manual adjustment has
+     * its own ceilings. Summed over {@code created_at >= :since}.
+     */
+    String ISSUANCE_SINCE = """
+          AND t.created_at >= :since
+          AND t.status = 'POSTED'
+          AND t.points_delta > 0
+          AND t.type NOT IN (:excluded)
+        """;
+
+    /**
+     * Points one poster (the row's {@code posted_by}: a cashier, a POS key, a
+     * scanning customer) issued since {@code :since}. Index-backed by
+     * {@code idx_txn_posted_by_created_at} (V81). {@code IssuanceBudgetPostgresIT}
+     * EXPLAINs this exact string.
+     */
+    String ISSUED_BY_POSTER_SQL = """
+        SELECT COALESCE(SUM(t.points_delta), 0)
+        FROM loyalty_transactions t
+        WHERE t.posted_by = :poster
+        """ + ISSUANCE_SINCE;
+
+    /** Points one shop issued since {@code :since}; index-backed by {@code idx_txn_tenant_shop_created} (V13). */
+    String ISSUED_AT_SHOP_SQL = """
+        SELECT COALESCE(SUM(t.points_delta), 0)
+        FROM loyalty_transactions t
+        WHERE t.tenant_id = :tenantId
+          AND t.shop_id = :shopId
+        """ + ISSUANCE_SINCE;
+
+    /** Points one merchant issued since {@code :since}; index-backed by {@code idx_txn_merchant_created_at} (V57). */
+    String ISSUED_BY_MERCHANT_SQL = """
+        SELECT COALESCE(SUM(t.points_delta), 0)
+        FROM loyalty_transactions t
+        WHERE t.merchant_id = :merchantId
+        """ + ISSUANCE_SINCE;
+
+    @Query(value = ISSUED_BY_POSTER_SQL, nativeQuery = true)
+    BigDecimal sumIssuedByPosterSince(@Param("poster") UUID poster,
+                                      @Param("since") Instant since,
+                                      @Param("excluded") Collection<String> excluded);
+
+    @Query(value = ISSUED_AT_SHOP_SQL, nativeQuery = true)
+    BigDecimal sumIssuedAtShopSince(@Param("tenantId") UUID tenantId,
+                                    @Param("shopId") UUID shopId,
+                                    @Param("since") Instant since,
+                                    @Param("excluded") Collection<String> excluded);
+
+    @Query(value = ISSUED_BY_MERCHANT_SQL, nativeQuery = true)
+    BigDecimal sumIssuedByMerchantSince(@Param("merchantId") UUID merchantId,
+                                        @Param("since") Instant since,
+                                        @Param("excluded") Collection<String> excluded);
+
     /**
      * Serialises every capped manual adjustment of one operator for the rest of
      * the calling transaction (FC-84), so the per-operator daily ceiling is

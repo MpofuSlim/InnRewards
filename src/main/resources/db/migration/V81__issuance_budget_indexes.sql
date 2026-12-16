@@ -1,0 +1,26 @@
+-- Issuance budgets (IssuanceGuard, 2026-12-16): on every earn that issues
+-- points, the guard sums what the same poster, the same shop and the same
+-- merchant issued in the rolling window (24 hours by default). The three sums
+-- are LoyaltyTransactionRepository.ISSUED_BY_POSTER_SQL / ISSUED_AT_SHOP_SQL /
+-- ISSUED_BY_MERCHANT_SQL; IssuanceBudgetPostgresIT EXPLAINs each.
+--
+-- The shop and merchant sums need nothing new: they lead with
+-- (tenant_id, shop_id, created_at) and (merchant_id, created_at), which
+-- idx_txn_tenant_shop_created (V13) and idx_txn_merchant_created_at (V57)
+-- already index.
+--
+-- The poster sum is the one that does: idx_txn_posted_by (V32) is on
+-- posted_by alone, so a busy till key's sum would read every row that key ever
+-- posted and filter the window afterwards, on every earn, growing forever.
+-- (posted_by, created_at) reads only the window. idx_txn_posted_by stays: it
+-- is a prefix of this one, and dropping an index is not this change's to make.
+--
+-- Plain CREATE INDEX (not CONCURRENTLY), like V57/V59/V60: Flyway runs this in
+-- a transaction, where CONCURRENTLY is not allowed. The build holds a SHARE
+-- lock on loyalty_transactions until the migration commits, so earns, burns,
+-- transfers and reversals WAIT for it (none fails). At the cells' row counts
+-- that is well under a second; on a much larger table, build it CONCURRENTLY by
+-- hand first (IF NOT EXISTS then makes this file a no-op), or deploy at a
+-- quiet time.
+CREATE INDEX IF NOT EXISTS idx_txn_posted_by_created_at
+    ON loyalty_transactions (posted_by, created_at);

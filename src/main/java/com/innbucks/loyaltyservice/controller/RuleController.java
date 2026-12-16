@@ -107,7 +107,9 @@ public class RuleController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
                     description = "Validation failure (missing required fields, negative earning floor, "
-                            + "or an inconsistent fee schedule)",
+                            + "or an inconsistent fee schedule). Only when the host enforces the issuance type "
+                            + "check (watch mode by default, which refuses nothing): EARN_TYPE_NOT_ALLOWED for a "
+                            + "rule whose `transactionType` is TRANSFER, REDEMPTION or ADJUSTMENT.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -117,6 +119,14 @@ public class RuleController {
                                               "code": "400 BAD_REQUEST",
                                               "message": "Validation failed",
                                               "data": { "transactionType": "must not be null" }
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Rule for a type that can't earn (only when the host enforces it)",
+                                            value = """
+                                            {
+                                              "code": "EARN_TYPE_NOT_ALLOWED",
+                                              "message": "This transaction type can't earn points.",
+                                              "data": null
                                             }
                                             """),
                                     @ExampleObject(name = "Negative earning floor", value = """
@@ -440,7 +450,10 @@ public class RuleController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
                     description = "Bean validation (a missing field; field detail in `data`), or BAD_DATES "
-                            + "when `endsAt` is before `startsAt`.",
+                            + "when `endsAt` is before `startsAt`. Only when the host enforces the issuance type "
+                            + "check (watch mode by default, which refuses nothing): EARN_TYPE_NOT_ALLOWED for a "
+                            + "campaign whose `transactionType` is TRANSFER, REDEMPTION or ADJUSTMENT (a campaign "
+                            + "with no `transactionType` is never refused).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -456,6 +469,14 @@ public class RuleController {
                                     {
                                       "code": "BAD_DATES",
                                       "message": "endsAt must be after startsAt",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Campaign for a type that can't earn (only when the host enforces it)",
+                                            value = """
+                                    {
+                                      "code": "EARN_TYPE_NOT_ALLOWED",
+                                      "message": "This transaction type can't earn points.",
                                       "data": null
                                     }
                                     """)}

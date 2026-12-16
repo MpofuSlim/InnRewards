@@ -43,6 +43,16 @@ public class QrService {
 
     private final com.innbucks.loyaltyservice.config.SupportedCurrencies supportedCurrencies;
 
+    // Issuance limits (2026-12-16): the type check on a merchant QR's issue.
+    // Setter-injected so a QrService built by hand in a unit test keeps working,
+    // with every check off.
+    private IssuanceGuard issuanceGuard = IssuanceGuard.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setIssuanceGuard(IssuanceGuard issuanceGuard) {
+        this.issuanceGuard = issuanceGuard;
+    }
+
     public QrService(QrTokenRepository qrs, TransactionService transactionService,
                      TransferService transferService, FraudService fraud,
                      UserService userService, MerchantAuthz merchantAuthz,
@@ -72,6 +82,12 @@ public class QrService {
             // A points-awarding merchant QR may only be minted by staff who
             // administer that merchant. Also confirms the merchant is in-tenant.
             merchantAuthz.requireCallerAdministersMerchant(tenantId, req.sourceId());
+            // Its transactionType is the type of the earn its scan posts, so a
+            // TRANSFER / REDEMPTION / ADJUSTMENT QR is an earn that must not be
+            // (issuance limits, 2026-12-16): counted in watch mode, refused
+            // before the token exists when the host enforces it. A USER (transfer)
+            // QR's type earns nothing, so it is not checked.
+            issuanceGuard.checkEarnType(req.transactionType(), tenantId, req.sourceId(), "merchant QR");
         } else { // USER — a P2P transfer QR; sourceId is the SENDER's wallet.
             // You may only draft a transfer that debits your OWN wallet. Strict
             // ownership (no admin bypass) so nobody can mint a QR that drains

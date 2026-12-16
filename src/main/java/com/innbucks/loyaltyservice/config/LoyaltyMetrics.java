@@ -120,6 +120,61 @@ public class LoyaltyMetrics {
                 tillPhoneForm(endpoint, outcome);
             }
         }
+        for (String outcome : LIMIT_OUTCOMES) {
+            for (String check : ISSUANCE_LIMIT_CHECKS) {
+                issuanceLimit(check, outcome);
+            }
+            for (String check : TRANSFER_VALUE_LIMIT_CHECKS) {
+                transferValueLimit(check, outcome);
+            }
+        }
+    }
+
+    // ---- issuance and transfer value limits, watch mode first (2026-12-16) ----
+
+    /** {@code outcome} of a limit crossed in WATCH mode: counted, nothing refused. */
+    public static final String LIMIT_WOULD_REFUSE = "would_refuse";
+    /** {@code outcome} of a limit crossed in ENFORCE mode: the request was refused. */
+    public static final String LIMIT_REFUSED = "refused";
+    public static final List<String> LIMIT_OUTCOMES = List.of(LIMIT_WOULD_REFUSE, LIMIT_REFUSED);
+
+    /** Every {@code check} of {@code loyalty.issuance.limit} ({@code IssuanceGuard}), registered at 0. */
+    public static final List<String> ISSUANCE_LIMIT_CHECKS = List.of("type", "sale_ceiling", "points_ceiling",
+            "rate_ceiling", "poster_budget", "shop_budget", "merchant_budget");
+
+    /** Every {@code check} of {@code loyalty.transfer.value_limit} ({@code TransferService}), registered at 0. */
+    public static final List<String> TRANSFER_VALUE_LIMIT_CHECKS = List.of("per_transfer", "per_window");
+
+    private Counter issuanceLimit(String check, String outcome) {
+        return Counter.builder("loyalty.issuance.limit")
+                .description("Earns (and QR, rule and campaign set-ups) that crossed an issuance limit, by check; "
+                        + "would_refuse in watch mode, refused when the host enforces it")
+                .tag("check", check)
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    /**
+     * An issuance limit was crossed. {@code would_refuse} while the check runs in
+     * watch mode (the earn went on): the count tells the owner what enforcing it
+     * would refuse. {@code refused} once a host enforces it.
+     */
+    public void incIssuanceLimit(String check, String outcome) {
+        issuanceLimit(check, outcome).increment();
+    }
+
+    private Counter transferValueLimit(String check, String outcome) {
+        return Counter.builder("loyalty.transfer.value_limit")
+                .description("Points transfers that crossed a value limit, by check; would_refuse in watch mode, "
+                        + "refused when the host enforces it")
+                .tag("check", check)
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    /** A transfer value limit was crossed: {@code would_refuse} in watch mode, {@code refused} when enforced. */
+    public void incTransferValueLimit(String check, String outcome) {
+        transferValueLimit(check, outcome).increment();
     }
 
     // ---- customer presence codes (2026-12-09) ----------------------------

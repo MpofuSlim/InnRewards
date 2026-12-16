@@ -71,6 +71,17 @@ public class TransactionService {
         this.merchantAuthz = merchantAuthz;
     }
 
+    // Issuance limits (2026-12-16). Setter-injected so a TransactionService built
+    // by hand in a unit test keeps working: it then gets a guard with every check
+    // off, which reads and counts nothing. The application always injects the
+    // configured one.
+    private IssuanceGuard issuanceGuard = IssuanceGuard.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setIssuanceGuard(IssuanceGuard issuanceGuard) {
+        this.issuanceGuard = issuanceGuard;
+    }
+
     /**
      * Pre-load the STAFF_RECIPIENT registry for a typed-phone earn, BEFORE the
      * earn's transaction opens. The guard inside {@link #post} runs after
@@ -261,6 +272,16 @@ public class TransactionService {
         // comparison are in one currency.
         var eval = rulesEngine.evaluate(tenantId, m.getId(), req.type(), baseAmount);
 
+        // Issuance limits (2026-12-16): every earn of every door passes here,
+        // priced and not yet written, so this is the one place the guard runs.
+        // In watch mode (the default) it only counts and logs; when a host
+        // enforces a check it throws here, before the row or any wallet is
+        // written, and the throw rolls back the PENDING account made above.
+        // The poster is the token's, never the request's.
+        UUID postedBy = com.innbucks.loyaltyservice.security.CallerDetails.currentUserId();
+        issuanceGuard.check(new IssuanceGuard.Earn(tenantId, m.getId(), shopId, postedBy, req.type(),
+                baseAmount, eval.points(), eval.effectiveRate()));
+
         LoyaltyTransaction t = new LoyaltyTransaction();
         t.setTenantId(tenantId);
         t.setMerchantId(m.getId());
@@ -284,7 +305,7 @@ public class TransactionService {
         t.setReference(req.reference());
         // Attribution (V32): WHO created the row and through WHICH door. Null
         // postedBy = server-to-server (no JWT) — never an error.
-        t.setPostedBy(com.innbucks.loyaltyservice.security.CallerDetails.currentUserId());
+        t.setPostedBy(postedBy);
         t.setPostedByStaff(com.innbucks.loyaltyservice.security.CallerDetails.currentPosterIsStaff());
         t.setChannel(channel);
         // saveAndFlush so a unique-constraint violation on (merchant_id, reference)

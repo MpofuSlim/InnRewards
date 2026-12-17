@@ -131,6 +131,17 @@ public interface VoucherRepository extends VoucherReportQueries, JpaRepository<V
     List<Voucher> findExpired(@Param("now") Instant now);
 
     /**
+     * One page of {@link #findExpired}'s vouchers, ids after {@code after},
+     * ascending: the paged expiry sweep (2026-12-17). Same predicate.
+     */
+    @Query("SELECT v FROM Voucher v WHERE v.expiresAt IS NOT NULL AND v.expiresAt < :now AND v.status NOT IN " +
+            "(com.innbucks.loyaltyservice.entity.Voucher.Status.REDEEMED, " +
+            " com.innbucks.loyaltyservice.entity.Voucher.Status.EXPIRED, " +
+            " com.innbucks.loyaltyservice.entity.Voucher.Status.REVOKED) " +
+            "AND v.id > :after ORDER BY v.id ASC")
+    List<Voucher> findExpiredPage(@Param("now") Instant now, @Param("after") UUID after, Pageable page);
+
+    /**
      * How many vouchers {@link #findExpired} would return, without loading them.
      * Same predicate, so the operator dashboard's expiring counts are unchanged;
      * it used to materialise every such voucher on the platform to call

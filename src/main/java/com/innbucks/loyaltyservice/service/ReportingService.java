@@ -107,6 +107,71 @@ public class ReportingService {
         this.feeBooks = feeBooks;
     }
 
+    // Exports (2026-12-17, "Outage risks are bounded" in CLAUDE.md): the row cap,
+    // page size and statement timeout, and a read-only transaction PER PAGE.
+    // Setter-injected so the unit tests that build this class by hand keep
+    // working: defaults, and every page run inline with no transaction.
+    private com.innbucks.loyaltyservice.config.CapacityProperties capacity =
+            com.innbucks.loyaltyservice.config.CapacityProperties.defaults();
+    private org.springframework.transaction.support.TransactionOperations exportTx;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setCapacity(com.innbucks.loyaltyservice.config.CapacityProperties capacity) {
+        this.capacity = capacity;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTransactionManager(org.springframework.transaction.PlatformTransactionManager tm) {
+        org.springframework.transaction.support.TransactionTemplate t =
+                new org.springframework.transaction.support.TransactionTemplate(tm);
+        t.setReadOnly(true);
+        this.exportTx = t;
+    }
+
+    /** What an export wrote: its data rows, and whether it stopped at the row cap. */
+    public record ExportResult(long rows, boolean truncated) {
+    }
+
+    /**
+     * A writer that can say, before its first write, that the export will stop
+     * at the row cap ({@code CsvResponseWriter} sets {@code X-Export-Truncated}).
+     * The file itself is never given an extra line: a CSV parser reads every
+     * line as a row.
+     */
+    public interface TruncationAware {
+        void truncatedAt(int maxRows);
+    }
+
+    /**
+     * One export page: its own short read-only transaction (joined, when the
+     * caller already has one), bounded by {@code SET LOCAL statement_timeout}.
+     * The connection is back in the pool before the page is written to the
+     * client, so a slow download never holds one.
+     */
+    private <T> T exportPage(java.util.function.Supplier<T> work) {
+        if (exportTx == null) {
+            return work.get();
+        }
+        return exportTx.execute(status -> {
+            boundStatements();
+            return work.get();
+        });
+    }
+
+    private void boundStatements() {
+        if (entityManager == null) {
+            return;
+        }
+        long ms = Math.max(1000, capacity.exportStatementTimeout().toMillis());
+        entityManager.unwrap(org.hibernate.Session.class).doWork(c -> {
+            try (java.sql.Statement st = c.createStatement()) {
+                st.execute("SET LOCAL statement_timeout = " + ms);
+            }
+        });
+    }
+
+    private static final UUID FIRST_ID = new UUID(0L, 0L);
+
     public ReportingService(TenantRepository tenants, MerchantRepository merchants,
                             LoyaltyUserRepository users,
                             LoyaltyTransactionRepository transactions,
@@ -873,6 +938,7 @@ public class ReportingService {
             return pointsTimeSeries(tenantId, (UUID) null, from, to);
         }
         requireRange(from, to);
+        requireSeriesRange(from, to);
         Instant fromInstant = from.atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant toInstant = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
         return toSeries(scope.isEmpty() ? List.of()
@@ -883,12 +949,36 @@ public class ReportingService {
     public List<Dtos.PointsTimeSeriesPoint> pointsTimeSeries(UUID tenantId, UUID merchantId,
                                                              LocalDate from, LocalDate to) {
         requireRange(from, to);
+        requireSeriesRange(from, to);
         Instant fromInstant = from.atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant toInstant = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
         return toSeries(transactions.dailyPointBuckets(tenantId, merchantId, fromInstant, toInstant), from, to);
     }
 
+    /**
+     * The most days a per-day report may cover (2026-12-17, "Outage risks are
+     * bounded" in CLAUDE.md): the time series builds one object per day in
+     * Java, so {@code from=1000-01-01&to=9000-01-01} was about three million
+     * objects per request, and three such requests OOM-killed the pod. A
+     * year, leap day included. Only reports that build a row per day or bucket
+     * in Java are capped; SQL-aggregated reports answer a fixed number of rows
+     * whatever the range.
+     */
+    public static final int MAX_SERIES_DAYS = 366;
+    public static final String RANGE_TOO_LONG = "RANGE_TOO_LONG";
+    public static final String RANGE_TOO_LONG_MESSAGE =
+            "from and to can be at most 366 days apart, both days included. Ask for a shorter range.";
+
+    /** Refuses a per-day range over {@link #MAX_SERIES_DAYS} days, both ends included, before any query. */
+    static void requireSeriesRange(LocalDate from, LocalDate to) {
+        if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_SERIES_DAYS) {
+            throw LoyaltyException.badRequest(RANGE_TOO_LONG, RANGE_TOO_LONG_MESSAGE);
+        }
+    }
+
     private static List<Dtos.PointsTimeSeriesPoint> toSeries(List<Object[]> rows, LocalDate from, LocalDate to) {
+        // Defence in depth: every caller has already refused a longer range.
+        requireSeriesRange(from, to);
         // The query skips zero-activity days; we backfill so the FE always
         // gets a contiguous series and can render a chart without holes.
         Map<Instant, Dtos.PointsTimeSeriesPoint> byBucket = new LinkedHashMap<>();
@@ -950,17 +1040,38 @@ public class ReportingService {
      * check) runs BEFORE the first write, so a caller that commits the response
      * only on its first write still answers a bad request with an ordinary error.
      */
-    public void writeCsv(java.io.Writer out, UUID tenantId, Set<UUID> scope, LocalDate from, LocalDate to) {
-        writeCsvRows(out, tenantId, null, scope, from, to);
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public ExportResult writeCsv(java.io.Writer out, UUID tenantId, Set<UUID> scope, LocalDate from, LocalDate to) {
+        return writeCsvRows(out, tenantId, null, scope, from, to);
     }
 
-    private void writeCsvRows(java.io.Writer out, UUID tenantId, UUID merchantId, Set<UUID> scope,
-                              LocalDate from, LocalDate to) {
+    /**
+     * The rows, keyset-paged by {@code (createdAt, id)}: each page its own
+     * short transaction (see {@link #exportPage}), at most
+     * {@code export-max-rows} rows, the truncation probed before the first
+     * write so the response can say so in a header.
+     */
+    private ExportResult writeCsvRows(java.io.Writer out, UUID tenantId, UUID merchantId, Set<UUID> scope,
+                                      LocalDate from, LocalDate to) {
         requireRange(from, to);
         Instant fromInstant = from.atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant toInstant = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+        boolean none = scope != null && scope.isEmpty();
+        int maxRows = capacity.exportMaxRows();
+        int pageSize = capacity.exportPageSize();
+
+        // Is there a row past the cap? Asked before the header, so a response
+        // can still carry X-Export-Truncated. One row at OFFSET maxRows.
+        boolean truncated = !none && !exportPage(() -> transactionPage(tenantId, merchantId, scope,
+                fromInstant, toInstant, fromInstant, FIRST_ID, PageRequest.of(maxRows, 1))).isEmpty();
+        if (truncated && out instanceof TruncationAware aware) {
+            aware.truncatedAt(maxRows);
+        }
 
         write(out, "id,createdAt,type,amount,pointsDelta,merchantId,shopId,userId,reference,invoiceNumber\n");
+        if (none) {
+            return new ExportResult(0, false);
+        }
 
         // IN-9: resolve invoice_id -> the human-readable invoice number, which is
         // what someone reconciling points against a bill actually quotes. Cached
@@ -970,50 +1081,66 @@ public class ReportingService {
         // #invoiceId for when that legitimately happens.
         java.util.Map<UUID, String> invoiceNumbers = new java.util.HashMap<>();
 
-        int pageSize = 500;
-        int pageNum = 0;
-        while (true) {
-            if (scope != null && scope.isEmpty()) break;
-            var page = scope != null
-                    ? transactions.findByTenantIdAndMerchantIdInAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
-                            tenantId, scope, fromInstant, toInstant, PageRequest.of(pageNum, pageSize))
-                    : (merchantId == null)
-                    ? transactions.findByTenantIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
-                            tenantId, fromInstant, toInstant, PageRequest.of(pageNum, pageSize))
-                    : transactions.findByTenantIdAndMerchantIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
-                            tenantId, merchantId, fromInstant, toInstant, PageRequest.of(pageNum, pageSize));
-            List<UUID> unresolved = page.getContent().stream()
-                    .map(LoyaltyTransaction::getInvoiceId)
-                    .filter(java.util.Objects::nonNull)
-                    .filter(id -> !invoiceNumbers.containsKey(id))
-                    .distinct()
-                    .toList();
-            if (!unresolved.isEmpty()) {
-                invoices.findAllById(unresolved)
-                        .forEach(i -> invoiceNumbers.put(i.getId(), i.getInvoiceNumber()));
+        Instant afterAt = fromInstant;
+        UUID afterId = FIRST_ID;
+        long written = 0;
+        while (written < maxRows) {
+            int size = (int) Math.min(pageSize, maxRows - written);
+            Instant cursorAt = afterAt;
+            UUID cursorId = afterId;
+            List<LoyaltyTransaction> rows = new ArrayList<>();
+            String chunk = exportPage(() -> {
+                List<LoyaltyTransaction> page = transactionPage(tenantId, merchantId, scope, fromInstant,
+                        toInstant, cursorAt, cursorId, PageRequest.of(0, size));
+                rows.addAll(page);
+                List<UUID> unresolved = page.stream()
+                        .map(LoyaltyTransaction::getInvoiceId)
+                        .filter(java.util.Objects::nonNull)
+                        .filter(id -> !invoiceNumbers.containsKey(id))
+                        .distinct()
+                        .toList();
+                if (!unresolved.isEmpty()) {
+                    invoices.findAllById(unresolved)
+                            .forEach(i -> invoiceNumbers.put(i.getId(), i.getInvoiceNumber()));
+                }
+                StringBuilder sb = new StringBuilder();
+                for (LoyaltyTransaction t : page) {
+                    sb.append(t.getId()).append(',')
+                            .append(t.getCreatedAt()).append(',')
+                            .append(t.getType()).append(',')
+                            .append(csvField(t.getAmount())).append(',')
+                            .append(csvField(t.getPointsDelta())).append(',')
+                            .append(t.getMerchantId() == null ? "" : t.getMerchantId()).append(',')
+                            .append(t.getShopId() == null ? "" : t.getShopId()).append(',')
+                            .append(t.getUserId()).append(',')
+                            .append(csvField(t.getReference())).append(',')
+                            .append(csvField(t.getInvoiceId() == null
+                                    ? null : invoiceNumbers.get(t.getInvoiceId())))
+                            .append('\n');
+                }
+                detachPage();
+                return sb.toString();
+            });
+            write(out, chunk);
+            written += rows.size();
+            if (rows.size() < size) {
+                break;
             }
-
-            StringBuilder sb = new StringBuilder();
-            for (LoyaltyTransaction t : page.getContent()) {
-                sb.append(t.getId()).append(',')
-                        .append(t.getCreatedAt()).append(',')
-                        .append(t.getType()).append(',')
-                        .append(csvField(t.getAmount())).append(',')
-                        .append(csvField(t.getPointsDelta())).append(',')
-                        .append(t.getMerchantId() == null ? "" : t.getMerchantId()).append(',')
-                        .append(t.getShopId() == null ? "" : t.getShopId()).append(',')
-                        .append(t.getUserId()).append(',')
-                        .append(csvField(t.getReference())).append(',')
-                        .append(csvField(t.getInvoiceId() == null
-                                ? null : invoiceNumbers.get(t.getInvoiceId())))
-                        .append('\n');
-            }
-            write(out, sb);
-            boolean last = page.isLast();
-            detachPage();
-            if (last) break;
-            pageNum++;
+            LoyaltyTransaction last = rows.get(rows.size() - 1);
+            afterAt = last.getCreatedAt();
+            afterId = last.getId();
         }
+        return new ExportResult(written, truncated);
+    }
+
+    private List<LoyaltyTransaction> transactionPage(UUID tenantId, UUID merchantId, Set<UUID> scope,
+                                                     Instant from, Instant to, Instant afterAt, UUID afterId,
+                                                     Pageable page) {
+        return scope != null
+                ? transactions.exportPageForMerchants(tenantId, scope, from, to, afterAt, afterId, page)
+                : merchantId == null
+                ? transactions.exportPageForTenant(tenantId, from, to, afterAt, afterId, page)
+                : transactions.exportPageForMerchant(tenantId, merchantId, from, to, afterAt, afterId, page);
     }
 
     /** Writes one chunk of an export and flushes it, so it leaves the process now. */
@@ -1637,10 +1764,11 @@ public class ReportingService {
      * {@link #writeCsv}, every refusal (the scope, the named merchant or shop,
      * an inverted range) is raised before the first write.
      */
-    public void writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public ExportResult writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
                                 Set<UUID> merchantScope, Voucher.Status status, LocalDate from, LocalDate to,
                                 VoucherReportFilters filters) {
-        writeVoucherCsv(out, level, tenantId, scopeId, merchantScope, status, from, to, filters, false);
+        return writeVoucherCsv(out, level, tenantId, scopeId, merchantScope, status, from, to, filters, false);
     }
 
     /**
@@ -1649,10 +1777,12 @@ public class ReportingService {
      * {@code withholdCodes} is set (read-only platform access: a code is a bearer
      * credential). The column stays, so a positional parser reads the same layout.
      */
-    public void writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public ExportResult writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
                                 Set<UUID> merchantScope, Voucher.Status status, LocalDate from, LocalDate to,
                                 VoucherReportFilters filters, boolean withholdCodes) {
-        writeVoucherCsv(out, level, tenantId, scopeId, merchantScope, status, from, to, filters, withholdCodes, null);
+        return writeVoucherCsv(out, level, tenantId, scopeId, merchantScope, status, from, to, filters,
+                withholdCodes, null);
     }
 
     /**
@@ -1662,7 +1792,8 @@ public class ReportingService {
      * alone (FC-79 follow-up, owner decision 2026-12-08). The column is always
      * there, blank otherwise, so a positional parser reads the same layout.
      */
-    public void writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public ExportResult writeVoucherCsv(java.io.Writer out, String level, UUID tenantId, UUID scopeId,
                                 Set<UUID> merchantScope, Voucher.Status status, LocalDate from, LocalDate to,
                                 VoucherReportFilters filters, boolean withholdCodes, Set<UUID> last4Merchants) {
         UUID excludeTenantId = null, filterTenantId = null, merchantId = null, shopId = null;
@@ -1694,76 +1825,96 @@ public class ReportingService {
         }
         Specification<Voucher> spec = filter(filterTenantId, excludeTenantId, merchantId, shopId, status, fromI, toI)
                 .and(inMerchants(merchantScope)).and(reportFilters(filters));
-        write(out, VOUCHER_CSV_HEADER);
-        int pageNum = 0;
-        int pageSize = 500;
-        while (true) {
-            // id breaks ties: offset paging over a non-unique sort key can repeat
-            // or skip a row at a page boundary (a bulk issue stamps many vouchers
-            // with the same issuedAt).
-            Page<Voucher> page = vouchers.findAll(spec,
-                    PageRequest.of(pageNum, pageSize, Sort.by(Sort.Direction.DESC, "issuedAt")
-                            .and(Sort.by(Sort.Direction.DESC, "id"))));
-            StringBuilder sb = new StringBuilder();
-            for (VoucherDetail row : enrich(page).getContent()) {
-                VoucherDetail shaped = com.innbucks.loyaltyservice.security.AccessPolicy.partnerLast4Shown(last4Merchants, row.merchantId())
-                        ? row : row.withoutLast4();
-                VoucherDetail d = withholdCodes ? shaped.withoutCode() : shaped;
-                sb.append(csvField(d.id())).append(',')
-                        // Grouped with hyphens HERE only — never in toDetail, which also
-                        // feeds the JSON report, where the code must stay raw. A raw
-                        // 16-digit code opened in a spreadsheet loses its last digit.
-                        .append(csvField(VoucherCodes.forExport(d.code()))).append(',')
-                        .append(csvField(d.status())).append(',')
-                        .append(csvField(d.tenantId())).append(',')
-                        .append(csvField(d.merchantId())).append(',')
-                        .append(csvField(d.merchantName())).append(',')
-                        .append(csvField(d.shopId())).append(',')
-                        .append(csvField(d.shopName())).append(',')
-                        .append(csvField(d.templateId())).append(',')
-                        .append(csvField(d.templateName())).append(',')
-                        .append(csvField(d.batchId())).append(',')
-                        .append(csvField(d.issuerUserId())).append(',')
-                        .append(csvField(d.issuerPhone())).append(',')
-                        .append(csvField(d.issuerEmail())).append(',')
-                        .append(csvField(d.receiverUserId())).append(',')
-                        .append(csvField(d.receiverPhone())).append(',')
-                        .append(csvField(d.receiverName())).append(',')
-                        .append(csvField(d.voucherType())).append(',')
-                        .append(csvField(d.faceValue())).append(',')
-                        .append(csvField(d.currency())).append(',')
-                        .append(d.usesRemaining()).append(',')
-                        .append(csvField(d.deliveryChannel())).append(',')
-                        .append(csvField(d.campaignSource())).append(',')
-                        .append(csvField(d.issuedAt())).append(',')
-                        .append(csvField(d.deliveredAt())).append(',')
-                        .append(csvField(d.viewedAt())).append(',')
-                        .append(csvField(d.redeemedAt())).append(',')
-                        .append(csvField(d.expiresAt())).append(',')
-                        .append(d.expired()).append(',')
-                        .append(d.redemptionCount()).append(',')
-                        .append(csvField(d.senderName())).append(',')
-                        .append(csvField(d.senderPhone())).append(',')
-                        .append(csvField(d.transferredAt())).append(',')
-                        .append(csvField(d.transferredFromUserId())).append(',')
-                        .append(csvField(d.transferredFromPhone())).append(',')
-                        .append(csvField(d.paymentMethod())).append(',')
-                        .append(csvField(d.orderRef())).append(',')
-                        .append(csvField(d.remainingBalance())).append(',')
-                        .append(csvField(d.redeemScope())).append(',')
-                        // FC-79: a partner voucher's last 4 where its code is withheld and
-                        // the caller is that merchant's own staff, blank otherwise. Appended LAST, like every column since V56.
-                        // Written "****0053" so a spreadsheet keeps it as text (a bare
-                        // 0053 loses its zeros, the same reason the code is grouped).
-                        .append(csvField(d.codeLast4() == null ? null : "****" + d.codeLast4()))
-                        .append('\n');
-            }
-            write(out, sb);
-            boolean last = page.isLast();
-            detachPage();
-            if (last) break;
-            pageNum++;
+        final Set<UUID> last4 = last4Merchants;
+        int maxRows = capacity.exportMaxRows();
+        int pageSize = capacity.exportPageSize();
+        // Is there a row past the cap? Asked before the header (see writeCsvRows).
+        boolean truncated = !exportPage(() -> vouchers.exportPage(spec, null, null, maxRows, 1)).isEmpty();
+        if (truncated && out instanceof TruncationAware aware) {
+            aware.truncatedAt(maxRows);
         }
+        write(out, VOUCHER_CSV_HEADER);
+        Instant beforeAt = null;
+        UUID beforeId = null;
+        long written = 0;
+        while (written < maxRows) {
+            // Keyset by (issuedAt, id), newest first: id breaks ties, because a
+            // bulk issue stamps many vouchers with the same issuedAt. No OFFSET,
+            // no COUNT per page, each page its own short transaction.
+            int size = (int) Math.min(pageSize, maxRows - written);
+            Instant cursorAt = beforeAt;
+            UUID cursorId = beforeId;
+            List<Voucher> rows = new ArrayList<>();
+            String chunk = exportPage(() -> {
+                List<Voucher> page = vouchers.exportPage(spec, cursorAt, cursorId, 0, size);
+                rows.addAll(page);
+                StringBuilder sb = new StringBuilder();
+                for (VoucherDetail row : enrich(new PageImpl<>(page)).getContent()) {
+                    VoucherDetail shaped = com.innbucks.loyaltyservice.security.AccessPolicy.partnerLast4Shown(last4, row.merchantId())
+                            ? row : row.withoutLast4();
+                    VoucherDetail d = withholdCodes ? shaped.withoutCode() : shaped;
+                    sb.append(csvField(d.id())).append(',')
+                            // Grouped with hyphens HERE only — never in toDetail, which also
+                            // feeds the JSON report, where the code must stay raw. A raw
+                            // 16-digit code opened in a spreadsheet loses its last digit.
+                            .append(csvField(VoucherCodes.forExport(d.code()))).append(',')
+                            .append(csvField(d.status())).append(',')
+                            .append(csvField(d.tenantId())).append(',')
+                            .append(csvField(d.merchantId())).append(',')
+                            .append(csvField(d.merchantName())).append(',')
+                            .append(csvField(d.shopId())).append(',')
+                            .append(csvField(d.shopName())).append(',')
+                            .append(csvField(d.templateId())).append(',')
+                            .append(csvField(d.templateName())).append(',')
+                            .append(csvField(d.batchId())).append(',')
+                            .append(csvField(d.issuerUserId())).append(',')
+                            .append(csvField(d.issuerPhone())).append(',')
+                            .append(csvField(d.issuerEmail())).append(',')
+                            .append(csvField(d.receiverUserId())).append(',')
+                            .append(csvField(d.receiverPhone())).append(',')
+                            .append(csvField(d.receiverName())).append(',')
+                            .append(csvField(d.voucherType())).append(',')
+                            .append(csvField(d.faceValue())).append(',')
+                            .append(csvField(d.currency())).append(',')
+                            .append(d.usesRemaining()).append(',')
+                            .append(csvField(d.deliveryChannel())).append(',')
+                            .append(csvField(d.campaignSource())).append(',')
+                            .append(csvField(d.issuedAt())).append(',')
+                            .append(csvField(d.deliveredAt())).append(',')
+                            .append(csvField(d.viewedAt())).append(',')
+                            .append(csvField(d.redeemedAt())).append(',')
+                            .append(csvField(d.expiresAt())).append(',')
+                            .append(d.expired()).append(',')
+                            .append(d.redemptionCount()).append(',')
+                            .append(csvField(d.senderName())).append(',')
+                            .append(csvField(d.senderPhone())).append(',')
+                            .append(csvField(d.transferredAt())).append(',')
+                            .append(csvField(d.transferredFromUserId())).append(',')
+                            .append(csvField(d.transferredFromPhone())).append(',')
+                            .append(csvField(d.paymentMethod())).append(',')
+                            .append(csvField(d.orderRef())).append(',')
+                            .append(csvField(d.remainingBalance())).append(',')
+                            .append(csvField(d.redeemScope())).append(',')
+                            // FC-79: a partner voucher's last 4 where its code is withheld and
+                            // the caller is that merchant's own staff, blank otherwise. Appended LAST, like every column since V56.
+                            // Written "****0053" so a spreadsheet keeps it as text (a bare
+                            // 0053 loses its zeros, the same reason the code is grouped).
+                            .append(csvField(d.codeLast4() == null ? null : "****" + d.codeLast4()))
+                            .append('\n');
+                }
+                detachPage();
+                return sb.toString();
+            });
+            write(out, chunk);
+            written += rows.size();
+            if (rows.size() < size) {
+                break;
+            }
+            Voucher last = rows.get(rows.size() - 1);
+            beforeAt = last.getIssuedAt();
+            beforeId = last.getId();
+        }
+        return new ExportResult(written, truncated);
     }
 
     private static UUID requireScopeTenant(UUID tenantId) {

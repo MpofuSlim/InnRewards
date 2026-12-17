@@ -71,6 +71,52 @@ public class MerchantService {
         this.issuanceGuard = issuanceGuard;
     }
 
+    // The merchants-per-organization cap (2026-12-17, "Outage risks are bounded"
+    // in CLAUDE.md). Setter-injected so a MerchantService built by hand keeps the
+    // default and counts nothing.
+    private com.innbucks.loyaltyservice.config.CapacityProperties capacity =
+            com.innbucks.loyaltyservice.config.CapacityProperties.defaults();
+    private com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setCapacity(com.innbucks.loyaltyservice.config.CapacityProperties capacity) {
+        this.capacity = capacity;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMetrics(com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics) {
+        this.metrics = metrics;
+    }
+
+    public static final String MERCHANT_LIMIT_REACHED = "MERCHANT_LIMIT_REACHED";
+
+    static String merchantLimitMessage(int max) {
+        return "This business already has " + max
+                + " merchants, the most allowed. Contact InnBucks to add more.";
+    }
+
+    /**
+     * At most {@code max-merchants-per-organization} merchants per organization,
+     * in any tenant: {@code 409 MERCHANT_LIMIT_REACHED}. SUPER_ADMIN is exempt
+     * (it onboards for large chains); an unowned merchant (no organization) is
+     * not counted. Merchants are created only from the Foundry portal: neither
+     * the partner voucher API nor partner registration creates one. A soft cap:
+     * two creates at the same instant can each see room, by one.
+     */
+    private void requireRoomForMerchant(UUID organizationId) {
+        int max = capacity.maxMerchantsPerOrganization();
+        if (organizationId == null || max <= 0
+                || com.innbucks.loyaltyservice.security.CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+            return;
+        }
+        if (merchants.countByOrganizationId(organizationId) >= max) {
+            if (metrics != null) {
+                metrics.incConfigLimitRefused(com.innbucks.loyaltyservice.config.LoyaltyMetrics.CONFIG_LIMIT_MERCHANT);
+            }
+            throw LoyaltyException.conflict(MERCHANT_LIMIT_REACHED, merchantLimitMessage(max));
+        }
+    }
+
     public Dtos.MerchantResponse create(UUID tenantId, Dtos.MerchantRequest req) {
         requireFeeAuthorityFor(req);
         // The override's rule is checked like POST /loyalty/rules (its type
@@ -106,8 +152,11 @@ public class MerchantService {
         if (req.billingCycle() != null) m.setBillingCycle(req.billingCycle());
         applyFeeIssued(m, req.feeIssued());
         applyFeeRedeemed(m, req.feeRedeemed());
-        m.setOrganizationId(resolveOrganization(req.organizationId()));
+        UUID organizationId = resolveOrganization(req.organizationId());
+        m.setOrganizationId(organizationId);
         applyFeeWaiver(m, req);
+        // Last check before the write, so every earlier refusal answers as before.
+        requireRoomForMerchant(organizationId);
         merchants.save(m);
         com.innbucks.loyaltyservice.entity.LoyaltyRule overrideRule =
                 createOverrideRule(tenantId, m.getId(), req.loyaltyOverride());

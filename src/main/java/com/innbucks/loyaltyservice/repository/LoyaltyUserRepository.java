@@ -1,6 +1,7 @@
 package com.innbucks.loyaltyservice.repository;
 
 import com.innbucks.loyaltyservice.entity.LoyaltyUser;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -55,6 +56,20 @@ public interface LoyaltyUserRepository extends JpaRepository<LoyaltyUser, UUID> 
         """)
     List<LoyaltyUser> findPendingButRegistered();
 
+    /** One page of {@link #findPendingButRegistered}, ids after {@code after}, ascending (the paged sweep). */
+    @Query("""
+        SELECT u FROM LoyaltyUser u
+         WHERE u.status = com.innbucks.loyaltyservice.entity.LoyaltyUser.Status.PENDING
+           AND EXISTS (SELECT 1 FROM PhoneRegistration r
+                        WHERE r.phoneNumber = u.phoneNumber
+                          AND r.revokedAt IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM PhoneHold h
+                            WHERE h.phoneNumber = u.phoneNumber)
+           AND u.id > :after
+         ORDER BY u.id ASC
+        """)
+    List<LoyaltyUser> findPendingButRegisteredPage(@Param("after") UUID after, Pageable page);
+
     /**
      * PENDING projections older than the cutoff whose phone is NOT registered —
      * the only rows the expiry sweeper may age out.
@@ -75,6 +90,20 @@ public interface LoyaltyUserRepository extends JpaRepository<LoyaltyUser, UUID> 
                               AND r.revokedAt IS NULL)
         """)
     List<LoyaltyUser> findStaleUnregistered(@Param("cutoff") Instant cutoff);
+
+    /** One page of {@link #findStaleUnregistered}, ids after {@code after}, ascending (the paged sweep). */
+    @Query("""
+        SELECT u FROM LoyaltyUser u
+         WHERE u.status = com.innbucks.loyaltyservice.entity.LoyaltyUser.Status.PENDING
+           AND u.createdAt < :cutoff
+           AND NOT EXISTS (SELECT 1 FROM PhoneRegistration r
+                            WHERE r.phoneNumber = u.phoneNumber
+                              AND r.revokedAt IS NULL)
+           AND u.id > :after
+         ORDER BY u.id ASC
+        """)
+    List<LoyaltyUser> findStaleUnregisteredPage(@Param("cutoff") Instant cutoff, @Param("after") UUID after,
+                                                Pageable page);
 
     /**
      * A bounded, RANDOM sample of distinct phones that would become spendable

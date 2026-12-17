@@ -63,6 +63,16 @@ public class ReportingController {
         this.lookupBudget = lookupBudget;
     }
 
+    // CSV exports at once (2026-12-17). Setter-injected like the budget above;
+    // a controller built by hand lets every export through.
+    private com.innbucks.loyaltyservice.service.ExportGate exportGate =
+            com.innbucks.loyaltyservice.service.ExportGate.unlimited();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setExportGate(com.innbucks.loyaltyservice.service.ExportGate exportGate) {
+        this.exportGate = exportGate;
+    }
+
     public ReportingController(ReportingService reporting, SuperAppService superApp,
                                TenantContext tenantContext,
                                com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
@@ -1183,8 +1193,8 @@ public class ReportingController {
             description = "One row per UTC calendar day in [from, to], each with pointsIssued / " +
                           "pointsRedeemed / transactionCount. Days with no activity are filled with zeros " +
                           "so the FE always gets a contiguous series and can render a chart without holes. " +
-                          "Optional `merchantId` narrows to one merchant. Cap the range at a few months — " +
-                          "the response is one JSON object per day, no streaming."
+                          "Optional `merchantId` narrows to one merchant. The range is at most 366 days, both " +
+                          "days included (`400 RANGE_TOO_LONG` beyond): the response is one JSON object per day."
                     + ReportsPermissions.DOC)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1204,6 +1214,30 @@ public class ReportingController {
                                       ]
                                     }
                                     """)
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "400",
+                    description = "The range is longer than 366 days, inverted, or missing",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = {
+                                    @ExampleObject(name = "Range too long", value = """
+                                    {
+                                      "code": "RANGE_TOO_LONG",
+                                      "message": "from and to can be at most 366 days apart, both days included. Ask for a shorter range.",
+                                      "data": null
+                                    }
+                                    """),
+                                    @ExampleObject(name = "Range inverted", value = """
+                                    {
+                                      "code": "RANGE_INVERTED",
+                                      "message": "from must not be after to",
+                                      "data": null
+                                    }
+                                    """)
+                            }
                     )
             )
     })
@@ -1298,6 +1332,9 @@ public class ReportingController {
                           "merchant had no billable voucher activity that period and no invoice was raised " +
                           "(invoice totals come from voucher fees, not points, and zero-total invoices are " +
                           "skipped). A blank is a real answer, not missing data."
+                    + " At most 2 exports run at once and 1 per account (`429 EXPORT_BUSY`, `Retry-After`). "
+                    + "A file stops at 100,000 rows: the response then carries `X-Export-Truncated: true` and "
+                    + "`X-Export-Row-Limit: 100000` (the file itself is a plain CSV); narrow the range or filters."
                     + ReportsPermissions.DOC)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1317,7 +1354,20 @@ public class ReportingController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
                     description = "Missing/invalid date range"
-            )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Another export is running (at most 2 at once, 1 per account). Retry-After says when to try again.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Export busy", value = """
+                                    {
+                                      "code": "EXPORT_BUSY",
+                                      "message": "An export is already running. Please wait for it to finish, then try again.",
+                                      "data": { "retryAfterSeconds": 30 }
+                                    }
+                                    """)))
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public void exportCsv(@RequestParam(required = false) UUID merchantId,
@@ -1327,8 +1377,10 @@ public class ReportingController {
         UUID tenantId = tenantContext.requireTenantId();
         // Streamed a page at a time; see CsvResponseWriter for why the headers
         // wait for the first write.
-        try (CsvResponseWriter out = new CsvResponseWriter(response, "transactions.csv")) {
-            reporting.writeCsv(out, tenantId, reportScope(tenantId, merchantId), from, to);
+        try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
+                     exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_TRANSACTIONS)) {
+            CsvResponseWriter out = new CsvResponseWriter(response, "transactions.csv");
+            runExport(permit, out, () -> reporting.writeCsv(out, tenantId, reportScope(tenantId, merchantId), from, to));
         }
     }
 
@@ -1704,8 +1756,11 @@ public class ReportingController {
                     + " Its search (`q`) does not match codes for that caller."
                     + PartnerVoucherCodes.DOC_REPORT
                     + " The last column, `codeLast4`, writes them as `****4053` so a spreadsheet keeps them as "
-                    + "text; it is blank on every other row.")
-    @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
+                    + "text; it is blank on every other row."
+                    + " At most 2 exports run at once and 1 per account (`429 EXPORT_BUSY`, `Retry-After`). "
+                    + "A file stops at 100,000 rows: the response then carries `X-Export-Truncated: true` and "
+                    + "`X-Export-Row-Limit: 100000` (the file itself is a plain CSV); narrow the range or filters.")
+    @ApiResponses({@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
             content = @Content(mediaType = "text/csv", examples = @ExampleObject(name = "CSV", value =
                     "id,code,status,tenantId,merchantId,merchantName,shopId,shopName,templateId,templateName,batchId,"
                     + "issuerUserId,issuerPhone,issuerEmail,receiverUserId,receiverPhone,receiverName,voucherType,"
@@ -1719,7 +1774,20 @@ public class ReportingController {
                     + "+263772000111,shopadmin@westgate.co.zw,33333333-3333-3333-3333-333333333333,+263771234567,Jane Moyo,"
                     + "SINGLE_USE,5.0000,USD,0,WHATSAPP,spring-2026,2026-06-01T08:00:00Z,2026-06-01T08:00:05Z,2026-06-02T18:20:00Z,"
                     + "2026-06-14T09:31:00Z,2026-12-31T23:59:59Z,false,1,"
-                    + "Tawanda Mpofu,+263782608767,,,,FREE,,0.0000,MERCHANT,\\n"))))
+                    + "Tawanda Mpofu,+263782608767,,,,FREE,,0.0000,MERCHANT,\\n"))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Another export is running (at most 2 at once, 1 per account). Retry-After says when to try again.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Export busy", value = """
+                                    {
+                                      "code": "EXPORT_BUSY",
+                                      "message": "An export is already running. Please wait for it to finish, then try again.",
+                                      "data": { "retryAfterSeconds": 30 }
+                                    }
+                                    """)))})
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     public void vouchersExport(
             @RequestParam(required = false) Voucher.Status status,
@@ -1738,10 +1806,12 @@ public class ReportingController {
         requireFilterOwnership(tenantId, filters);
         java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
         java.util.Set<UUID> scope = "TENANT".equals(level) ? readable : null;
-        try (CsvResponseWriter out = new CsvResponseWriter(response, "vouchers.csv")) {
+        try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
+                     exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
+            CsvResponseWriter out = new CsvResponseWriter(response, "vouchers.csv");
             // A partner voucher's last 4 only for that merchant's own staff (FC-79).
-            reporting.writeVoucherCsv(out, level, tenantId, scopeId, scope, status, from, to, filters,
-                    ReportsPermissions.codesWithheld(), readable);
+            runExport(permit, out, () -> reporting.writeVoucherCsv(out, level, tenantId, scopeId, scope, status,
+                    from, to, filters, ReportsPermissions.codesWithheld(), readable));
         }
     }
 
@@ -1753,13 +1823,29 @@ public class ReportingController {
                     + " Its search (`q`) does not match codes for that caller."
                     + PartnerVoucherCodes.DOC_REPORT
                     + " The last column, `codeLast4`, writes them as `****4053` so a spreadsheet keeps them as "
-                    + "text; it is blank on every other row.")
-    @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
+                    + "text; it is blank on every other row."
+                    + " At most 2 exports run at once and 1 per account (`429 EXPORT_BUSY`, `Retry-After`). "
+                    + "A file stops at 100,000 rows: the response then carries `X-Export-Truncated: true` and "
+                    + "`X-Export-Row-Limit: 100000` (the file itself is a plain CSV); narrow the range or filters.")
+    @ApiResponses({@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "CSV stream",
             content = @Content(mediaType = "text/csv",
                     examples = @ExampleObject(name = "CSV header",
                             value = "id,code,status,tenantId,merchantId,merchantName,...,expired,redemptionCount,"
                                     + "senderName,senderPhone,transferredAt,transferredFromUserId,transferredFromPhone,"
-                                    + "paymentMethod,orderRef,remainingBalance,redeemScope,codeLast4\\n"))))
+                                    + "paymentMethod,orderRef,remainingBalance,redeemScope,codeLast4\\n"))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Another export is running (at most 2 at once, 1 per account). Retry-After says when to try again.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Export busy", value = """
+                                    {
+                                      "code": "EXPORT_BUSY",
+                                      "message": "An export is already running. Please wait for it to finish, then try again.",
+                                      "data": { "retryAfterSeconds": 30 }
+                                    }
+                                    """)))})
     @PreAuthorize("hasRole('SUPER_ADMIN') or " + ReportsPermissions.HAS_READ)
     @NoResourceCheck(NoResourceCheck.PLATFORM_ONLY)
     public void vouchersExportOperator(
@@ -1768,9 +1854,31 @@ public class ReportingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
-        try (CsvResponseWriter out = new CsvResponseWriter(response, "vouchers-operator.csv")) {
-            reporting.writeVoucherCsv(out, "OPERATOR", null, null, null, status, from, to, filters,
-                    ReportsPermissions.codesWithheld());
+        try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
+                     exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
+            CsvResponseWriter out = new CsvResponseWriter(response, "vouchers-operator.csv");
+            runExport(permit, out, () -> reporting.writeVoucherCsv(out, "OPERATOR", null, null, null, status,
+                    from, to, filters, ReportsPermissions.codesWithheld()));
+        }
+    }
+
+    /**
+     * Runs one export under its permit: records how it ended (a refusal before
+     * the first row counts nothing), and flushes what was written.
+     */
+    private static void runExport(com.innbucks.loyaltyservice.service.ExportGate.Permit permit, CsvResponseWriter out,
+                                  java.util.function.Supplier<ReportingService.ExportResult> export)
+            throws java.io.IOException {
+        try {
+            ReportingService.ExportResult result = export.get();
+            permit.completed(result != null && result.truncated());
+        } catch (RuntimeException e) {
+            if (out.started()) {
+                permit.failed();
+            }
+            throw e;
+        } finally {
+            out.close();
         }
     }
 }

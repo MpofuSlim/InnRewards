@@ -35,6 +35,8 @@ public class LoyaltyMetrics {
     public static final String TABLE_REFRESH_TOKENS = "loyalty_refresh_tokens";
     public static final String TABLE_SUPPORT_ACTIVITY = "support_activity";
     public static final String TABLE_SUPPORT_MESSAGE = "support_message";
+    /** Unpaid voucher purchase orders past their retention (VoucherOrderPurgeJob, 2026-12-17). */
+    public static final String TABLE_VOUCHER_PURCHASE_ORDERS = "voucher_purchase_orders";
 
     private final MeterRegistry registry;
 
@@ -103,6 +105,15 @@ public class LoyaltyMetrics {
         retentionPurged(TABLE_REFRESH_TOKENS);
         retentionPurged(TABLE_SUPPORT_ACTIVITY);
         retentionPurged(TABLE_SUPPORT_MESSAGE);
+        retentionPurged(TABLE_VOUCHER_PURCHASE_ORDERS);
+        for (String kind : CONFIG_LIMIT_KINDS) {
+            configLimit(kind);
+        }
+        for (String sweep : SWEEPS) {
+            for (String outcome : SWEEP_OUTCOMES) {
+                sweepPages(sweep, outcome);
+            }
+        }
         for (String outcome : List.of(TILL_LOOKUP_FOUND, TILL_LOOKUP_NONE)) {
             tillBalanceLookup(outcome);
         }
@@ -132,6 +143,51 @@ public class LoyaltyMetrics {
         phoneHold(PHONE_HOLD_PLACED, PHONE_HOLD_AUTOMATIC);
         phoneHold(PHONE_HOLD_PLACED, PHONE_HOLD_MANUAL);
         phoneHold(PHONE_HOLD_LIFTED, PHONE_HOLD_MANUAL);
+    }
+
+    // ---- outage risks (2026-12-17) ----
+
+    public static final String CONFIG_LIMIT_RULE = "rule";
+    public static final String CONFIG_LIMIT_CAMPAIGN = "campaign";
+    public static final String CONFIG_LIMIT_MERCHANT = "merchant";
+    public static final List<String> CONFIG_LIMIT_KINDS =
+            List.of(CONFIG_LIMIT_RULE, CONFIG_LIMIT_CAMPAIGN, CONFIG_LIMIT_MERCHANT);
+
+    private Counter configLimit(String kind) {
+        return Counter.builder("loyalty.config.limit")
+                .description("Creates refused because the scope already holds the most active rules, "
+                        + "campaigns or merchants allowed")
+                .tag("kind", kind)
+                .register(registry);
+    }
+
+    /** A rule, campaign or merchant create refused at its cap (409). */
+    public void incConfigLimitRefused(String kind) {
+        configLimit(kind).increment();
+    }
+
+    public static final String SWEEP_VOUCHER_EXPIRY = "voucher_expiry";
+    public static final String SWEEP_PENDING_HEAL = "pending_heal";
+    public static final String SWEEP_PENDING_AGE_OUT = "pending_age_out";
+    public static final List<String> SWEEPS = List.of(SWEEP_VOUCHER_EXPIRY, SWEEP_PENDING_HEAL, SWEEP_PENDING_AGE_OUT);
+    /** A page committed. */
+    public static final String SWEEP_PAGE_DONE = "done";
+    /** A page whose transaction failed (rolled back; its rows are tried on the next run). */
+    public static final String SWEEP_PAGE_FAILED = "failed";
+    /** A run that stopped at sweep-max-pages with rows left (the rest goes on the next run). */
+    public static final String SWEEP_CAPPED = "capped";
+    public static final List<String> SWEEP_OUTCOMES = List.of(SWEEP_PAGE_DONE, SWEEP_PAGE_FAILED, SWEEP_CAPPED);
+
+    private Counter sweepPages(String sweep, String outcome) {
+        return Counter.builder("loyalty.sweep.pages")
+                .description("Pages of the paged expiry sweeps: committed, failed, or a run stopped at its page cap")
+                .tag("sweep", sweep)
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    public void incSweep(String sweep, String outcome) {
+        sweepPages(sweep, outcome).increment();
     }
 
     // ---- issuance and transfer value limits, watch mode first (2026-12-16) ----

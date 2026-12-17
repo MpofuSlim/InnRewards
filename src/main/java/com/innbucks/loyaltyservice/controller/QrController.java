@@ -179,6 +179,24 @@ public class QrController {
                                     }
                                     """)}
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "The caller already has 50 QR codes (`loyalty.qr-limits.max-live-per-issuer`) "
+                            + "that are unused and unexpired. Enforced for a customer's transfer QR; for a "
+                            + "staff-issued QR only when the host enforces the till limits (watch mode by default, "
+                            + "which refuses nothing). `Retry-After` says when the first of them expires.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Too many live QR codes", value = """
+                                    {
+                                      "code": "QR_LIMIT_REACHED",
+                                      "message": "You have too many QR codes waiting to be scanned. Use one or let it expire, then try again.",
+                                      "data": { "retryAfterSeconds": 240 }
+                                    }
+                                    """)
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('CUSTOMER','MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")

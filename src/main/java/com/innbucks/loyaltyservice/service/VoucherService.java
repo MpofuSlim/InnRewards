@@ -2166,7 +2166,7 @@ public class VoucherService {
 
     private static BigDecimal baseAt(BigDecimal face, BigDecimal base, BigDecimal balance) {
         if (balance.signum() <= 0) {
-            return BigDecimal.ZERO.setScale(4);
+            return BigDecimal.ZERO.setScale(4, java.math.RoundingMode.UNNECESSARY);
         }
         if (balance.compareTo(face) >= 0) {
             return base.setScale(4, java.math.RoundingMode.HALF_UP);

@@ -110,6 +110,13 @@ public class VoucherGuessGuard {
     private static final String[] STAFF_ROLES = {
             "ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER"};
 
+    /**
+     * Between a POS key's id and its token's shop in a staff identity
+     * ({@code staff:<key id>:shop:<shop id>}): the runbook's manual unlock hashes
+     * exactly this string.
+     */
+    static final String POS_KEY_SHOP_SEPARATOR = ":shop:";
+
     static final long ADMITTED = 0;
     static final long LOCKED = 1;
     static final long BUSY = 2;
@@ -242,7 +249,16 @@ public class VoucherGuessGuard {
         if (isStaffCaller()) {
             UUID userId = CallerDetails.currentUserId();
             if (userId != null) {
-                return Optional.of(new Identity("staff", userId.toString()));
+                // A POS API key's token names the KEY as its userId, and a
+                // merchant-wide key serves a whole chain: keyed on the key alone,
+                // five junk codes from one till locked redemption at EVERY shop on
+                // that key for 30 minutes (2026-12-17). Keyed on the key AND the
+                // shop the token names, one till's misses lock only that shop. It
+                // only narrows a lock, so no caller sees a new refusal. A key token
+                // naming no shop keeps the key alone, as before.
+                UUID shopId = CallerDetails.isPosApiKey() ? CallerDetails.currentShopId() : null;
+                return Optional.of(new Identity("staff",
+                        shopId == null ? userId.toString() : userId + POS_KEY_SHOP_SEPARATOR + shopId));
             }
             String subject = CallerDetails.currentEmail();
             return notBlank(subject) ? Optional.of(new Identity("staff", "sub:" + subject.strip()))

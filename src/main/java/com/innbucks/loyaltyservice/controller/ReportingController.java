@@ -53,6 +53,16 @@ public class ReportingController {
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
     private final com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility;
 
+    // Per-caller lookup budget (2026-12-17). Setter-injected so a controller built
+    // by hand in a unit test keeps working with no budget.
+    private com.innbucks.loyaltyservice.service.LookupBudget lookupBudget =
+            com.innbucks.loyaltyservice.service.LookupBudget.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setLookupBudget(com.innbucks.loyaltyservice.service.LookupBudget lookupBudget) {
+        this.lookupBudget = lookupBudget;
+    }
+
     public ReportingController(ReportingService reporting, SuperAppService superApp,
                                TenantContext tenantContext,
                                com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz,
@@ -665,11 +675,28 @@ public class ReportingController {
                                     }
                                     """)
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "This account has looked up more phones than its hourly (300) or daily (2000) "
+                            + "budget allows; `Retry-After` says when the window ends.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Lookup budget used up", value = """
+                                    {
+                                      "code": "LOOKUP_LIMIT_EXCEEDED",
+                                      "message": "Too many customer lookups from this account. Please try again later.",
+                                      "data": { "retryAfterSeconds": 1740 }
+                                    }
+                                    """)
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
     public ResponseEntity<ApiResult<Dtos.UserDashboard>> userByPhone(@PathVariable String phone) {
         UUID tenantId = tenantContext.requireTenantId();
+        lookupBudget.spend(com.innbucks.loyaltyservice.service.LookupBudget.Lookup.USER_BY_PHONE);
         // Another merchant's voucher keeps everything but its code (FC-79).
         Dtos.UserDashboard data = codeVisibility.onDashboard(tenantId, superApp.dashboardByPhone(tenantId, phone));
         return ResponseEntity.ok(ApiResult.ok("User dashboard retrieved successfully", data));
@@ -973,6 +1000,22 @@ public class ReportingController {
                                     }
                                     """)
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "This account has looked up more phones than its hourly (300) or daily (2000) "
+                            + "budget allows; `Retry-After` says when the window ends.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Lookup budget used up", value = """
+                                    {
+                                      "code": "LOOKUP_LIMIT_EXCEEDED",
+                                      "message": "Too many customer lookups from this account. Please try again later.",
+                                      "data": { "retryAfterSeconds": 1740 }
+                                    }
+                                    """)
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SUPER_ADMIN')")
@@ -981,7 +1024,9 @@ public class ReportingController {
             @PathVariable String phone,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
-        Dtos.PointsReport data = reporting.pointsForUserByPhone(tenantContext.requireTenantId(), phone, from, to);
+        UUID tenantId = tenantContext.requireTenantId();
+        lookupBudget.spend(com.innbucks.loyaltyservice.service.LookupBudget.Lookup.POINTS_BY_PHONE);
+        Dtos.PointsReport data = reporting.pointsForUserByPhone(tenantId, phone, from, to);
         return ResponseEntity.ok(ApiResult.ok("Points report retrieved successfully", data));
     }
 

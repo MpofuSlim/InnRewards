@@ -68,6 +68,16 @@ public class SupportCustomerController {
     private final SupportCustomerService customers;
     private final SupportNoteService notes;
 
+    // Per-caller lookup budget (2026-12-17). Setter-injected so a controller built
+    // by hand in a unit test keeps working with no budget.
+    private com.innbucks.loyaltyservice.service.LookupBudget lookupBudget =
+            com.innbucks.loyaltyservice.service.LookupBudget.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setLookupBudget(com.innbucks.loyaltyservice.service.LookupBudget lookupBudget) {
+        this.lookupBudget = lookupBudget;
+    }
+
     public SupportCustomerController(SupportCustomerService customers, SupportNoteService notes) {
         this.customers = customers;
         this.notes = notes;
@@ -128,12 +138,24 @@ public class SupportCustomerController {
                                       "code": "customer_not_found",
                                       "message": "No loyalty customer is on record for that phone number.",
                                       "data": null
+                                    }"""))),
+            @ApiResponse(responseCode = "429", description = "This agent has looked up more phones than its hourly "
+                    + "or daily budget allows. ONLY when the host enforces it: the support budget ships in watch "
+                    + "mode, which refuses nothing. `Retry-After` says when the window ends.",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(name = "Lookup budget used up (only when enforced)", value = """
+                                    {
+                                      "code": "lookup_limit_exceeded",
+                                      "message": "Too many customer lookups from this account. Please try again later.",
+                                      "data": { "retryAfterSeconds": 1740 }
                                     }""")))
     })
     @NoResourceCheck("Support search across every tenant on loyalty-support:read: it CREATES the lookup that binds every later support read and action to this agent (AccessPolicy.requireOwnLiveSupportLookup), and is logged.")
     public ResponseEntity<ApiResult<SupportDtos.LookupResponse>> lookup(
             @Valid @RequestBody SupportDtos.LookupRequest body) {
-        SupportDtos.LookupResponse data = customers.lookup(SupportAgent.current(), body.phone());
+        SupportAgent agent = SupportAgent.current();
+        lookupBudget.spendSupport(agent);
+        SupportDtos.LookupResponse data = customers.lookup(agent, body.phone());
         return ResponseEntity.status(HttpStatus.CREATED)
                 .cacheControl(CacheControl.noStore())
                 .body(ApiResult.created("Customer found", data));

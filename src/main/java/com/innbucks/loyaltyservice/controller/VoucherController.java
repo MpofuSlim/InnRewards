@@ -420,8 +420,8 @@ public class VoucherController {
                           "partial use, a blocked holder) are recorded and never count toward that block " +
                           "(2026-12-14). A staff-operated or service-to-service call blocks nobody: at a till " +
                           "the token is the shop's while the person presenting codes is a customer.\n\n" +
-                          "**Guessing lockout:** 5 unknown codes (404) or someone else's code " +
-                          "(403 `NOT_VOUCHER_OWNER`) within one minute locks the caller out of voucher " +
+                          "**Guessing lockout:** 5 unknown codes (404), or codes held by someone else " +
+                          "(answered to a customer with the same 404), within one minute lock the caller out of voucher " +
                           "redemption for 30 minutes (429 `VOUCHER_ATTEMPTS_LOCKED`). Keyed on the " +
                           "caller's own token — a customer's phone, a staff member's account — so one " +
                           "cashier's lock never blocks another till. Attempts still in flight use the " +
@@ -589,8 +589,9 @@ public class VoucherController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "No voucher with this code in the tenant. Counts toward the guessing "
-                            + "lockout.",
+                    description = "No voucher with this code in the tenant, or (to a customer) a voucher "
+                            + "that is not theirs: one answer, so a customer cannot tell the two apart. "
+                            + "Counts toward the guessing lockout.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -610,10 +611,10 @@ public class VoucherController {
                             read aloud.
                             * `BAD_SIGNATURE` — tampered code.
                             * `WRONG_MERCHANT` — not valid at this merchant.
-                            * `NOT_VOUCHER_OWNER` — a customer bearer redeeming a voucher that is not \
-                            theirs. The most likely 403 an app sees, and never returned to a staff \
-                            caller, who presents the code on the holder's behalf. Counts toward the \
-                            guessing lockout, like an unknown code.
+                            * A customer bearer redeeming a voucher that is not theirs gets the \
+                            unknown code's 404, word for word (2026-12-17; it was 403 \
+                            `NOT_VOUCHER_OWNER`, which said the code exists). Never a staff caller's \
+                            answer. Counts toward the guessing lockout, like an unknown code.
                             * `NOT_MERCHANT_OWNER` — the caller does not administer the merchant it \
                             named. Only reachable for a caller whose token carries no `merchantId` \
                             claim; a claim-pinned caller cannot name another merchant at all.
@@ -901,23 +902,16 @@ public class VoucherController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "Caller is not the voucher's current holder (`NOT_VOUCHER_OWNER`), the "
-                            + "voucher belongs to another tenant (`CROSS_TENANT`), an admin does not "
+                    description = "The voucher belongs to another tenant (`CROSS_TENANT`), an admin does not "
                             + "administer the voucher's merchant (`NOT_MERCHANT_OWNER`), or an admin tried "
                             + "to send a customer's voucher to their own phone (`STAFF_RECIPIENT`). A "
                             + "SHOP_USER token is refused outright (Spring Security's plain 403) — a cashier "
-                            + "cannot move a customer's voucher.",
+                            + "cannot move a customer's voucher. A customer naming a voucher that is not "
+                            + "theirs gets the 404 below, never a 403 (2026-12-17).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
-                                    @ExampleObject(name = "Not the holder", value = """
-                                            {
-                                              "code": "NOT_VOUCHER_OWNER",
-                                              "message": "you can only act on your own vouchers",
-                                              "data": null
-                                            }
-                                            """),
                                     @ExampleObject(name = "Admin of another merchant", value = """
                                             {
                                               "code": "NOT_MERCHANT_OWNER",
@@ -937,11 +931,13 @@ public class VoucherController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "Voucher not found",
+                    description = "No voucher with this id, or (to a customer) a voucher that is not theirs, "
+                            + "in any tenant: one answer, checked before the tenant and the voucher's kind, so "
+                            + "a customer cannot tell the two apart (2026-12-17).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Not found", value = """
+                            examples = @ExampleObject(name = "Not found, or not yours", value = """
                                     {
                                       "code": "404 NOT_FOUND",
                                       "message": "voucher not found",
@@ -1041,7 +1037,11 @@ public class VoucherController {
                           "merchant (a till or supervisor by the merchant on its token, a merchant admin by its " +
                           "business). A partner voucher: its holder and SUPER_ADMIN only. Staff calling for " +
                           "another merchant's voucher (or a partner voucher) get the same 200 an unknown code " +
-                          "gets, and nothing is recorded.")
+                          "gets, and nothing is recorded.\n\n" +
+                          "A customer calling for a voucher that is not theirs gets that same 200 too, nothing " +
+                          "recorded, and it counts toward the guessing lockout like an unknown code (2026-12-17; " +
+                          "it was 403 `NOT_VOUCHER_OWNER`, which said the code exists). There is deliberately " +
+                          "no 403 and no 404 here.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1053,30 +1053,6 @@ public class VoucherController {
                                     {
                                       "code": "200 OK",
                                       "message": "Voucher view recorded",
-                                      "data": null
-                                    }
-                                    """)
-                    )
-            ),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "403",
-                    description = "A CUSTOMER caller who is not the voucher's holder. Staff never get this: "
-                            + "for a voucher they may not mark (another merchant's, or a partner voucher) the "
-                            + "answer is the unknown-code 200 and nothing is recorded. "
-                            + "There is deliberately NO 404: an unknown code is a silent 200, because this "
-                            + "is a best-effort read receipt (VoucherService.markViewed uses "
-                            + "findByTypedCode().ifPresent). Because a real code answers 403 where an "
-                            + "unknown one answers 200, BOTH count toward the voucher guessing lockout shared "
-                            + "with /redeem when the caller is a customer: this 403, and an unknown code's "
-                            + "silent 200. Staff unknown codes and codes the check digit shows were mistyped "
-                            + "do not count.",
-                    content = @Content(
-                            mediaType = "application/json",
-                            schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Not the holder", value = """
-                                    {
-                                      "code": "NOT_VOUCHER_OWNER",
-                                      "message": "you can only act on your own vouchers",
                                       "data": null
                                     }
                                     """)
@@ -1111,11 +1087,10 @@ public class VoucherController {
                             + "accepted if its spaces are URL-encoded as %20 (a '+' in a path is a literal "
                             + "plus, not a space, and will not match).")
             @PathVariable String code) {
-        // Shares the redeem lockout. A real code someone else holds is a 403
-        // here while an unknown one is a silent 200, so the endpoint is an
-        // oracle for which codes exist unless BOTH count: the 403 is a
-        // VoucherCodeGuessException, and a customer's unknown code is counted
-        // from the result. Staff are not counted for an unknown code — they get
+        // Shares the redeem lockout. A customer's unknown code, and since
+        // 2026-12-17 a real code someone else holds, are both a silent 200 and
+        // both counted from the result (markViewed answers false for either),
+        // so the answer says nothing about which codes exist and a guess costs. Staff are not counted for an unknown code — they get
         // a 200 either way, so there is nothing to learn — and neither is a
         // code the check digit says was mistyped, which reveals nothing.
         boolean staff = VoucherGuessGuard.isStaffCaller();

@@ -546,7 +546,8 @@ Rules:
 | `VOUCHER_EXPIRED` | 400 | past `expiresAt` |
 | `SELF_TRANSFER` | 400 | recipient is the caller |
 | `RECIPIENT_REQUIRED` | 400 | neither or both recipient fields |
-| `NOT_VOUCHER_OWNER` | 403 | caller isn't the holder |
+| `404 NOT_FOUND` | 404 | no such voucher, **or (to a customer) one that isn't theirs**: one answer since 2026-12-17 |
+| `NOT_VOUCHER_OWNER` | 403 | a non-customer, non-admin token that isn't the holder (a customer gets the 404) |
 | `NOT_MERCHANT_OWNER` | 403 | an admin of a different merchant |
 | `STAFF_RECIPIENT` | 403 | an admin tried to send it to their own phone |
 | `403 FORBIDDEN` | 403 | the token's role can't transfer (a till token) |
@@ -605,8 +606,7 @@ voucher's merchant** at a till, with the code the customer presents.
 | `code` | Status | Meaning | What to show |
 |---|---|---|---|
 | `VOUCHER_CODE_MISTYPED` | 400 | A 16-digit code whose check digit shows a wrong digit, two neighbours swapped, or a digit dropped or doubled. Worked out from the code alone; **never counts** toward the lockout. | "That code doesn't look right — check it and try again." |
-| `404 NOT_FOUND` | 404 | No such voucher. **Counts.** | "We couldn't find that voucher." |
-| `NOT_VOUCHER_OWNER` | 403 | A voucher that isn't this customer's (whatever its state). **Counts.** | the `message` |
+| `404 NOT_FOUND` | 404 | No such voucher, **or a voucher that isn't this customer's** (whatever its state; it was 403 `NOT_VOUCHER_OWNER` until 2026-12-17). One answer, so the app cannot tell the two apart. **Counts.** | "We couldn't find that voucher." |
 | `VOUCHER_ATTEMPTS_LOCKED` | 429 | 5 counted misses within a minute: this caller is locked out of voucher redemption for **30 minutes**. Also returned, for at most a minute, when this caller already has as many redeems in flight as misses left. | "Too many incorrect codes. Try again in N minutes." |
 
 ```json
@@ -639,8 +639,8 @@ voucher's merchant** at a till, with the code the customer presents.
   same budget, so a burst is refused with a short 429.
 - **A successful redemption does not reset the count.**
 - `POST /loyalty/vouchers/codes/{code}/viewed` shares the same lock: for a
-  customer, its `NOT_VOUCHER_OWNER` 403 **and an unknown code's silent 200**
-  both count, and it answers 429 while the caller is locked. Only call it for a
+  customer, an unknown code **and someone else's code** both answer the silent
+  200 (no 403 since 2026-12-17) and both count, and it answers 429 while the caller is locked. Only call it for a
   voucher the customer actually holds (one from their own wallet list).
 - The staging-only `/loyalty/public/vouchers/redeem` is **not** locked.
 

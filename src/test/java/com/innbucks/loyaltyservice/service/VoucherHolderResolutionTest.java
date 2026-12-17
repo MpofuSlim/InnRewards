@@ -221,8 +221,8 @@ class VoucherHolderResolutionTest {
 
         asCustomer("+263700000000");
 
-        assertThatThrownBy(() -> service.markViewed(v.getCode()))
-                .isInstanceOf(LoyaltyException.class);
+        // Answered like an unknown code (2026-12-17): "not found", nothing written.
+        assertThat(service.markViewed(v.getCode())).isFalse();
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.ISSUED);
         assertThat(v.getViewedAt()).isNull();
     }

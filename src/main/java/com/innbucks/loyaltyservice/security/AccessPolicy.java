@@ -476,6 +476,26 @@ public final class AccessPolicy {
         throw notVoucherOwner();
     }
 
+    /**
+     * True when a CUSTOMER named a voucher that exists and is not theirs, and
+     * must be answered exactly as if it did not exist (2026-12-17): the caller
+     * holds {@code ROLE_CUSTOMER}, none of {@code staffRoles} (the endpoint's
+     * own staff, who keep their answers), and its proven phone is not the
+     * voucher's holder (a voucher with no holder is nobody's, so not theirs).
+     * Without this a 403 for a real code and a 404 for an unknown one told a
+     * customer which codes and ids exist. The holder is read only for such a
+     * caller.
+     */
+    @Decision
+    public static boolean customerNamesAnotherHoldersVoucher(Supplier<String> holder, String... staffRoles) {
+        if (!CallerDetails.hasAnyRole("ROLE_CUSTOMER") || CallerDetails.hasAnyRole(staffRoles)) {
+            return false;
+        }
+        String callerPhone = CallerDetails.currentProvenPhone();
+        // Do NOT rewrite as Objects.equals: that is true for two nulls.
+        return callerPhone == null || !callerPhone.equals(holder.get());
+    }
+
     /** True when the caller redeems a voucher as staff, for the customer at the till. */
     @Decision
     public static boolean redeemsVoucherAsStaff() {
@@ -691,6 +711,39 @@ public final class AccessPolicy {
     @Redaction
     public static boolean seesFeeAuthors() {
         return CallerDetails.hasAnyRole(SUPER_ADMIN, FeesPermissions.MANAGE) || ReportsPermissions.holdsRead();
+    }
+
+    // =====================================================================
+    // Customer phones on the per-shop points report (2026-12-17)
+    // =====================================================================
+
+    /** Who reads {@code GET /loyalty/reports/points/shop/{shopId}}, for its phone numbers. */
+    public enum ShopReportReader {
+        /** Shop and merchant admins, SUPER_ADMIN, read-only platform access: whole phones. */
+        STAFF,
+        /** A till's POS API key token: whole phones unless the host masks them. */
+        POS_KEY,
+        /** A SHOP_USER signed in as a person (a cashier): masked phones, always. */
+        CASHIER
+    }
+
+    /**
+     * Who is reading the per-shop points report, for what its customer phones
+     * show. Staff above the till (SHOP_ADMIN, MERCHANT_ADMIN, SUPER_ADMIN,
+     * {@code loyalty-reports:read}) first, whatever else the token holds; then a
+     * POS key ({@link CallerDetails#isPosApiKey()}); anyone else is a cashier,
+     * so a role invented later fails closed (masked).
+     */
+    @Redaction
+    public static ShopReportReader shopReportReader() {
+        if (CallerDetails.hasAnyRole(SUPER_ADMIN, "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN")
+                || ReportsPermissions.holdsRead()) {
+            return ShopReportReader.STAFF;
+        }
+        if (CallerDetails.isPosApiKey()) {
+            return ShopReportReader.POS_KEY;
+        }
+        return ShopReportReader.CASHIER;
     }
 
     // =====================================================================

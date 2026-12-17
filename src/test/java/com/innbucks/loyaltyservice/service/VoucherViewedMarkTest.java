@@ -5,7 +5,6 @@ import com.innbucks.loyaltyservice.config.LoyaltyProperties;
 import com.innbucks.loyaltyservice.config.SupportedCurrencies;
 import com.innbucks.loyaltyservice.entity.Merchant;
 import com.innbucks.loyaltyservice.entity.Voucher;
-import com.innbucks.loyaltyservice.exception.VoucherCodeGuessException;
 import com.innbucks.loyaltyservice.integration.MemberActivityNotifier;
 import com.innbucks.loyaltyservice.integration.NotificationGateway;
 import com.innbucks.loyaltyservice.repository.ExchangeRateRepository;
@@ -33,7 +32,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -203,15 +201,13 @@ class VoucherViewedMarkTest {
     }
 
     @Test
-    void theHolder_marksTheirOwn_andAnotherCustomerIsStillTheCountedRefusal() {
+    void theHolder_marksTheirOwn_andAnotherCustomerGetsTheUnknownCodeAnswer() {
+        // 2026-12-17: another customer is answered like an unknown code (the
+        // service says "not found", the controller the silent 200 and a counted
+        // miss); it was 403 NOT_VOUCHER_OWNER, which said the code exists.
         Voucher v = voucher(MERCHANT_A, null);
         as("ROLE_CUSTOMER", new CallerDetails(null, null, "+263770000111", UUID.randomUUID()));
-        assertThatThrownBy(() -> service.markViewed(v.getCode()))
-                .isInstanceOfSatisfying(VoucherCodeGuessException.class, e -> {
-                    assertThat(e.getStatus().value()).isEqualTo(403);
-                    assertThat(e.getCode()).isEqualTo("NOT_VOUCHER_OWNER");
-                    assertThat(e.getMessage()).isEqualTo("you can only act on your own vouchers");
-                });
+        assertThat(service.markViewed(v.getCode())).isFalse();
         assertUntouched(v);
 
         as("ROLE_CUSTOMER", new CallerDetails(null, null, HOLDER, UUID.randomUUID()));

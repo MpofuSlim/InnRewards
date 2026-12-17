@@ -877,7 +877,9 @@ a phone that was only ever typed.
   claim"), the same code a phone-less token always got; a SHOP_USER looking up
   the number on their own account gets the list with `code: null` like any other
   number; staff and mixed tokens are `NOT_WALLET_OWNER` / `NOT_VOUCHER_OWNER` on
-  transfer, QR consume and voucher transfer as a holder. Staff who are also
+  transfer, QR consume and voucher transfer as a holder (a mixed token holding
+  CUSTOMER gets the unknown voucher's 404 on voucher transfer since 2026-12-17).
+  Staff who are also
   customers do those things from the super app, on their customer session.
   Admin bypasses (`requireCallerOwnsOrIsAdmin`'s admin roles, the merchant-pinned
   admin voucher transfer, the burn's staff roles) are unchanged.
@@ -1713,8 +1715,10 @@ Four findings from the 2026-12-08 security review, each checked against master
      unknown code answers 200 and "shop and merchant roles may mark any"; a 403
      or 404 would change a till's documented answer, and a 403 would also tell
      staff which codes exist. Staff misses are not counted by the guess lockout
-     (unchanged). A customer who is not the holder is still the counted `403
-     NOT_VOUCHER_OWNER` the guide lists. **Next guide version:** §10.1 should
+     (unchanged). A customer who is not the holder was the counted `403
+     NOT_VOUCHER_OWNER` the guide lists; since 2026-12-17 they get the unknown
+     code's silent 200, still counted ("Customer phones on the shop report, and
+     vouchers that are not yours"). **Next guide version:** §10.1 should
      say "shop and merchant roles mark their own merchant's vouchers".
    - Tills see nothing new: their own merchant's vouchers are marked as before.
 2. **The shop list is narrowed to `MerchantAuthz.readableMerchants`**
@@ -4556,8 +4560,9 @@ wired into `VoucherController.redeem` and `.markViewed` through
   `aConcurrentBurstOfGuesses_getsExactlyFiveThrough` (real Redis).
 - **What counts.** A `VoucherCodeGuessException` from the call: an unknown code
   (or one in another tenant), or someone else's code refused to a customer
-  (`NOT_VOUCHER_OWNER`, on redeem and on mark-viewed). Both keep their exact old
-  wire responses; only the TYPE is new. And, on mark-viewed, a CUSTOMER's
+  (on redeem and on mark-viewed). Since 2026-12-17 a customer is answered for
+  someone else's code exactly as for an unknown one (redeem: the 404; mark-viewed:
+  the silent 200, counted from the result); staff answers are unchanged. And, on mark-viewed, a CUSTOMER's
   unknown code — still a silent 200, but counted from the result, because that
   endpoint answers 403 for a real code and 200 for an unknown one: counting only
   the 403s made misses free and hits the only cost, which is no limit at all.
@@ -4571,7 +4576,8 @@ wired into `VoucherController.redeem` and `.markViewed` through
   someone else's code exists — spent, expired, or live at another shop (a
   customer names the merchant in the body, so a random one turned every live
   hit into an uncounted WRONG_MERCHANT). A non-holder now always gets the
-  counted `NOT_VOUCHER_OWNER`; the holder still gets the specific reason.
+  counted unknown-code 404 (it was `NOT_VOUCHER_OWNER` until 2026-12-17); the
+  holder still gets the specific reason.
 - **A mistyped code is a `400 VOUCHER_CODE_MISTYPED`, recorded nowhere and
   never counted.** `VoucherCodes.isMistypedNumeric`: all digits, 15–17 long,
   not well-formed. Be exact about what that catches: every single wrong digit,
@@ -4635,6 +4641,113 @@ now ties the newest CHECK to the enum, so adding a reason without a migration
 fails the build. And `VoucherService.recordAttempt` wraps every redeem-path
 `fraud.record` so a failed evidence row can never replace the refusal it was
 documenting again.
+
+## Customer phones on the shop report, and vouchers that are not yours (2026-12-17)
+
+**A cashier no longer reads a shop's whole customer list, and a customer can no
+longer tell whether a voucher id or code exists.** Bot-abuse batch 5 ("data
+exposure"), no ticket (owner: these batches run without tickets). Same posture
+as batch 3: nothing changes for partners (GAAP's till on POS guide v2.6, the
+partner voucher API, the bank's support portal); where a partner might be
+affected the change ships counted and switched off.
+
+- **D1, the per-shop points report's phones**
+  (`GET /loyalty/reports/points/shop/{shopId}`, `service/ShopReportPhones`,
+  `AccessPolicy.shopReportReader()`, a `@Redaction`). Every phone in it,
+  `byPhone` AND each `transactions` row, was whole for every reader, a cashier's
+  token and a POS key's included: the shop's whole customer list, unpaged.
+  - **Staff** (SHOP_ADMIN, MERCHANT_ADMIN, SUPER_ADMIN, `loyalty-reports:read`,
+    whatever else the token holds): whole phones, as before.
+  - **A cashier signed in as a person** (SHOP_USER, not a POS key, and any role
+    added later: fails closed): every phone masked to its last four,
+    `MsisdnMasking.mask` (`****4567`, the till balance lookup's `phoneMasked`).
+    Always, no switch. `userId` stays (it is no phone, and no SHOP_USER read
+    turns it into one).
+  - **A POS key** (`CallerDetails.isPosApiKey`): whole phones by default,
+    because a till integration might read the report (it is not one of the POS
+    guide's 13 endpoints, and nothing here says whether GAAP calls it). Every
+    call is counted, and a WARN names the key id (never a phone) at most once an
+    hour per key (`LimitBreaches.firstWarningThisHour`). Per host:
+    `loyalty.pos.shop-report-mask-for-pos-keys` /
+    `LOYALTY_SHOP_REPORT_MASK_FOR_POS_KEYS` (default `false`) masks them too.
+    Read `loyalty_report_shop_points_phones_total{caller="pos_key"}` on the
+    cell first.
+  - Applied after the report is built: totals, order and paging are the same
+    for every reader.
+- **D2, `byPhone` is paged.** `byPhonePage` (Optional, default 0, at least 0)
+  and `byPhoneSize` (Optional, default 100, 1 to 100) pick one page; additive
+  `byPhoneTotal` is how many customers the whole breakdown holds. Out of range is
+  `400 "Validation failed"`, `data.byPhonePage` "must be 0 or more" /
+  `data.byPhoneSize` "must be between 1 and 100". The query pages and orders
+  (`LoyaltyTransactionRepository.pointsByPhoneForShop(…, Pageable)`: points issued
+  descending, then phone ascending, a total order; a `COUNT(DISTINCT phone)` count
+  query); pass it an UNSORTED `Pageable`. **A shop with more than 100 customers
+  in the period used to get all of them and now gets the first 100**: the
+  Foundry portal's leaderboard must page with the new parameters (portal change).
+  The `transactions` list and the totals are unchanged.
+- **D3, a voucher that is not yours reads as no voucher at all.** For a caller
+  holding `ROLE_CUSTOMER` and none of the endpoint's staff roles, whose PROVEN
+  phone is not the voucher's holder (`AccessPolicy.customerNamesAnotherHoldersVoucher`,
+  a `@Decision`; a voucher with no holder is nobody's), the answer is exactly the
+  unknown voucher's, status, code and message:
+  - `POST /loyalty/vouchers/redeem`: `404 "404 NOT_FOUND"` "voucher not found"
+    (was `403 NOT_VOUCHER_OWNER` "This voucher isn't assigned to you."). Still a
+    counted guess for the lockout; the REJECTED row and the `NOT_ASSIGNEE` fraud
+    evidence still record what happened.
+  - `POST /loyalty/vouchers/{id}/transfer`: the same 404, checked right after the
+    lock and BEFORE the tenant and partner checks, so a customer naming another
+    customer's voucher no longer gets `403 CROSS_TENANT` or `409
+    VOUCHER_NOT_TRANSFERABLE` either. The holder keeps both.
+  - `POST /loyalty/vouchers/codes/{code}/viewed`: the unknown code's silent 200,
+    nothing written, counted as a miss (`markViewed` returns false). No 403 is
+    documented there any more.
+  - Already one answer, unchanged: `GET /loyalty/users/me/vouchers/{voucherId}/where`
+    (404 for unknown or not yours) and the lists (they read only the caller's own).
+    The partner API's holder binding (`NOT_VOUCHER_OWNER` with a bound end user)
+    is a partner surface and is unchanged.
+  - **Staff, tills and POS keys keep every answer** (they hold no CUSTOMER
+    role, or hold the endpoint's staff role): a gate session or a SHOP_USER on
+    transfer is still `NOT_VOUCHER_OWNER`; a till never reached that code.
+  - **Residual, stated:** a customer redeeming a TAMPERED voucher of someone
+    else still gets `403 BAD_SIGNATURE` (the signature check runs before the
+    holder check); a tampered row needs a database write, so it is no practical
+    oracle.
+- **Metrics** (`config/DataExposureMetrics`, every series registered at 0):
+  `loyalty.report.shop_points.phones{caller=staff|cashier|pos_key, outcome=whole|masked}`
+  (`loyalty_report_shop_points_phones_total`) and
+  `loyalty.voucher.not_owner_hidden{endpoint=redeem|transfer|viewed}`
+  (`loyalty_voucher_not_owner_hidden_total`): a burst from one customer is
+  someone probing codes or ids.
+- **Not changed, reported (D4):** `POST /loyalty/partner/registrations` in
+  `innbucks_validate` mode answers `newlyRegistered` / `projectionsPromoted` /
+  `replay`, which tell any caller whether a number already used loyalty (the
+  endpoint is `permitAll`, capped only by the gateway's IP limiter, and already
+  answers 200 vs 401 for "is an InnBucks customer"). A partner API: left as is;
+  dropping the fields is the owner's call.
+
+**Rules not to break:** a new read that returns other people's phones decides
+its reader through `AccessPolicy` and masks for a cashier; a POS-key-visible
+change ships counted and switched off; a customer refusal about a voucher that
+is not theirs uses the unknown voucher's exact answer, never a code of its own.
+
+**What clients see:** the Foundry portal: a cashier's shop report shows masked
+phones; every report's `byPhone` stops at 100 rows (page it), gains
+`byPhoneTotal`. The Super app: someone else's voucher id or code is the unknown
+404 on redeem and transfer, a 200 on mark-viewed. Tills, the partner voucher API
+and the support portal: nothing (`PosGuideV26ShapeTest` and
+`PosGuideV26ContractIT` pass unchanged), unless a host sets
+`LOYALTY_SHOP_REPORT_MASK_FOR_POS_KEYS=true`.
+
+**Deploy:** loyalty-service alone, no migration, no cell key needed. **Rollback:**
+a clean `set image` (and reopens both leaks).
+
+Pinned by `ShopReportPhonesTest` (each reader, the POS-key switch, the hourly
+WARN, the series at 0), `ShopPointsReportPhonesIT` (the real chain and query: a
+cashier masked, a POS key whole and counted, the order and paging, the 400s),
+`ForeignVoucherAnswersTest` (transfer and mark-viewed, the holder and staff
+unchanged, the decision), the updated `VoucherRedemptionGuardsTest`,
+`VoucherServiceTest`, `VoucherViewedMarkTest`, `VoucherHolderResolutionTest`,
+`VoucherTransferTest` and `ReportingServiceTest`.
 
 ## SUPER_ADMIN is never scoped out of a read (owner decision, 2026-09-30)
 
@@ -5755,7 +5868,7 @@ voucher: a $50 voucher can be spent $20 now and $30 later.
 - **The check sits after the signature and the customer-holder check, and
   before expiry / REVOKED / exhausted.**
   - After the holder check, so a reference is never an oracle: a non-holder has
-    already been refused `NOT_VOUCHER_OWNER`.
+    already been refused (the unknown code's 404 since 2026-12-17).
   - Before the terminal refusals, so a till retrying the use that spent a
     voucher to zero gets that use back instead of `ALREADY_REDEEMED`.
   - The redeeming merchant is authorized for a replay exactly as for a fresh

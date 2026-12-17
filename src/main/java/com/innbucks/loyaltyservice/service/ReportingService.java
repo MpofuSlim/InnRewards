@@ -762,8 +762,27 @@ public class ReportingService {
                 issued.subtract(redeemed), count);
     }
 
+    /** The default and the largest {@code byPhoneSize} of the per-shop points report (2026-12-17). */
+    public static final int SHOP_BY_PHONE_MAX_SIZE = 100;
+
+    /** The per-shop points report, {@code byPhone} as its first page of {@link #SHOP_BY_PHONE_MAX_SIZE}. */
     public Dtos.ShopPointsReport pointsForShop(UUID tenantId, UUID shopId, LocalDate from, LocalDate to,
                                                Pageable pageable) {
+        return pointsForShop(tenantId, shopId, from, to, pageable, 0, SHOP_BY_PHONE_MAX_SIZE);
+    }
+
+    /**
+     * The per-shop points report with one page of its per-customer breakdown:
+     * {@code byPhonePage} (0 or more) of {@code byPhoneSize} rows (1 to
+     * {@link #SHOP_BY_PHONE_MAX_SIZE}), in the query's own order (points issued
+     * descending, then phone ascending). Bounds are the caller's to check; out
+     * of range here is an IllegalArgumentException.
+     */
+    public Dtos.ShopPointsReport pointsForShop(UUID tenantId, UUID shopId, LocalDate from, LocalDate to,
+                                               Pageable pageable, int byPhonePage, int byPhoneSize) {
+        if (byPhonePage < 0 || byPhoneSize < 1 || byPhoneSize > SHOP_BY_PHONE_MAX_SIZE) {
+            throw new IllegalArgumentException("byPhone page out of range");
+        }
         requireRange(from, to);
         Instant fromInstant = from.atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant toInstant = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
@@ -771,16 +790,18 @@ public class ReportingService {
         BigDecimal redeemed = transactions.sumPointsRedeemedByShop(tenantId, shopId, fromInstant, toInstant);
         long count = transactions.countByTenantIdAndShopIdAndCreatedAtBetween(tenantId, shopId, fromInstant, toInstant);
         // Per-customer breakdown: which phone earned/redeemed what at this shop,
-        // highest earners first. Rows come back as [phone, issued, redeemed, count].
-        List<Dtos.PointsByPhoneRow> byPhone = transactions
-                .pointsByPhoneForShop(tenantId, shopId, fromInstant, toInstant).stream()
+        // highest earners first, ONE PAGE of it (2026-12-17; it was the shop's
+        // whole customer list). The query orders it; rows come back as
+        // [phone, issued, redeemed, count].
+        Page<Object[]> phonePage = transactions.pointsByPhoneForShop(tenantId, shopId, fromInstant, toInstant,
+                PageRequest.of(byPhonePage, byPhoneSize));
+        List<Dtos.PointsByPhoneRow> byPhone = phonePage.getContent().stream()
                 .map(r -> {
                     BigDecimal rowIssued = toBigDecimal(r[1]);
                     BigDecimal rowRedeemed = toBigDecimal(r[2]);
                     return new Dtos.PointsByPhoneRow((String) r[0], rowIssued, rowRedeemed,
                             rowIssued.subtract(rowRedeemed), ((Number) r[3]).longValue());
                 })
-                .sorted(java.util.Comparator.comparing(Dtos.PointsByPhoneRow::pointsIssued).reversed())
                 .toList();
 
         // Per-transaction detail (paginated, newest first): every transaction at
@@ -798,7 +819,7 @@ public class ReportingService {
                 txnPage.map(t -> toShopTransactionDetail(t, phones.get(t.getUserId()), shopName)));
 
         return new Dtos.ShopPointsReport(shopId, shopName, from, to, issued, redeemed,
-                issued.subtract(redeemed), count, byPhone, txns);
+                issued.subtract(redeemed), count, byPhone, phonePage.getTotalElements(), txns);
     }
 
     private Map<UUID, String> txnPhoneMap(List<LoyaltyTransaction> txns) {

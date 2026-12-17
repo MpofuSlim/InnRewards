@@ -1813,7 +1813,8 @@ public class Dtos {
 
     /** One customer's points at a shop — a row of the per-shop report breakdown. */
     public record PointsByPhoneRow(
-            @Schema(example = "+263771234567", description = "Customer phone number the points accrued to.")
+            @Schema(example = "+263771234567", description = "Customer phone number the points accrued to. "
+                    + "Masked to its last four digits (`****4567`) for a cashier signed in as a person.")
             String phoneNumber,
             @Schema(example = "1200.0000")
             BigDecimal pointsIssued,
@@ -1843,7 +1844,8 @@ public class Dtos {
             String type,
             @Schema(example = "POSTED", description = "POSTED or REVERSED.")
             String status,
-            @Schema(example = "+263771234567", description = "Customer phone the points accrued to (resolved from userId).")
+            @Schema(example = "+263771234567", description = "Customer phone the points accrued to (resolved from userId). "
+                    + "Masked to its last four digits (`****4567`) for a cashier signed in as a person.")
             String phoneNumber,
             @Schema(example = "33333333-3333-3333-3333-333333333333", description = "LoyaltyUser UUID.")
             UUID userId,
@@ -1894,8 +1896,13 @@ public class Dtos {
             BigDecimal netPoints,
             @Schema(example = "312", description = "Number of POSTED transactions at the shop.")
             long transactionCount,
-            @Schema(description = "Per-customer breakdown, sorted by pointsIssued descending.")
+            @Schema(description = "Per-customer breakdown, ONE PAGE of it (`byPhonePage` / `byPhoneSize`, "
+                    + "default the first 100): pointsIssued descending, then phoneNumber ascending. A cashier "
+                    + "signed in as a person sees each phone masked to its last four digits (`****4567`).")
             java.util.List<PointsByPhoneRow> byPhone,
+            @Schema(example = "312", description = "How many customers the whole per-customer breakdown holds, "
+                    + "across every page. More than `byPhone` holds means there are more pages.")
+            long byPhoneTotal,
             @Schema(description = "Per-transaction detail (paginated, newest first): phone number, transaction "
                     + "details, amount, and points awarded for every transaction at this shop in the period.")
             PageResponse<ShopTransactionDetail> transactions

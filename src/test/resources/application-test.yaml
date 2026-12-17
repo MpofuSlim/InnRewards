@@ -25,6 +25,9 @@ spring:
 loyalty:
   voucher:
     secret: test-voucher-secret-test-voucher-secret-test-voucher-secret
+    # The legacy re-sign job never runs in tests: it would scan vouchers mid-test.
+    rekey:
+      enabled: false
     default-validity-days: 30
     fraud-velocity-threshold: 3
     fraud-window-seconds: 60

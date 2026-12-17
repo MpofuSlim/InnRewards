@@ -20,5 +20,14 @@
 #   # spring-cloud-gateway. Review by 2026-09-01.
 #   CVE-2026-12345
 #
-# (Empty — every CVE Trivy finds is currently either patched or otherwise
-# absent from our build.)
+
+# @mpofuslim — CVE-2026-38754 (HIGH), busybox / busybox-binsh: denial of
+# service through a heap overflow in the ash shell's word splitting
+# (ifsbreakup). Fixed in 1.37.0-r33, which Alpine 3.24-stable does not carry
+# yet (apk policy on alpine:3.24, 2026-12-17: r31 and r32 only), so no floor
+# can be met; busybox cannot be removed (it is the image's shell and its wget).
+# The container starts java directly (exec-form ENTRYPOINT) and runs no shell
+# script on outside input. Failed the Release Trivy gate on the #309 merge.
+# Replace with a 'busybox>=1.37.0-r33' floor in the Dockerfile as soon as
+# 3.24 ships it. Review by 2026-12-31.
+CVE-2026-38754

@@ -45,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JwtFleetContractTest {
 
     /** SHA-256 of the contract (CR bytes removed). Equal in every repo that holds the contract. */
-    static final String CONTRACT_SHA256 = "29d69d6b1ffe20abad9f624fe66ea2fbfc7cc3ccd3886a3716c26dd1920b0690";
+    static final String CONTRACT_SHA256 = "4ca2b447ebaf3065f7789ab660ebf8712a93fef2d04da80a8d824e7081047a4c";
     private static final String CONTRACT = "jwt-verification.json";
 
     // ---- this service's copy -------------------------------------------------
@@ -147,7 +147,25 @@ class JwtFleetContractTest {
             String[] other = build(t, "attacker@example.com").split("\\.", -1);
             token = signed[0] + "." + other[1] + "." + signed[2];
         }
+        if ("noncanonical-last-char".equals(text(t, "signatureTail"))) {
+            token = token.substring(0, token.length() - 1) + otherSpellingOfLastChar(token);
+        }
+        if (t.has("prepend")) token = t.path("prepend").asText() + token;
+        if (t.has("append")) token = token + t.path("append").asText();
         return token;
+    }
+
+    /**
+     * The last character of a base64url segment whose length is not a multiple
+     * of 4 carries unused low bits; flipping the lowest gives a different
+     * spelling of the same bytes.
+     */
+    private static char otherSpellingOfLastChar(String token) {
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        String signature = token.substring(token.lastIndexOf('.') + 1);
+        if (signature.length() % 4 == 0) throw new IllegalArgumentException("this signature has no unused bits");
+        int index = alphabet.indexOf(signature.charAt(signature.length() - 1));
+        return alphabet.charAt(index ^ 1);
     }
 
     private static String build(JsonNode t, String subject) {
@@ -160,6 +178,7 @@ class JwtFleetContractTest {
         if (!t.path("iatSeconds").isNull()) b.issuedAt(Date.from(now.plusSeconds(t.path("iatSeconds").asLong())));
         if (!t.path("expSeconds").isNull()) b.expiration(Date.from(now.plusSeconds(t.path("expSeconds").asLong())));
         if (t.has("nbfSeconds")) b.notBefore(Date.from(now.plusSeconds(t.path("nbfSeconds").asLong())));
+        if (t.has("padClaimChars")) b.claim("pad", "x".repeat(t.path("padClaimChars").asInt()));
         String alg = text(t, "alg");
         if ("none".equals(alg)) return b.compact();
         Key key = switch (String.valueOf(text(t, "key"))) {

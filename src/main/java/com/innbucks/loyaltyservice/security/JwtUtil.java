@@ -368,6 +368,57 @@ public class JwtUtil {
     }
 
     /**
+     * At most this many characters (fleet-contracts/jwt-verification.json,
+     * version 2). The fleet's largest token, a SUPER_ADMIN's with every
+     * permission spelled out and an RS256 signature, is a few kilobytes.
+     */
+    static final int MAX_TOKEN_LENGTH = 8192;
+    private static final java.util.regex.Pattern COMPACT_JWS =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*");
+    private static final String BASE64URL =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    /**
+     * One token, one spelling (2026-12-17, fleet-contracts/jwt-verification.json
+     * version 2): exactly three base64url segments, at most
+     * {@value #MAX_TOKEN_LENGTH} characters, each segment canonical (the unused
+     * low bits of its last character zero, and never a length jjwt would have
+     * to guess at). jjwt accepted a token with {@code ~}, {@code =}, {@code +/}
+     * appended or its last character spelled differently, so one token had any
+     * number of spellings: a separate logout-denylist hash and a separate
+     * limiter bucket for each. Checked before anything is parsed, and answered
+     * as the same "invalid token" as any other malformed one.
+     */
+    static boolean hasOneSpelling(String token) {
+        if (token == null || token.length() > MAX_TOKEN_LENGTH || !COMPACT_JWS.matcher(token).matches()) {
+            return false;
+        }
+        int start = 0;
+        while (true) {
+            int dot = token.indexOf('.', start);
+            int end = dot < 0 ? token.length() : dot;
+            if (!canonicalSegment(token, start, end)) return false;
+            if (dot < 0) return true;
+            start = dot + 1;
+        }
+    }
+
+    private static boolean canonicalSegment(String token, int from, int to) {
+        int length = to - from;
+        if (length == 0) return true; // only the third: an unsigned token, which the parser refuses
+        switch (length % 4) {
+            case 0:
+                return true;
+            case 1:
+                return false; // no whole byte in the last character: not base64url at all
+            case 2:
+                return (BASE64URL.indexOf(token.charAt(to - 1)) & 0x0F) == 0;
+            default:
+                return (BASE64URL.indexOf(token.charAt(to - 1)) & 0x03) == 0;
+        }
+    }
+
+    /**
      * Extract the {@code homeCountry} claim (ISO 3166-1 alpha-2, e.g.
      * {@code ZW}) — the customer's MSISDN-derived routing key set by
      * user-service's JwtUtil at mint time. Returns null on any failure or
@@ -385,6 +436,9 @@ public class JwtUtil {
     }
 
     private Claims getClaims(String token) {
+        if (token != null && !token.isEmpty() && !hasOneSpelling(token)) {
+            throw new io.jsonwebtoken.MalformedJwtException("not a compact JWS in its one spelling");
+        }
         ensureKeyMaterial();
         return Jwts.parser()
                 .keyLocator(keyLocator)

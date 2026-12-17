@@ -74,6 +74,12 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
     @Autowired VoucherRepository voucherRepository;
     @Autowired VoucherRedemptionRepository redemptionRepository;
     @Autowired ObjectMapper json;
+    @Autowired com.innbucks.loyaltyservice.config.LoyaltyProperties loyaltyProperties;
+
+    /** The profile's loyalty.voucher.default-validity-days, now that it binds. */
+    private int loyaltyDefaultValidityDays() {
+        return loyaltyProperties.voucher().defaultValidityDays();
+    }
 
     private final KeyPair keys = PartnerJws.ecKeyPair();
     private UUID tenantId;
@@ -209,15 +215,17 @@ class PartnerVoucherFlowIT extends ControllerSecurityTestBase {
         changed.put("validityDays", 60);
         assertThat(partner("generate", changed).body().path("code").asText()).isEqualTo("IDEMPOTENCY_MISMATCH");
 
-        // Without it, the merchant's own validity applies (the 365-day default here).
+        // Without it, the default validity applies: loyalty.voucher.default-validity-days,
+        // 30 in the it profile. (365 until 2026-12-16, when loyalty.voucher.* did not
+        // bind and the unbound fallback's 365 applied whatever the profile said.)
         Call standard = partner("generate", cashSale("MWOS-VAL-" + UUID.randomUUID(), newPhone(), "16.00"));
         Voucher plain = voucherRepository.findById(UUID.fromString(
                 standard.body().path("data").path("voucher").path("voucherId").asText())).orElseThrow();
         // The rule path takes its own Instant.now() just after issuedAt, so it is
-        // a few microseconds short of 365 days; only the partner's own validity
+        // a few microseconds short of the full days; only the partner's own validity
         // is counted from issuedAt exactly.
         assertThat(java.time.Duration.between(plain.getIssuedAt(), plain.getExpiresAt()))
-                .isCloseTo(java.time.Duration.ofDays(365), java.time.Duration.ofSeconds(1));
+                .isCloseTo(java.time.Duration.ofDays(loyaltyDefaultValidityDays()), java.time.Duration.ofSeconds(1));
 
         for (int bad : new int[]{0, -5, 366}) {
             Map<String, Object> outOfRange = cashSale("MWOS-VAL-" + UUID.randomUUID(), newPhone(), "17.00");

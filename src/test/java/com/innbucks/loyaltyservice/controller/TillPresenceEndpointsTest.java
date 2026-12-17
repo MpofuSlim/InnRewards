@@ -175,7 +175,7 @@ class TillPresenceEndpointsTest {
                 eq("POS-0042"));
         order.verify(presence).spent(claim);
         verify(presence, never()).release(any());
-        verify(notifier).notifyPointsEarned(anyString(), eq(PRESENT), any(), any());
+        verify(notifier).notifyPointsEarned(any(), anyString(), eq(PRESENT), any(), any());
     }
 
     @Test

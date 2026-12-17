@@ -215,9 +215,149 @@ class AdjustmentCapTest {
     }
 
     @Test
-    void aZeroAdjustmentIsNeverBlocked() {
-        service.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ZERO, "no-op");
+    void aZeroAdjustment_isRefused_andWritesNothing() {
+        // 2026-12-16: it used to skip the ceilings and write a row and a ledger
+        // entry for nothing. Refused before anything is read or written.
+        assertThatThrownBy(() -> service.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ZERO, "no-op"))
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo("ADJUSTMENT_ZERO");
+                    assertThat(e.getStatus().value()).isEqualTo(400);
+                    assertThat(e.getMessage()).isEqualTo("An adjustment must move at least 1 point.");
+                });
+        verify(transactions, never()).save(any());
+        verify(walletService, never()).apply(any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(users, merchants);
+    }
+
+    // ---- whole points and the count caps (2026-12-16) ----
+
+    @Test
+    void aFractionOfAPoint_isRefused_andWritesNothing() {
+        for (String points : List.of("0.0001", "0.00001", "-1.5", "12.25")) {
+            assertThatThrownBy(() -> service.adjust(TENANT, TARGET, MERCHANT, new BigDecimal(points), "dust"))
+                    .as(points)
+                    .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                        assertThat(e.getCode()).isEqualTo("ADJUSTMENT_WHOLE_POINTS_ONLY");
+                        assertThat(e.getMessage()).isEqualTo("Points can only be adjusted in whole numbers.");
+                    });
+        }
+        verify(transactions, never()).save(any());
+    }
+
+    @Test
+    void aWholeNumberWithTrailingZeros_isWhole() {
+        service.adjust(TENANT, TARGET, MERCHANT, new BigDecimal("-250.0000"), "fix");
         verify(transactions).save(any());
+    }
+
+    @Test
+    void theOperatorsCountCap_refusesThe201stIn24Hours_underTheOperatorsLock() {
+        when(transactions.countAdjustmentsByOperatorSince(eq(OPERATOR), any())).thenReturn(200L);
+
+        assertThatThrownBy(() -> service.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ONE, "fix"))
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo("ADJUSTMENT_COUNT_LIMIT_EXCEEDED");
+                    assertThat(e.getStatus().value()).isEqualTo(403);
+                    assertThat(e.getMessage()).isEqualTo(
+                            "You've posted the most adjustments allowed in 24 hours. Ask a super admin to make this one.");
+                });
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(transactions);
+        order.verify(transactions).lockAdjustmentOperator(OPERATOR.toString());
+        order.verify(transactions).countAdjustmentsByOperatorSince(eq(OPERATOR), any(Instant.class));
+        verify(transactions, never()).save(any());
+        verify(fraud).record(eq(TENANT), eq(TARGET), eq(MERCHANT), any(),
+                eq(FraudAttempt.Reason.ADJUSTMENT_LIMIT), any(), any(), any());
+    }
+
+    @Test
+    void theCustomersCountCap_refusesThe11thIn24Hours_underTheCustomersLock() {
+        when(transactions.countAdjustmentsByOperatorSince(any(), any())).thenReturn(199L);
+        when(transactions.countAdjustmentsForUserSince(eq(TARGET), any())).thenReturn(10L);
+
+        assertThatThrownBy(() -> service.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ONE, "fix"))
+                .isInstanceOfSatisfying(LoyaltyException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo("ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED");
+                    assertThat(e.getStatus().value()).isEqualTo(403);
+                    assertThat(e.getMessage()).isEqualTo("This customer has had the most adjustments allowed in "
+                            + "24 hours. Ask a super admin to make this one.");
+                });
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(transactions);
+        order.verify(transactions).lockAdjustmentOperator(OPERATOR.toString());
+        order.verify(transactions).lockAdjustmentCustomer(TARGET.toString());
+        order.verify(transactions).countAdjustmentsForUserSince(eq(TARGET), any(Instant.class));
+        verify(transactions, never()).save(any());
+    }
+
+    @Test
+    void justUnderBothCountCaps_isAllowed() {
+        when(transactions.countAdjustmentsByOperatorSince(any(), any())).thenReturn(199L);
+        when(transactions.countAdjustmentsForUserSince(any(), any())).thenReturn(9L);
+        service.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ONE, "fix");
+        verify(transactions).save(any());
+    }
+
+    @Test
+    void superAdmin_onTheMerchantScreen_isExemptFromTheCountCapsToo() {
+        authenticateAs("ROLE_SUPER_ADMIN");
+        when(transactions.countAdjustmentsByOperatorSince(any(), any())).thenReturn(5000L);
+        when(transactions.countAdjustmentsForUserSince(any(), any())).thenReturn(5000L);
+        service.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ONE, "fix");
+        verify(transactions).save(any());
+        verify(transactions, never()).lockAdjustmentCustomer(any());
+    }
+
+    @Test
+    void theSupportPath_isUnchanged_noCountCaps() {
+        // The bank support portal is a partner surface: nothing new may reach it.
+        when(transactions.countAdjustmentsByOperatorSince(any(), any())).thenReturn(5000L);
+        when(transactions.countAdjustmentsForUserSince(any(), any())).thenReturn(5000L);
+        service.adjustAs(TENANT, TARGET, MERCHANT, BigDecimal.ONE, "fix", OPERATOR, true);
+        verify(transactions).save(any());
+        verify(transactions, never()).countAdjustmentsByOperatorSince(any(), any());
+        verify(transactions, never()).countAdjustmentsForUserSince(any(), any());
+    }
+
+    @Test
+    void aCountCapOfZero_isOff() {
+        LoyaltyProperties off = new LoyaltyProperties(null, null, null, null, null,
+                new LoyaltyProperties.Adjustment(PER_CAP, DAILY_CAP, 0, 0), null);
+        TransactionService noCounts = new TransactionService(
+                transactions, users, merchants, walletService,
+                mock(RulesEngine.class),
+                new LoyaltyMetrics(new SimpleMeterRegistry()),
+                mock(MemberActivityNotifier.class),
+                off, fraud, mock(StaffRegistry.class),
+                new com.innbucks.loyaltyservice.config.SupportedCurrencies("USD", "USD"),
+                usdOnlyFx(),
+                mock(com.innbucks.loyaltyservice.security.MerchantAuthz.class));
+        noCounts.adjust(TENANT, TARGET, MERCHANT, BigDecimal.ONE, "fix");
+        verify(transactions).save(any());
+        verify(transactions, never()).countAdjustmentsByOperatorSince(any(), any());
+        verify(transactions, never()).countAdjustmentsForUserSince(any(), any());
+        verify(transactions, never()).lockAdjustmentCustomer(any());
+    }
+
+    @Test
+    void theCountCaps_defaultTo200And10() {
+        LoyaltyProperties.Adjustment d = new LoyaltyProperties.Adjustment(PER_CAP, DAILY_CAP);
+        assertThat(d.maxCountPerOperator()).isEqualTo(200);
+        assertThat(d.maxCountPerCustomer()).isEqualTo(10);
+    }
+
+    @Test
+    void theAdjustmentNotice_namesTheMerchant_forItsMessageBudget() {
+        MemberActivityNotifier notifier = mock(MemberActivityNotifier.class);
+        TransactionService withNotifier = new TransactionService(
+                transactions, users, merchants, walletService,
+                mock(RulesEngine.class),
+                new LoyaltyMetrics(new SimpleMeterRegistry()),
+                notifier,
+                new LoyaltyProperties(null, null, null, null, null, null, null), fraud, mock(StaffRegistry.class),
+                new com.innbucks.loyaltyservice.config.SupportedCurrencies("USD", "USD"),
+                usdOnlyFx(),
+                mock(com.innbucks.loyaltyservice.security.MerchantAuthz.class));
+        withNotifier.adjust(TENANT, TARGET, MERCHANT, BigDecimal.TEN, "fix");
+        verify(notifier).notifyPointsAdjustedAt(eq(MERCHANT), eq("+263771234567"), eq(BigDecimal.TEN), any());
     }
 
     @Test

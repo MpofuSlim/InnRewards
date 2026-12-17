@@ -142,11 +142,20 @@ public class VoucherController {
                             + "a currency with no in-force exchange rate, a `usageLimit` other than 1, "
                             + "`voucherType: MULTI_USE`, which is retired (`MULTI_USE_RETIRED`), or a name "
                             + "(`assigneeName`, `senderName`) with a link or web address or longer than 40 "
-                            + "characters (FC-82: the names go out in a message from InnBucks' own sender)",
+                            + "characters (FC-82: the names go out in a message from InnBucks' own sender), "
+                            + "or an `assigneePhone` that is not a mobile number of this cell's country "
+                            + "(`RECIPIENT_NOT_LOCAL_MOBILE`, 2026-12-16: the code is texted to it)",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
+                                    @ExampleObject(name = "Recipient not a local mobile", value = """
+                                            {
+                                              "code": "RECIPIENT_NOT_LOCAL_MOBILE",
+                                              "message": "Vouchers can only be sent to a local mobile number.",
+                                              "data": null
+                                            }
+                                            """),
                                     @ExampleObject(name = "Missing value", value = """
                                             {
                                               "code": "400 BAD_REQUEST",
@@ -841,8 +850,10 @@ public class VoucherController {
                     responseCode = "400",
                     description = "Already transferred (`VOUCHER_ALREADY_TRANSFERRED`), not in a "
                             + "transferable state (`VOUCHER_NOT_TRANSFERABLE`), expired "
-                            + "(`VOUCHER_EXPIRED`), sending to yourself (`SELF_TRANSFER`), or neither / "
-                            + "both of toUserId and toPhone supplied (`RECIPIENT_REQUIRED`).",
+                            + "(`VOUCHER_EXPIRED`), sending to yourself (`SELF_TRANSFER`), neither / "
+                            + "both of toUserId and toPhone supplied (`RECIPIENT_REQUIRED`), or a `toPhone` "
+                            + "that is not a mobile number of this cell's country "
+                            + "(`RECIPIENT_NOT_LOCAL_MOBILE`, 2026-12-16; checked before anything changes).",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -865,6 +876,13 @@ public class VoucherController {
                                             {
                                               "code": "RECIPIENT_REQUIRED",
                                               "message": "supply exactly one of toUserId or toPhone",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Recipient not a local mobile", value = """
+                                            {
+                                              "code": "RECIPIENT_NOT_LOCAL_MOBILE",
+                                              "message": "Vouchers can only be sent to a local mobile number.",
                                               "data": null
                                             }
                                             """)

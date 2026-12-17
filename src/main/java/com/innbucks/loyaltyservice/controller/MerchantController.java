@@ -142,7 +142,9 @@ public class MerchantController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Validation failure (e.g. blank name or invalid fee schedule). Only when the "
+                    description = "Validation failure (e.g. blank name or invalid fee schedule, or a name that "
+                            + "reads as a link or web address: it is printed in customer messages, 2026-12-16). "
+                            + "Only when the "
                             + "host enforces the issuance type check (watch mode by default, which refuses "
                             + "nothing): EARN_TYPE_NOT_ALLOWED for a `loyaltyOverride` whose `transactionType` is "
                             + "TRANSFER, REDEMPTION or ADJUSTMENT; the merchant is not created.",
@@ -155,6 +157,13 @@ public class MerchantController {
                                       "code": "400 BAD_REQUEST",
                                       "message": "Validation failed",
                                       "data": { "name": "must not be blank" }
+                                    }
+                                    """),
+                                    @ExampleObject(name = "A link in the name", value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "name": "can't contain a link or a web address" }
                                     }
                                     """),
                                     @ExampleObject(name = "Waiver with no reason", value = """

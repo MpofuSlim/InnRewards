@@ -133,7 +133,8 @@ public class VoucherListService {
         String senderName = cleanSenderName(req.senderName());
         String senderPhone = cleanSenderPhone(req.senderPhone());
         VoucherService.ListTerms terms = voucherService.prepareListTerms(tenantId, merchant, req.currency());
-        List<VoucherListCsv.Line> lines = VoucherListCsv.parse(readFile(file), maxRows, this::canonicalPhone);
+        List<VoucherListCsv.Line> lines = VoucherListCsv.parse(readFile(file), maxRows, this::canonicalPhone,
+                userService::isLocalMobile);
 
         Map<String, LoyaltyUser> holders = userService.findOrCreatePendingAll(
                 tenantId, lines.stream().map(VoucherListCsv.Line::phone).toList(), merchant.getId());

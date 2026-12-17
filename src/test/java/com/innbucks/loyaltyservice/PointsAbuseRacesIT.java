@@ -141,6 +141,26 @@ class PointsAbuseRacesIT extends PostgresIntegrationTestBase {
                 .isEqualByComparingTo("20000");
     }
 
+    @Test
+    void parallelAdjustmentsToOneCustomer_byManyOperators_stopAtTheCustomersCountCap() throws Exception {
+        // 2026-12-16: at most 10 adjustments a customer receives in 24 hours
+        // (each texts them). Fifteen operators, each under their own lock, all
+        // queue on the customer's: exactly ten land.
+        LoyaltyUser target = customer();
+        List<Object> outcomes = forcedRace("adjustment-customer:" + target.getId(), 15, () -> {
+            as(null, UUID.randomUUID(), "ROLE_MERCHANT_ADMIN");
+            return transactionService.adjust(tenantId, target.getId(), merchantId, BigDecimal.ONE, "fix");
+        });
+
+        assertThat(outcomes).filteredOn(o -> o instanceof Dtos.TransactionResponse).hasSize(10);
+        assertThat(outcomes).filteredOn(o -> o instanceof LoyaltyException)
+                .hasSize(5)
+                .allSatisfy(e -> assertThat(((LoyaltyException) e).getCode())
+                        .isEqualTo("ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM loyalty_transactions "
+                + "WHERE user_id = ? AND type = 'ADJUSTMENT'", Long.class, target.getId())).isEqualTo(10L);
+    }
+
     // ------------------------------------------------------------ transfers
 
     @Test

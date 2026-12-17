@@ -303,6 +303,47 @@ class VoucherBalanceRedemptionTest {
     }
 
     // ------------------------------------------------------------------
+    // no notice on the holder's own use in the app (2026-12-16)
+    // ------------------------------------------------------------------
+
+    private static void asTheHolderInTheApp() {
+        var auth = new UsernamePasswordAuthenticationToken(
+                HOLDER_PHONE, null, List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
+        auth.setDetails(new CallerDetails(null, null, HOLDER_PHONE, UUID.randomUUID()));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
+    @Test
+    void theHoldersOwnUse_inTheApp_sendsNoNotice() {
+        // A holder could part-use 0.01 at a time and make us text their phone
+        // after every use; they see what was used and what is left on their screen.
+        Voucher v = balanceVoucher("50.00", "50.0000");
+        asTheHolderInTheApp();
+
+        use(v, "0.01", null);
+        use(v, "0.01", null);
+
+        assertThat(v.getRemainingBalance()).isEqualByComparingTo("49.98");
+        verify(notifications, never()).notifyVoucherUsed(any());
+    }
+
+    @Test
+    void aUseAtTheTill_stillNotifiesTheHolder() {
+        Voucher v = balanceVoucher("50.00", "50.0000");
+        use(v, "20.00", null);
+        assertThat(notices()).singleElement().satisfies(n -> assertThat(n.holderPhone()).isEqualTo(HOLDER_PHONE));
+    }
+
+    @Test
+    void onlyTheHoldersProvenPhone_countsAsTheirOwnUse() {
+        java.util.function.BiPredicate<String, String> same = String::equals;
+        assertThat(VoucherService.holderRedeemsInTheirOwnSession(HOLDER_PHONE, HOLDER_PHONE, same)).isTrue();
+        assertThat(VoucherService.holderRedeemsInTheirOwnSession(HOLDER_PHONE, null, same))
+                .as("staff, a till, a partner, an unproven phone").isFalse();
+        assertThat(VoucherService.holderRedeemsInTheirOwnSession(HOLDER_PHONE, "+263771111111", same)).isFalse();
+    }
+
+    // ------------------------------------------------------------------
     // reference: replay and DUPLICATE_REFERENCE
     // ------------------------------------------------------------------
 

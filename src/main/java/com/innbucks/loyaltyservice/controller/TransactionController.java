@@ -394,17 +394,34 @@ public class TransactionController {
                     description = "Malformed body (bad UUID / non-numeric points). The Jackson cause is "
                             + "logged, never echoed, so the message is always the fixed one below. A body "
                             + "that parses but fails bean validation is a different 400: "
-                            + "`\"message\": \"Validation failed\"` with the offending field in `data`.",
+                            + "`\"message\": \"Validation failed\"` with the offending field in `data`. "
+                            + "Since 2026-12-16 `points` is a WHOLE number other than 0: 0 is "
+                            + "`ADJUSTMENT_ZERO`, a fraction `ADJUSTMENT_WHOLE_POINTS_ONLY`; nothing is posted.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Bad request", value = """
-                                    {
-                                      "code": "400 BAD_REQUEST",
-                                      "message": "Malformed or unreadable request body.",
-                                      "data": null
-                                    }
-                                    """)
+                            examples = {
+                                    @ExampleObject(name = "Bad request", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Malformed or unreadable request body.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Zero points", value = """
+                                            {
+                                              "code": "ADJUSTMENT_ZERO",
+                                              "message": "An adjustment must move at least 1 point.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "A fraction of a point", value = """
+                                            {
+                                              "code": "ADJUSTMENT_WHOLE_POINTS_ONLY",
+                                              "message": "Points can only be adjusted in whole numbers.",
+                                              "data": null
+                                            }
+                                            """)}
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -428,8 +445,12 @@ public class TransactionController {
                             + "per-adjustment ceiling) or ADJUSTMENT_DAILY_LIMIT_EXCEEDED (the operator's "
                             + "adjustments in the last 24 hours would pass their daily ceiling): nothing is "
                             + "posted, the refusal is recorded, and a SUPER_ADMIN (no ceiling on this endpoint) "
-                            + "can post it. NOT_MERCHANT_OWNER for a merchant the caller does not administer; "
-                            + "the generic 403 for a role that may not adjust.",
+                            + "can post it. Since 2026-12-16 also by COUNT, each refused the same way: "
+                            + "ADJUSTMENT_COUNT_LIMIT_EXCEEDED (the operator posted "
+                            + "`loyalty.adjustment.max-count-per-operator`, default 200, in the last 24 hours) "
+                            + "and ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED (the customer account received "
+                            + "`max-count-per-customer`, default 10). NOT_MERCHANT_OWNER for a merchant the "
+                            + "caller does not administer; the generic 403 for a role that may not adjust.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
@@ -445,6 +466,20 @@ public class TransactionController {
                                             {
                                               "code": "ADJUSTMENT_DAILY_LIMIT_EXCEEDED",
                                               "message": "You've reached your daily adjustment limit. Ask a super admin to make this one.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Too many adjustments by this operator", value = """
+                                            {
+                                              "code": "ADJUSTMENT_COUNT_LIMIT_EXCEEDED",
+                                              "message": "You've posted the most adjustments allowed in 24 hours. Ask a super admin to make this one.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Too many adjustments for this customer", value = """
+                                            {
+                                              "code": "ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED",
+                                              "message": "This customer has had the most adjustments allowed in 24 hours. Ask a super admin to make this one.",
                                               "data": null
                                             }
                                             """),
@@ -906,12 +941,21 @@ public class TransactionController {
                             + "NO_FX_RATE (a non-USD currency with no in-force exchange rate), RATE_MISMATCH, "
                             + "WALLET_LOCKED, INSUFFICIENT_FUNDS when the wallet cannot cover the debit, or "
                             + "PRESENCE_CODE_REQUIRED (a till's burn without a presence code, once presence is "
-                            + "required on the cell). "
+                            + "required on the cell). A CUSTOMER spending their own points in the app also "
+                            + "gets REDEEM_WHOLE_POINTS_ONLY for a fraction of a point (2026-12-16); a till's "
+                            + "burn is unchanged. "
                             + "Branch on `code`.",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
                             examples = {
+                                    @ExampleObject(name = "A customer's fraction of a point", value = """
+                                    {
+                                      "code": "REDEEM_WHOLE_POINTS_ONLY",
+                                      "message": "Points can only be spent in whole numbers.",
+                                      "data": null
+                                    }
+                                    """),
                                     @ExampleObject(name = "Insufficient funds", value = """
                                     {
                                       "code": "INSUFFICIENT_FUNDS",

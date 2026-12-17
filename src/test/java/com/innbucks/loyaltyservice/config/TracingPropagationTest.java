@@ -104,6 +104,7 @@ class TracingPropagationTest {
     @Autowired @Qualifier("notificationExecutor") private Executor notificationExecutor;
     @Autowired @Qualifier("billingExecutor") private Executor billingExecutor;
     @Autowired @Qualifier("expiryWarningExecutor") private Executor expiryWarningExecutor;
+    @Autowired @Qualifier("voucherDeliveryExecutor") private Executor voucherDeliveryExecutor;
 
     private final ListAppender<ILoggingEvent> accessLog = new ListAppender<>();
 
@@ -202,7 +203,8 @@ class TracingPropagationTest {
 
     @Test
     void everyExecutor_runsItsTaskInTheSubmittersTrace() throws Exception {
-        for (Executor executor : List.of(notificationExecutor, billingExecutor, expiryWarningExecutor)) {
+        for (Executor executor : List.of(notificationExecutor, billingExecutor, expiryWarningExecutor,
+                voucherDeliveryExecutor)) {
             AtomicReference<String> onWorker = new AtomicReference<>();
             CompletableFuture<Void> done = new CompletableFuture<>();
             String traceId = inObservation(() -> executor.execute(() -> {

@@ -111,6 +111,20 @@ class MerchantServiceTest {
     }
 
     @Test
+    void create_aNameWithALink_isRefused_beforeAnythingIsReadOrWritten() {
+        actAsInnBucks();
+        MerchantRepository repo = mock(MerchantRepository.class);
+        Dtos.MerchantRequest req = new Dtos.MerchantRequest("Claim at prize.co.zw", "F&B", "USD",
+                Merchant.BillingCycle.MONTHLY, PRICED, PRICED);
+
+        assertThatThrownBy(() -> newService(repo).create(UUID.randomUUID(), req))
+                .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.LoyaltyDataException.class, e ->
+                        assertThat(e.getData()).isEqualTo(
+                                java.util.Map.of("name", "can't contain a link or a web address")));
+        org.mockito.Mockito.verifyNoInteractions(repo);
+    }
+
+    @Test
     void create_acceptsFixedPlusPercentage() {
         actAsInnBucks();
         MerchantRepository repo = mock(MerchantRepository.class);

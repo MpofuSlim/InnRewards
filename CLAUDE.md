@@ -1338,6 +1338,200 @@ only the sender's `transfer-out` rows, and an enforced refusal leaves no row, no
 PENDING account and no wallet). `PosGuideV26ShapeTest`, `PosGuideV26ContractIT`
 and the existing tests of every service it touches pass unchanged.
 
+## Messages a bot can make us send are bounded (2026-12-16)
+
+**Every SMS / WhatsApp loyalty sends to a customer now passes ONE check,
+`integration/CustomerMessageGuard`, before its first channel is tried: the
+recipient must be a mobile number of this cell's country, and the message must
+fit a per-recipient and a per-merchant budget kept in Redis.** Bots are abusing
+loyalty programmes, and every message is money and a reputation risk for
+InnBucks' own sender: a till, a portal user or a customer could make us text any
+valid number in the world (only `TransferService` used FC-84's
+`normalizeLocalMobile`), as often as they liked, with a 200-character merchant or
+shop name printed verbatim. Owner decision (2026-12-16): **nothing may change for
+partners** (GAAP's till on POS guide v2.6, the partner voucher API / MWOS, the
+bank's support portal). Where a partner could meet it, the message is simply not
+sent and counted; only our own apps (Super app, Foundry portal) get new refusals.
+No ticket (these batches run without tickets).
+
+- **The guard never refuses the action.** The earn, voucher, transfer has already
+  happened; the guard only decides whether its message goes out, and counts every
+  one it stops on `loyalty.message.suppressed{reason, kind}`. It never throws (a
+  fault in it sends the message). It is asked ONCE per message, before the first
+  channel, so a WhatsApp-then-SMS fallback counts once.
+  - **Where:** `NotificationGateway` (every method, `sendNow` included),
+    `MemberActivityNotifier.dispatch`, `GuestCheckoutNotifier`,
+    `TenantMemberNotifier` (the phone legs only; the email leg is not a phone
+    message). Each takes it by setter, defaulting to `CustomerMessageGuard.permitAll()`,
+    so a notifier built with `new` in a unit test behaves as before.
+  - **The one exception: `SupportMessageService`** (the bank support portal's
+    messages). A stopped message there would reach the portal as `502
+    message_not_delivered`, a partner-visible change; those messages are already
+    bounded by the agent's own limits and audited.
+  - `CustomerMessageGuardWiringTest` scans `src/main` and fails on any class that
+    calls `sendSms(` / `sendCustomNotification(` without being in its guarded
+    list (or the stated exception). A new sender goes through the guard.
+- **M1, local mobiles only** (`loyalty.messages.local-mobile-only`,
+  `LOYALTY_MESSAGES_LOCAL_MOBILE_ONLY`, default `true`; `false` is the rollback
+  lever): `MsisdnValidator.isLocalMobile` against `innbucks.country`, FC-84's
+  rule. Any other recipient: not sent, `reason=not_local_mobile`. A customer
+  registered on another country's number therefore gets no loyalty messages.
+  - **Refused up front on OUR apps only**, with FC-84's code and the voucher's own
+    words, `400 RECIPIENT_NOT_LOCAL_MOBILE` "Vouchers can only be sent to a local
+    mobile number." (`UserService.normalizeLocalMobile(raw, message)`;
+    unparseable stays `BAD_PHONE`), before anything is written: the portal's
+    `POST /loyalty/vouchers/issue` (a typed `assigneePhone`; a recipient named by
+    account is not checked, its message is guarded), `POST /loyalty/vouchers/{id}/transfer`
+    (a `toPhone`, checked before the voucher is locked; customer and staff), and
+    each line of a voucher list (`LIST_INVALID`, the same words as a line error,
+    `VoucherListCsv.parse(…, localMobile)`).
+  - **Deliberately NOT refused:** a paid purchase order's issue
+    (`issueFromOrder`: the money has moved, so a refusal would strand it), the
+    partner voucher API, the till's earn, guest checkout and every other
+    POS-pinned endpoint. Their messages are skipped by the guard instead. A voucher's
+    `senderPhone` is still never refused (as before); its sender copy is guarded.
+- **M2, business names in messages.** A NEW merchant or shop name that reads as a
+  link (`PersonNames.containsLink`, the FC-82 rule) is refused `400 "Validation
+  failed"` `{"name": "can't contain a link or a web address"}`
+  (`PersonNames.refuseLink`): `POST /loyalty/merchants`, `POST` / `PUT
+  /loyalty/shops`, and a bulk-upload row (a failed row, "name can't contain a link
+  or a web address"). Only the link rule: a business name keeps its 200 limit. At
+  SEND time every merchant, shop and brand name goes through
+  `MessageNames.forMessage`: a name that reads as a link is LEFT OUT (every
+  template already reads without one: "Show this code at checkout", "our shop"),
+  and one longer than 40 characters is cut at the last space. Stored names are
+  never changed.
+- **M3, budgets** (`loyalty.messages.*`): at most `recipient-budget`
+  (`LOYALTY_MESSAGES_RECIPIENT_BUDGET`, 20) messages to one phone, and
+  `merchant-budget` (`LOYALTY_MESSAGES_MERCHANT_BUDGET`, 10000) caused by one
+  merchant, per `window` (`LOYALTY_MESSAGES_BUDGET_WINDOW`, 24h; a FIXED window
+  from the first message). 0 = that budget off. Over: not sent,
+  `reason=recipient_budget|merchant_budget`.
+  - **One Lua script (`CustomerMessageGuard.TAKE`) checks every key, then counts
+    the message on all of them and sets each key's TTL in the same call** (and
+    re-sets it on a key found without one). Never INCR then EXPIRE. A message
+    refused by one budget is counted against neither. Keys
+    `loyalty:msg:budget:phone:<sha256(E.164)>` (never the phone) and
+    `loyalty:msg:budget:merchant:<id>`.
+  - **Redis unavailable: the message is SENT** (fail open: a message is not a
+    safety key) and counted on `loyalty.message.budget_unavailable{kind}`.
+  - **Which merchant:** the voucher's for its code, sender copy and expiry
+    warning; the merchant where it was USED for a use notice; the earning
+    merchant for an earn (`notifyPointsEarnedAt`), the burning one for a
+    redemption, the adjusting one for an adjustment, the till's for a guest
+    checkout, the order's for the Flow 2 code and receipt. Transfers, the unlock
+    notice, tenant attach and voucher LISTS (`sendNow`'s 3-argument form) count
+    against the recipient only.
+  - **Voucher codes are inside the recipient budget**, on purpose: the defaults
+    are far above normal use (a customer earns a few times a day). The expiry
+    sweep's warnings count too, and a stopped one is never retried (it is stamped
+    first); a phone that has had 20 messages today is being flooded anyway.
+  - A voucher LIST line the guard stops is a failed attempt saying why ("Not sent:
+    messages go only to local mobile numbers." / "...has had the most messages
+    allowed for now."), retried by the list's own backoff, shown on the portal's
+    delivery report.
+- **M4, no notice on the holder's own use in the app.** `VoucherService.doRedeem`
+  skips `notifyVoucherUsed` when the caller's PROVEN phone
+  (`CallerDetails.currentProvenPhone`, a plain customer) is the voucher's holder:
+  part uses of 0.01 are allowed, so the notice after every use let a holder make
+  us text their phone without limit, and their own screen already shows what was
+  used and what is left. A use by a till, staff, a partner or anyone else still
+  notifies the holder.
+- **M5, whole points.**
+  - **The merchant screen's adjustment** (`POST /loyalty/transactions/adjust`):
+    `points` must be a whole number other than 0, `400 ADJUSTMENT_ZERO` "An
+    adjustment must move at least 1 point." / `400 ADJUSTMENT_WHOLE_POINTS_ONLY`
+    "Points can only be adjusted in whole numbers.", before anything is read or
+    written. Zero used to skip the ceilings and write a row; a 0.00001 adjustment
+    was stored as 0 and texted.
+  - **COUNT caps on it** (`loyalty.adjustment.max-count-per-operator`,
+    `LOYALTY_MAX_ADJUSTMENTS_PER_OPERATOR` 200; `max-count-per-customer`,
+    `LOYALTY_MAX_ADJUSTMENTS_PER_CUSTOMER` 10; per rolling 24h; 0 = off): the
+    points ceilings alone let 20,000 one-point adjustments, and 20,000 SMSes, a day
+    through. Refused like the ceilings (403, the refusal recorded as
+    `ADJUSTMENT_LIMIT` evidence, SUPER_ADMIN exempt on this screen): `403
+    ADJUSTMENT_COUNT_LIMIT_EXCEEDED` "You've posted the most adjustments allowed in
+    24 hours. Ask a super admin to make this one." / `403
+    ADJUSTMENT_CUSTOMER_LIMIT_EXCEEDED` "This customer has had the most
+    adjustments allowed in 24 hours. Ask a super admin to make this one.". 403, not
+    429/409, to match the two ceilings the portal already handles.
+    - **Exact under concurrency:** the operator count runs under the existing
+      `adjustment-operator:` advisory lock (now also taken when only the count
+      applies); the customer count under a new `adjustment-customer:<loyalty user
+      id>` lock, taken after it and before any wallet lock, by nothing else.
+      Counted: ADJUSTMENT rows that are not a reversal's compensation
+      (`reverses_id IS NULL`), any status (each one texted).
+  - **The bank support portal's adjustment is unchanged** (`adjustAs`, a partner
+    surface): it already refuses fractions and 0 itself, and gets no count cap.
+  - **A customer's own spend:** `POST /loyalty/redeem` with a plain customer's
+    token, and the S2S shop checkout (`POST /loyalty/internal/shop-checkout`,
+    the Super app through payment-service), refuse a fraction of a point with `400
+    REDEEM_WHOLE_POINTS_ONLY` "Points can only be spent in whole numbers."
+    (`RedemptionService.requireWholePointsSpend`), before anything is read or
+    written. **The till's burn and guest checkout are unchanged** (POS-pinned,
+    fractional points burns allowed). An amount already converts to whole points.
+    The ticketing S2S burn is unchanged.
+- **M6, voucher codes have their own pool.** `NotificationGateway.deliver` (issue,
+  a paid order's issue, a transfer's rotated code) and `notifyPayAtRedeemCode`
+  run on `voucherDeliveryExecutor` (core 1 / max 2 / queue 1000, drop and count),
+  so a flood of other notices on `notificationExecutor` can no longer drop a
+  voucher's code. Its drops are `loyalty.notify.rejected{executor="voucher_delivery"}`,
+  registered at 0: alert on any increase. The sender copy stays on the shared
+  pool; voucher LISTS were never on either (their job sends synchronously and
+  retries).
+- **Metrics** (every series registered at 0): `loyalty.message.suppressed{reason=not_local_mobile|recipient_budget|merchant_budget, kind=voucher|voucher_notice|points|guest_checkout|tenant_member}`
+  (Prometheus `loyalty_message_suppressed_total`),
+  `loyalty.message.budget_unavailable{kind}` (`loyalty_message_budget_unavailable_total`),
+  `loyalty.notify.rejected{executor="voucher_delivery"}` (`loyalty_notify_rejected_total`).
+  A rising `not_local_mobile` after deploy is mostly existing foreign-number
+  customers; a rising `recipient_budget` on one kind is someone flooding a number.
+
+**Rules not to break:** a new customer message asks the guard once, before its
+first channel, naming the merchant whose activity caused it; the guard never
+refuses an action and never throws; every budget key gets its TTL in the same
+script; budgets fail OPEN; a new refusal that a till, the partner API or the
+support portal could meet is not added (skip the message and count it instead);
+the voucher code stays on its own pool; never print a stored business name in a
+message without `MessageNames.forMessage`.
+
+**What production sees:** customers registered on a non-ZW number stop getting
+loyalty messages; a phone gets at most 20 loyalty messages a day and a merchant's
+activity at most 10,000; a merchant or shop name with a link is left out of
+messages; a holder's own in-app voucher use sends no notice. Tills, the partner
+voucher API and the support portal: no new answer. The Super app: `400
+RECIPIENT_NOT_LOCAL_MOBILE` on a voucher transfer to a non-local number, `400
+REDEEM_WHOLE_POINTS_ONLY` on a fractional own spend. The Foundry portal: the
+voucher issue / transfer / list refusals, the name-with-a-link 400 on merchants
+and shops, and the adjustment 400s and 403s. Swagger documents each.
+
+**Deploy:** loyalty-service alone, no migration (the count queries use V81's
+`(posted_by, created_at)` index and `idx_txn_user`), no cell key needed (defaults
+in `application.yaml`). Owner decision: staging first. **Rollback:** a clean `set
+image`; the Redis keys expire on their own within a day. Without a rollback,
+`LOYALTY_MESSAGES_LOCAL_MOBILE_ONLY=false` and budgets `0` switch the message
+checks off.
+
+Pinned by `CustomerMessageGuardTest` (local mobiles, both budgets, keys, fail
+open, the series at 0), `CustomerMessageGuardRedisIT` (the script on real Redis:
+exact limit under a burst of 50, TTLs, a stray key healed, a refused message
+counted nowhere), `CustomerMessageGuardWiringTest` (every notifier stops what the
+guard stops, with the right kind and merchant; the source scan; the voucher pool),
+`MessageNamesTest`, `ShopServiceTest` / `MerchantServiceTest` (the link refusals),
+`VoucherRecipientLocalMobileTest`, `VoucherBalanceRedemptionTest` (the holder's own
+use), `AdjustmentCapTest` (whole points, the count caps, the support path
+unchanged), `PointsAbuseRacesIT` (fifteen operators racing one customer: exactly
+ten land), `RedemptionWholePointsTest`, `ShopCheckoutServiceTest`,
+`NotificationExecutorPolicyTest` and `MessageLimitsBindingTest` (the new keys bind
+through Spring Boot's real binder). `PosGuideV26ShapeTest` and
+`PosGuideV26ContractIT` pass unchanged.
+
+**A binding trap found on the way, worth knowing for every properties record:**
+Spring Boot binds a nested record only through a constructor it can pick. A
+record with a second public constructor (a back-compat one) is NOT bound unless
+its canonical constructor carries `@ConstructorBinding`; it silently keeps its
+defaults, with no error. `LoyaltyProperties.Adjustment` gained one with its
+back-compat constructor (pinned by `MessageLimitsBindingTest`).
+
 ## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
 
 Four findings from the 2026-12-08 security review, each checked against master
@@ -2083,6 +2277,9 @@ copy, self-issue single message, transfer's code-less `notifyVoucherSent`).
 Pinned by `AfterCommitTest` and `NotificationAfterCommitIT` (reads the row from
 another connection inside the send: only committed data is visible there).
 
+- **Voucher codes left this pool on 2026-12-16** for their own
+  `voucherDeliveryExecutor` ("Messages a bot can make us send are bounded"), and
+  every message here now passes `CustomerMessageGuard` first.
 - **`notificationExecutor` DROPS AND COUNTS when saturated** (owner decision):
   core 2 / max 4 / queue 500, `DropAndCountPolicy` — never `CallerRunsPolicy`
   (it ran a 30s SMS send on the HTTP thread, in the spend's transaction), never

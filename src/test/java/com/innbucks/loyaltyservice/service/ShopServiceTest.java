@@ -150,6 +150,51 @@ class ShopServiceTest {
         verify(shops, times(1)).save(any(Shop.class));
     }
 
+    // --- Names printed in messages never carry a link (2026-12-16) -------------
+
+    @Test
+    void create_aNameWithALink_isRefused_beforeAnythingIsWritten() {
+        ShopRepository shops = mock(ShopRepository.class);
+        MerchantService merchants = mock(MerchantService.class);
+        UUID tenantId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        when(merchants.requireMerchant(tenantId, merchantId)).thenReturn(merchant(tenantId, merchantId));
+
+        assertThatThrownBy(() -> newService(shops, merchants).create(tenantId,
+                new Dtos.ShopRequest(merchantId, "Free points at win.example.com", "123 King Rd")))
+                .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.LoyaltyDataException.class, e ->
+                        assertThat(e.getData()).isEqualTo(
+                                java.util.Map.of("name", "can't contain a link or a web address")));
+        verify(shops, never()).save(any(Shop.class));
+    }
+
+    @Test
+    void update_aNameWithALink_isRefused() {
+        ShopRepository shops = mock(ShopRepository.class);
+        assertThatThrownBy(() -> newService(shops, mock(MerchantService.class)).update(UUID.randomUUID(),
+                UUID.randomUUID(), new Dtos.ShopRequest(UUID.randomUUID(), "www.cheap-points", null)))
+                .isInstanceOf(com.innbucks.loyaltyservice.exception.LoyaltyDataException.class);
+        verifyNoInteractions(shops);
+    }
+
+    @Test
+    void bulkUpload_aRowWithALinkInTheName_isAFailedRow() {
+        ShopRepository shops = mock(ShopRepository.class);
+        MerchantService merchants = mock(MerchantService.class);
+        UUID tenantId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        when(merchants.requireMerchant(tenantId, merchantId)).thenReturn(merchant(tenantId, merchantId));
+        when(shops.existsByMerchantIdAndNameIgnoreCase(eq(merchantId), any())).thenReturn(false);
+        when(shops.save(any(Shop.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Dtos.BulkShopUploadResult result = newService(shops, merchants)
+                .bulkUploadFromCsv(tenantId, merchantId, stream("name,address\nwin.example.com,A1\nAvondale,B1\n"));
+
+        assertThat(result.created()).isEqualTo(1);
+        assertThat(result.failures()).singleElement().satisfies(f ->
+                assertThat(f.error()).isEqualTo("name can't contain a link or a web address"));
+    }
+
     private static ByteArrayInputStream stream(String csv) {
         return new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8));
     }

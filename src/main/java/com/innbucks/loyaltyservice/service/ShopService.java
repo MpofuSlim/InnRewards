@@ -58,6 +58,9 @@ public class ShopService {
         // Duplicate-name guard: a merchant can't have two shops with the same
         // name (case-insensitive). Trim first so " Avondale" and "Avondale" collide.
         String name = req.name() == null ? "" : req.name().trim();
+        // Printed in the till's guest-checkout message ("Thanks for shopping at
+        // {name}"): never a link (2026-12-16).
+        com.innbucks.loyaltyservice.util.PersonNames.refuseLink("name", name);
         if (shops.existsByMerchantIdAndNameIgnoreCase(m.getId(), name)) {
             throw LoyaltyException.conflict("SHOP_NAME_TAKEN",
                     "A shop with that name already exists for this merchant.");
@@ -220,6 +223,7 @@ public class ShopService {
     }
 
     public Dtos.ShopResponse update(UUID tenantId, UUID shopId, Dtos.ShopRequest req) {
+        com.innbucks.loyaltyservice.util.PersonNames.refuseLink("name", req.name());
         Shop s = requireShopWrite(tenantId, shopId);
         s.setName(HtmlSanitizer.stripAll(req.name()));
         if (req.address() != null) s.setAddress(HtmlSanitizer.stripAll(req.address()));
@@ -342,6 +346,13 @@ public class ShopService {
 
             if (name.isBlank()) {
                 failures.add(new Dtos.BulkShopRowFailure(rowNumber, null, "name is required"));
+                continue;
+            }
+            // The single create's link rule (2026-12-16), as a row failure.
+            if (com.innbucks.loyaltyservice.util.PersonNames.containsLink(
+                    com.innbucks.loyaltyservice.util.PersonNames.normalize(name))) {
+                failures.add(new Dtos.BulkShopRowFailure(rowNumber, name,
+                        "name can't contain a link or a web address"));
                 continue;
             }
 

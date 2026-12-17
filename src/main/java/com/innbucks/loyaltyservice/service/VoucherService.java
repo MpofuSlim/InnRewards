@@ -189,6 +189,14 @@ public class VoucherService {
         String assigneeName = names.clean("assigneeName", req.assigneeName());
         String senderName = names.clean("senderName", req.senderName());
         names.throwIfInvalid();
+        // A typed recipient must be a local mobile (2026-12-16): the code is
+        // texted to it, and this endpoint used to message any number in the
+        // world. Portal only: a paid purchase order's issue (issueFromOrder) is
+        // never refused after the money moved; its message is skipped instead
+        // (CustomerMessageGuard). Before anything is written.
+        if (req.assigneePhone() != null && !req.assigneePhone().isBlank()) {
+            userService.normalizeLocalMobile(req.assigneePhone(), UserService.VOUCHER_RECIPIENT_NOT_LOCAL_MOBILE);
+        }
         Voucher v = createVoucher(tenantId, merchant, null,
                 req.assignedUserId(), req.assigneePhone(), assigneeName,
                 senderName, req.senderPhone(),
@@ -1281,6 +1289,24 @@ public class VoucherService {
      * code is real, so it is still a COUNTED guess: the lockout bounds probing
      * exactly as for an unknown code.
      */
+    /**
+     * Whether this use is the holder's own, in the app (2026-12-16): the caller is
+     * a plain customer whose PROVEN phone is the voucher's holder. They just did it
+     * on their own screen, which shows what was used and what is left, so no
+     * notice is sent. Partial uses of 0.01 are allowed, so the notice after every
+     * use let a holder make us send any number of messages to their own phone. A
+     * use by a till, staff, a partner or anyone else still notifies the holder.
+     */
+    static boolean holderRedeemsInTheirOwnSession(String holderNumber, String provenCallerPhone,
+                                                  java.util.function.BiPredicate<String, String> samePhone) {
+        return provenCallerPhone != null && !provenCallerPhone.isBlank()
+                && samePhone.test(provenCallerPhone, holderNumber);
+    }
+
+    private boolean holderRedeemsInTheirOwnSession(String holderNumber) {
+        return holderRedeemsInTheirOwnSession(holderNumber, CallerDetails.currentProvenPhone(), this::samePhone);
+    }
+
     public static VoucherCodeGuessException notRedeemableHere() {
         return VoucherCodeGuessException.from(LoyaltyException.forbidden(NOT_REDEEMABLE_HERE,
                 "This voucher can't be used at this merchant."));
@@ -1836,7 +1862,8 @@ public class VoucherService {
         // and never on a replay, which returned above.
         String holderNumber = holderPhone(v);
         if (!wholeLegacyUse && v.getDeliveryChannel() != Voucher.DeliveryChannel.NONE
-                && holderNumber != null && !holderNumber.isBlank()) {
+                && holderNumber != null && !holderNumber.isBlank()
+                && !holderRedeemsInTheirOwnSession(holderNumber)) {
             NotificationGateway.VoucherUse use = new NotificationGateway.VoucherUse(
                     v.getId(), v.getMerchantId(), holderNumber, applied, balanceAfter, v.getCurrency(),
                     v.getExpiresAt(), merchantId);
@@ -2310,6 +2337,12 @@ public class VoucherService {
         if (hasToUserId == hasToPhone) {
             throw LoyaltyException.badRequest("RECIPIENT_REQUIRED",
                     "supply exactly one of toUserId or toPhone");
+        }
+        // A typed recipient must be a local mobile (2026-12-16), as for a points
+        // transfer (FC-84): the transfer creates an account for the number and
+        // texts it. Checked before the voucher is locked or anything is written.
+        if (hasToPhone) {
+            userService.normalizeLocalMobile(req.toPhone(), UserService.VOUCHER_RECIPIENT_NOT_LOCAL_MOBILE);
         }
 
         Voucher v = vouchers.lockById(voucherId)

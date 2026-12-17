@@ -111,17 +111,26 @@ public class ShopController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "400",
-                    description = "Validation failure (missing merchantId or name)",
+                    description = "Validation failure (missing merchantId or name, or a name that reads as a "
+                            + "link or web address: it is printed in the guest-checkout message, 2026-12-16)",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Validation error", value = """
+                            examples = {
+                                    @ExampleObject(name = "Validation error", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
                                       "message": "Validation failed",
                                       "data": { "merchantId": "must not be null" }
                                     }
-                                    """)
+                                    """),
+                                    @ExampleObject(name = "A link in the name", value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "name": "can't contain a link or a web address" }
+                                    }
+                                    """)}
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
@@ -427,15 +436,24 @@ public class ShopController {
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
-                    description = "Validation failure",
+                    description = "Validation failure (a blank name, or one that reads as a link or web "
+                            + "address, 2026-12-16)",
                     content = @Content(mediaType = "application/json",
-                            examples = @ExampleObject(name = "Missing field", value = """
+                            examples = {
+                                    @ExampleObject(name = "Missing field", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
                                       "message": "Validation failed",
                                       "data": { "name": "must not be blank" }
                                     }
-                                    """))),
+                                    """),
+                                    @ExampleObject(name = "A link in the name", value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "name": "can't contain a link or a web address" }
+                                    }
+                                    """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
                     description = "Missing or invalid bearer token"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
@@ -1174,7 +1192,7 @@ public class ShopController {
         // a bean-proxy hiccup can't break checkout.
         if (!t.replayed()) {
             try {
-                guestCheckoutNotifier.notifyPointsEarned(
+                guestCheckoutNotifier.notifyPointsEarned(r.merchantId(),
                         shop.name(), phone, r.pointsEarned(), r.walletBalanceAfter());
             } catch (RuntimeException e) {
                 log.warn("Failed to dispatch guest-checkout notification: {}", e.getMessage());

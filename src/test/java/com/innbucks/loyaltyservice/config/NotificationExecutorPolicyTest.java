@@ -107,6 +107,47 @@ class NotificationExecutorPolicyTest {
     }
 
     @Test
+    void voucherCodes_haveTheirOwnPool_thatDropsAndCountsOnItsOwnSeries() throws Exception {
+        // 2026-12-16: a flood of other notices filled the shared queue and dropped
+        // the next voucher's code with them. The code now has its own pool.
+        MeterRegistry registry = new SimpleMeterRegistry();
+        AsyncConfig config = new AsyncConfig(beanProvider(registry));
+        ThreadPoolTaskExecutor shared = (ThreadPoolTaskExecutor) config.notificationExecutor();
+        ThreadPoolTaskExecutor vouchers = (ThreadPoolTaskExecutor) config.voucherDeliveryExecutor();
+        springToShutDown.add(shared);
+        springToShutDown.add(vouchers);
+
+        Counter counter = registry.find("loyalty.notify.rejected").tag("executor", "voucher_delivery").counter();
+        assertThat(counter).as("registered at 0 at startup").isNotNull();
+        assertThat(counter.count()).isZero();
+        assertThat(vouchers.getThreadPoolExecutor().getRejectedExecutionHandler())
+                .isInstanceOf(DropAndCountPolicy.class);
+        assertThat(vouchers.getQueueCapacity()).isEqualTo(1000);
+        assertThat(vouchers.getMaxPoolSize()).isEqualTo(2);
+
+        // Saturate the SHARED pool: the voucher pool still takes and runs a task.
+        CountDownLatch release = new CountDownLatch(1);
+        for (int i = 0; i < 4 + 500 + 5; i++) {
+            shared.execute(() -> awaitQuietly(release));
+        }
+        CountDownLatch ran = new CountDownLatch(1);
+        vouchers.execute(ran::countDown);
+        assertThat(ran.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(counter.count()).isZero();
+        assertThat(registry.find("loyalty.notify.rejected").tag("executor", "notification").counter().count())
+                .isEqualTo(5.0);
+        release.countDown();
+
+        // ...and when itself full, it drops and counts on its own series, never throwing.
+        CountDownLatch hold = new CountDownLatch(1);
+        for (int i = 0; i < 2 + 1000 + 10; i++) {
+            assertThatCode(() -> vouchers.submit(() -> awaitQuietly(hold))).doesNotThrowAnyException();
+        }
+        assertThat(counter.count()).isGreaterThanOrEqualTo(9.0);
+        hold.countDown();
+    }
+
+    @Test
     void theExpirySweepsExecutor_keepsCallerRuns_soAStampedWarningIsNeverDropped() {
         AsyncConfig config = new AsyncConfig(beanProvider(new SimpleMeterRegistry()));
         Executor sweep = config.expiryWarningExecutor();

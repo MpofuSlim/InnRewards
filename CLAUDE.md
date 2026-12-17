@@ -527,14 +527,28 @@ ticket. Why: on 2026-12-08 loyalty's `RegistrationAssertionVerifier` lacked the
 future-`iat` rule user-service's verifier had, and no test noticed. "Change them
 together" in a comment is not a check; the contract is.
 
-- **The families (version 1) and their hashes** (SHA-256 of the file with every
+- **The families and their hashes** (SHA-256 of the file with every
   CR byte removed, so a CRLF checkout hashes the same):
 
-  | File | Cases | SHA-256 |
-  |---|---|---|
-  | `jwt-verification.json` | 22 tokens + 8 PEM shapes | `29d69d6b1ffe20abad9f624fe66ea2fbfc7cc3ccd3886a3716c26dd1920b0690` |
-  | `assertion-verifier.json` | 34 assertions + 8 PEM shapes, per profile | `42a46951a341619bf677dfd355e96054b0a5c2b705c7f294e2992e3e521e150a` |
-  | `sms-text-sanitizer.json` | 26 input → output | `14f01b4b7265ed8292655135a082cb7d782bb6f40313cd74a893785659a1644f` |
+  | File | Version | Cases | SHA-256 |
+  |---|---|---|---|
+  | `jwt-verification.json` | 2 (2026-12-17: one spelling) | 36 tokens + 8 PEM shapes | `4ca2b447ebaf3065f7789ab660ebf8712a93fef2d04da80a8d824e7081047a4c` |
+  | `assertion-verifier.json` | 1 | 34 assertions + 8 PEM shapes, per profile | `42a46951a341619bf677dfd355e96054b0a5c2b705c7f294e2992e3e521e150a` |
+  | `sms-text-sanitizer.json` | 1 | 26 input → output | `14f01b4b7265ed8292655135a082cb7d782bb6f40313cd74a893785659a1644f` |
+
+- **A token has one spelling (2026-12-17, `jwt-verification.json` version 2,
+  with ticketing-system's same change).** jjwt 0.13.0 accepted a valid token
+  with `~`, `=` or `+/` appended, or its last character spelled differently
+  (the unused low bits set), so one token had many spellings: a separate
+  denylist hash and a separate limiter bucket each. `JwtUtil.hasOneSpelling`
+  now refuses, before anything is parsed, anything over 8192 characters, not
+  three base64url segments (`[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`),
+  or not canonical, as the same clean "invalid token" (`MalformedJwtException`,
+  `isTokenValid` false). A null or empty token keeps its old path. No client
+  that sends the token it was given notices. The runner gained the token fields
+  `append` / `prepend`, `signatureTail` and `padClaimChars`, identical in every
+  copy. Deploy: loyalty-service alone, any order with ticketing; rollback is the
+  previous image.
 
 - **The runners in this repo:** `security/JwtFleetContractTest` (`JwtUtil`),
   `security/AssertionVerifierFleetContractTest` (`RegistrationAssertionVerifier`,

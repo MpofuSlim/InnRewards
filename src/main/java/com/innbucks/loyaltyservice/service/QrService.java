@@ -53,6 +53,16 @@ public class QrService {
         this.issuanceGuard = issuanceGuard;
     }
 
+    // QR limits (2026-12-17): the TTL cap, the live-QR cap per issuer and the
+    // consume-miss evidence budget. Setter-injected like the issuance guard, so a
+    // QrService built by hand in a unit test checks nothing.
+    private QrLimits qrLimits = QrLimits.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setQrLimits(QrLimits qrLimits) {
+        this.qrLimits = qrLimits;
+    }
+
     public QrService(QrTokenRepository qrs, TransactionService transactionService,
                      TransferService transferService, FraudService fraud,
                      UserService userService, MerchantAuthz merchantAuthz,
@@ -124,7 +134,14 @@ public class QrService {
         // unknown currency code must never be minted into a signed token.
         q.setCurrency(supportedCurrencies.requireSupported(
                 req.currency() != null ? req.currency() : cellCurrency));
-        int ttl = req.ttlSeconds() == null ? defaultTtl : Math.max(30, req.ttlSeconds());
+        // The configured default is never lowered; a requested TTL above the cap
+        // is lowered (enforced) or counted (watched) by QrLimits.
+        int ttl = req.ttlSeconds() == null ? defaultTtl : qrLimits.ttl(Math.max(30, req.ttlSeconds()));
+        // Who issued it (V83), and room under the issuer's live-QR cap: checked
+        // here, after every refusal above and before the row is written.
+        UUID issuer = issuerOf(req);
+        qrLimits.requireRoomForLive(issuer);
+        q.setIssuedBy(issuer);
         q.setExpiresAt(Instant.now().plusSeconds(ttl));
         q.setToken(CryptoSigner.randomToken(24));
         q.setSignature(signer.sign(payload(q)));
@@ -133,6 +150,20 @@ public class QrService {
                 q.getTenantId().toString(), q.getSourceType().name(),
                 q.getSourceId().toString(), q.getTransactionType().name(),
                 q.getExpiresAt());
+    }
+
+    /**
+     * Who is issuing, for {@code qr_tokens.issued_by} (V83) and the live-QR cap:
+     * the token's {@code userUuid}; for a customer's transfer QR whose token
+     * carries none (a loyalty session), the sender's loyalty account, which issue
+     * has just proved is the caller's own. Null otherwise (not capped).
+     */
+    private static UUID issuerOf(Dtos.QrIssueRequest req) {
+        UUID userId = CallerDetails.currentUserId();
+        if (userId != null) {
+            return userId;
+        }
+        return req.sourceType() == QrToken.SourceType.USER ? req.sourceId() : null;
     }
 
     /**
@@ -274,6 +305,13 @@ public class QrService {
                     : consumeTransaction.execute(status -> consumeInTransaction(tenantId, req, evidence));
         } finally {
             for (Evidence e : evidence) {
+                // An unknown token's row (QR_NOT_FOUND) is written at most
+                // miss-evidence-per-hour times an hour per caller (2026-12-17):
+                // a 192-bit token cannot be guessed, so a stream of misses is only
+                // rows. The answer is the same 404 either way.
+                if (e.reason() == FraudAttempt.Reason.QR_NOT_FOUND && !qrLimits.recordMissEvidence()) {
+                    continue;
+                }
                 try {
                     fraud.record(e.tenantId(), e.userId(), e.merchantId(), null, e.reason(), e.detail(),
                             null, null);

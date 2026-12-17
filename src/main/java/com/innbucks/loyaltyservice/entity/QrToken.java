@@ -76,5 +76,11 @@ public class QrToken {
     @Column(name = "points_awarded", precision = 19, scale = 4)
     private BigDecimal pointsAwarded;
 
+    /** V83: who issued it (the token's userUuid; for a customer's transfer QR
+     *  without one, the sender's loyalty account). Null on pre-V83 rows. What the
+     *  live-QR cap counts per issuer ({@code QrLimits}). */
+    @Column(name = "issued_by")
+    private UUID issuedBy;
+
     public enum SourceType { MERCHANT, USER }
 }

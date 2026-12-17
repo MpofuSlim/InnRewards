@@ -25,6 +25,25 @@ public interface QrTokenRepository extends JpaRepository<QrToken, UUID> {
 
     Optional<QrToken> findByToken(String token);
 
+    /**
+     * Transaction-scoped advisory lock on one issuer's live QR codes (V83,
+     * 2026-12-17), taken before {@link #countLiveIssuedBy} when the live-QR cap is
+     * ENFORCED, so a burst of issues cannot each see room ("a new count of one
+     * actor's writes takes that actor's advisory lock before it sums", FC-84).
+     * Nothing else takes it.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('qr-issuer:' || :issuer, 0))",
+            nativeQuery = true)
+    Integer lockIssuer(@Param("issuer") String issuer);
+
+    /** One issuer's QR codes that are unused and unexpired at {@code now} (V83's partial index). */
+    @Query("SELECT count(q) FROM QrToken q WHERE q.issuedBy = :issuer AND q.usedAt IS NULL AND q.expiresAt > :now")
+    long countLiveIssuedBy(@Param("issuer") UUID issuer, @Param("now") Instant now);
+
+    /** When the first of one issuer's live QR codes expires, or null when it has none. */
+    @Query("SELECT min(q.expiresAt) FROM QrToken q WHERE q.issuedBy = :issuer AND q.usedAt IS NULL AND q.expiresAt > :now")
+    Instant firstLiveExpiryIssuedBy(@Param("issuer") UUID issuer, @Param("now") Instant now);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT q FROM QrToken q WHERE q.token = :token")
     Optional<QrToken> lockByToken(@Param("token") String token);

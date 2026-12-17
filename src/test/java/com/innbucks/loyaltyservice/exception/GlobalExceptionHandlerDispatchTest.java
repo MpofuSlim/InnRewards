@@ -72,6 +72,12 @@ class GlobalExceptionHandlerDispatchTest {
             throw new VoucherAttemptsLockedException(1800);
         }
 
+        @GetMapping("/probe/lookup-limit")
+        String lookupLimit() {
+            throw new TooManyRequestsException(TooManyRequestsException.LOOKUP_LIMIT_EXCEEDED,
+                    TooManyRequestsException.LOOKUP_LIMIT_MESSAGE, 1740);
+        }
+
         @GetMapping("/probe/unknown-voucher")
         String unknownVoucher() {
             throw VoucherCodeGuessException.unknownCode();
@@ -214,6 +220,20 @@ class GlobalExceptionHandlerDispatchTest {
                 .andExpect(jsonPath("$.code").value("VOUCHER_ATTEMPTS_LOCKED"))
                 .andExpect(jsonPath("$.message").value(VoucherAttemptsLockedException.MESSAGE))
                 .andExpect(jsonPath("$.data.retryAfterSeconds").value(1800));
+    }
+
+    @Test
+    void aPerCallerLimit_is429_withRetryAfter_noStore_andTheSecondsInTheBody() throws Exception {
+        // 2026-12-17: picked over the LoyaltyException handler, which would drop
+        // the header and the data.
+        mvc.perform(get("/probe/lookup-limit"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "1740"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value("LOOKUP_LIMIT_EXCEEDED"))
+                .andExpect(jsonPath("$.message")
+                        .value("Too many customer lookups from this account. Please try again later."))
+                .andExpect(jsonPath("$.data.retryAfterSeconds").value(1740));
     }
 
     @Test

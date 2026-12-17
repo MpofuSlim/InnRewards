@@ -1497,7 +1497,10 @@ public class Dtos {
             String currency,
             @Schema(example = "300", nullable = true, description = "Token TTL in seconds. Defaults to the cell's "
                     + "`loyalty.qr.ttl-seconds` (300, 5 minutes). A value under 30 is raised to 30, never refused. "
-                    + "No maximum is enforced; keep it short, since a merchant QR can be scanned until it expires.")
+                    + "Above `loyalty.qr-limits.max-ttl-seconds` (900, 15 minutes) it is lowered to 900, never refused: "
+                    + "always for a customer's transfer QR, and for a staff-issued QR only when the host enforces the "
+                    + "till limits (watch mode by default, which lowers nothing). Keep it short, since a merchant QR "
+                    + "can be scanned until it expires.")
             Integer ttlSeconds
     ) {}
 

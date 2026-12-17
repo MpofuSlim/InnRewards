@@ -53,6 +53,16 @@ public class ShopController {
     private final com.innbucks.loyaltyservice.security.MerchantAuthz merchantAuthz;
     private final TillPresence tillPresence;
 
+    // Per-caller lookup budget (2026-12-17). Setter-injected so a controller built
+    // by hand in a unit test keeps working with no budget.
+    private com.innbucks.loyaltyservice.service.LookupBudget lookupBudget =
+            com.innbucks.loyaltyservice.service.LookupBudget.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setLookupBudget(com.innbucks.loyaltyservice.service.LookupBudget lookupBudget) {
+        this.lookupBudget = lookupBudget;
+    }
+
     /** Without the presence code wiring: the phone form only, as before 2026-12-09. */
     public ShopController(ShopService shops, TenantContext tenantContext, ShopCheckoutService shopCheckout,
                           com.innbucks.loyaltyservice.integration.GuestCheckoutNotifier guestCheckoutNotifier,
@@ -835,16 +845,28 @@ public class ShopController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "429",
                     description = "Too many wrong presence codes from this till or at this shop: presence codes "
-                            + "are locked there for a while (the phone form still works while presence is off)",
+                            + "are locked there for a while (the phone form still works while presence is off). "
+                            + "Or, ONLY when the host enforces it (a POS key's budget ships in watch mode, which "
+                            + "refuses nothing; a person's token is enforced): this caller has looked up more "
+                            + "phones than its hourly or daily budget allows (LOOKUP_LIMIT_EXCEEDED, phone form "
+                            + "only; `Retry-After` says when the window ends).",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Presence codes locked", value = """
+                            examples = {
+                                    @ExampleObject(name = "Presence codes locked", value = """
                                     {
                                       "code": "PRESENCE_ATTEMPTS_LOCKED",
                                       "message": "Too many incorrect presence codes were tried. Please wait and try again later.",
                                       "data": { "retryAfterSeconds": 1800 }
                                     }
-                                    """))),
+                                    """),
+                                    @ExampleObject(name = "Lookup budget used up (only when enforced)", value = """
+                                    {
+                                      "code": "LOOKUP_LIMIT_EXCEEDED",
+                                      "message": "Too many customer lookups from this account. Please try again later.",
+                                      "data": { "retryAfterSeconds": 1740 }
+                                    }
+                                    """)})),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "503",
                     description = "A presence code was sent and could not be checked (Redis unavailable)",
@@ -885,6 +907,10 @@ public class ShopController {
             phone = tillPresence.lookup(tenantId, req.presenceCode(), TillPresence.shop(shopId));
         } else {
             tillPresence.phoneForm(com.innbucks.loyaltyservice.config.LoyaltyMetrics.TILL_BALANCE_LOOKUP);
+            // A typed phone is a lookup someone could repeat across every number
+            // (2026-12-17): spent per caller. A presence code proves the customer
+            // is there, so it spends nothing.
+            lookupBudget.spend(com.innbucks.loyaltyservice.service.LookupBudget.Lookup.BALANCE_LOOKUP);
             phone = req.phoneNumber();
         }
         Dtos.TillBalanceResponse data = tillBalance.lookup(tenantId, shop.merchantId(), phone);

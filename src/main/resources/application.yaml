@@ -456,6 +456,44 @@ loyalty:
     recipient-budget: ${LOYALTY_MESSAGES_RECIPIENT_BUDGET:20}
     merchant-budget: ${LOYALTY_MESSAGES_MERCHANT_BUDGET:10000}
     window: ${LOYALTY_MESSAGES_BUDGET_WINDOW:24h}
+  lookups:
+    # A per-CALLER budget on the reads that look a customer up by phone number
+    # (2026-12-17, LookupBudget): the till balance lookup (phone form), the
+    # vouchers-by-phone list, the two reports by phone and the support search.
+    # Two FIXED windows per caller (an hour and a day, from the first lookup),
+    # counted in Redis by one Lua call that sets each key's TTL. Mode off | watch
+    # | enforce: watch counts loyalty.lookup.limit{outcome=would_refuse} and lets
+    # the lookup through; enforce answers 429 LOOKUP_LIMIT_EXCEEDED with
+    # Retry-After. Redis unavailable: allowed, counted on
+    # loyalty.lookup.budget_unavailable{caller}. 0 = that window off.
+    # POS API keys (tills, partners): watch until a guide update enforces it.
+    pos-key-mode: ${LOYALTY_LOOKUPS_POS_KEY_MODE:watch}
+    pos-key-per-hour: ${LOYALTY_LOOKUPS_POS_KEY_PER_HOUR:3000}
+    pos-key-per-day: ${LOYALTY_LOOKUPS_POS_KEY_PER_DAY:30000}
+    # Every other staff token (Foundry portal people, cashiers signed in as people).
+    staff-mode: ${LOYALTY_LOOKUPS_STAFF_MODE:enforce}
+    staff-per-hour: ${LOYALTY_LOOKUPS_STAFF_PER_HOUR:300}
+    staff-per-day: ${LOYALTY_LOOKUPS_STAFF_PER_DAY:2000}
+    # Support agents (the bank's support portal, a partner): watch.
+    support-mode: ${LOYALTY_LOOKUPS_SUPPORT_MODE:watch}
+    support-per-hour: ${LOYALTY_LOOKUPS_SUPPORT_PER_HOUR:300}
+    support-per-day: ${LOYALTY_LOOKUPS_SUPPORT_PER_DAY:2000}
+  qr-limits:
+    # Bounds on QR codes (2026-12-17, QrLimits). till-mode covers every issuer
+    # that is not a plain customer (a till's supervisor issues merchant QRs: POS
+    # guide v2.6), watch until a guide update; customer-mode covers a customer's
+    # transfer QR (the Super app). Metric loyalty.qr.limit{check,caller,outcome}.
+    till-mode: ${LOYALTY_QR_TILL_LIMITS:watch}
+    customer-mode: ${LOYALTY_QR_CUSTOMER_LIMITS:enforce}
+    # A requested ttlSeconds above this is lowered to it (enforced), never
+    # refused. The default TTL (loyalty.qr.ttl-seconds) is never lowered. >= 30.
+    max-ttl-seconds: ${LOYALTY_QR_MAX_TTL_SECONDS:900}
+    # Unused, unexpired QR codes per issuer (V83 issued_by). Enforced: 429
+    # QR_LIMIT_REACHED. 0 = no cap.
+    max-live-per-issuer: ${LOYALTY_QR_MAX_LIVE_PER_ISSUER:50}
+    # QR_NOT_FOUND fraud rows one caller's unknown-token consumes may write per
+    # hour (Redis; unavailable = written). Same 404 either way. 0 = no cap.
+    miss-evidence-per-hour: ${LOYALTY_QR_MISS_EVIDENCE_PER_HOUR:20}
   issuance:
     # Issuance limits (2026-12-16): ceilings and budgets on every earn through
     # the rules engine (IssuanceGuard, run in TransactionService.post before the

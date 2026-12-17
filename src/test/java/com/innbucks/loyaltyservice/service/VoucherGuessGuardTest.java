@@ -375,6 +375,58 @@ class VoucherGuessGuardTest {
         assertThat(guard(noRedis).callerIdentity()).contains(new VoucherGuessGuard.Identity("staff", id.toString()));
     }
 
+    // ------------------------------------------------------------ POS keys (2026-12-17)
+
+    private static void signInAsPosKey(UUID keyId, UUID shopId) {
+        var auth = new UsernamePasswordAuthenticationToken(CallerDetails.POS_KEY_SUBJECT_PREFIX + keyId, null,
+                List.of(new SimpleGrantedAuthority("ROLE_SHOP_USER")));
+        auth.setDetails(new CallerDetails(UUID.randomUUID(), shopId, null, keyId, null, false));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
+    @Test
+    void aPosKey_isKeyedOnTheKeyAndTheShopItsTokenNames() {
+        UUID key = UUID.randomUUID();
+        UUID shop = UUID.randomUUID();
+        signInAsPosKey(key, shop);
+        assertThat(guard(noRedis).callerIdentity())
+                .contains(new VoucherGuessGuard.Identity("staff", key + ":shop:" + shop));
+    }
+
+    @Test
+    void oneTillsMisses_onAMerchantWideKey_neverLockAnotherShopOfThatKey() {
+        // Before: a merchant-wide key was ONE identity for the whole chain, so five
+        // junk codes from one till locked redemption at every shop for 30 minutes.
+        UUID key = UUID.randomUUID();
+        UUID shopA = UUID.randomUUID();
+        UUID shopB = UUID.randomUUID();
+        VoucherGuessGuard g = guard(noRedis);
+        signInAsPosKey(key, shopA);
+        VoucherGuessGuard.Identity tillA = g.callerIdentity().orElseThrow();
+        for (int i = 0; i < 5; i++) {
+            missOnce(g, tillA);
+        }
+        assertThatThrownBy(() -> g.admit(tillA)).isInstanceOf(VoucherAttemptsLockedException.class);
+        signInAsPosKey(key, shopB);
+        VoucherGuessGuard.Identity tillB = g.callerIdentity().orElseThrow();
+        assertThat(tillB).isNotEqualTo(tillA);
+        tryOnce(g, tillB);
+    }
+
+    @Test
+    void aPosKeyTokenNamingNoShop_isKeyedOnTheKeyAlone_asBefore() {
+        UUID key = UUID.randomUUID();
+        signInAsPosKey(key, null);
+        assertThat(guard(noRedis).callerIdentity()).contains(new VoucherGuessGuard.Identity("staff", key.toString()));
+    }
+
+    @Test
+    void aPersonSignedInAsACashier_staysKeyedOnTheirAccountAlone() {
+        UUID id = UUID.randomUUID();
+        signIn(new CallerDetails(UUID.randomUUID(), UUID.randomUUID(), null, id), "ROLE_SHOP_USER");
+        assertThat(guard(noRedis).callerIdentity()).contains(new VoucherGuessGuard.Identity("staff", id.toString()));
+    }
+
     @Test
     void aCustomerWhoIsAlsoStaff_isKeyedAsStaff() {
         UUID id = UUID.randomUUID();

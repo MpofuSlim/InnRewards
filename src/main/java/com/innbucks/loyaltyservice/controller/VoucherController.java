@@ -52,6 +52,16 @@ public class VoucherController {
     private final com.innbucks.loyaltyservice.service.EligibilityDeferral eligibilityDeferral;
     private final com.innbucks.loyaltyservice.security.VoucherCodeVisibility codeVisibility;
 
+    // Per-caller lookup budget (2026-12-17). Setter-injected so a controller built
+    // by hand in a unit test keeps working with no budget.
+    private com.innbucks.loyaltyservice.service.LookupBudget lookupBudget =
+            com.innbucks.loyaltyservice.service.LookupBudget.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setLookupBudget(com.innbucks.loyaltyservice.service.LookupBudget lookupBudget) {
+        this.lookupBudget = lookupBudget;
+    }
+
     public VoucherController(VoucherService voucherService,
                              TenantContext tenantContext,
                              VoucherGuessGuard guessGuard,
@@ -1220,6 +1230,23 @@ public class VoucherController {
                                     }
                                     """)
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "This staff or till caller has looked up more phones than its hourly or daily "
+                            + "budget allows. ONLY when the host enforces it: a POS key's budget ships in watch "
+                            + "mode (refuses nothing); a person's staff token is enforced. A customer reading "
+                            + "their own phone is never counted. `Retry-After` says when the window ends.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            examples = @ExampleObject(name = "Lookup budget used up", value = """
+                                    {
+                                      "code": "LOOKUP_LIMIT_EXCEEDED",
+                                      "message": "Too many customer lookups from this account. Please try again later.",
+                                      "data": { "retryAfterSeconds": 1740 }
+                                    }
+                                    """)
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('CUSTOMER','SHOP_USER','SHOP_ADMIN','MERCHANT_ADMIN','SUPER_ADMIN')")
@@ -1236,6 +1263,9 @@ public class VoucherController {
         // TransferService). Staff roles bypass this owner check for support /
         // ops, but stay bounded to their tenant by the scoped query above.
         PhoneVoucherView view = requireCallerMayListPhoneVouchers(phoneNumber);
+        // Gate 2b — the per-caller lookup budget (2026-12-17). A customer reads
+        // only their own phone and is not counted; staff and tills are.
+        lookupBudget.spend(com.innbucks.loyaltyservice.service.LookupBudget.Lookup.VOUCHERS_BY_PHONE);
         Page<Dtos.VoucherResponse> page = voucherService.activeForPhone(tenantId, phoneNumber, pageable);
         // Gate 3 — the CODE. A cashier sees that a customer holds a voucher, its
         // value and its expiry, never the code that spends it. The code is a

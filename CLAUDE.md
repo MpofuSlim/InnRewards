@@ -1546,6 +1546,150 @@ its canonical constructor carries `@ConstructorBinding`; it silently keeps its
 defaults, with no error. `LoyaltyProperties.Adjustment` gained one with its
 back-compat constructor (pinned by `MessageLimitsBindingTest`).
 
+## Lookups, QR codes and guess locks are bounded per caller (2026-12-17)
+
+**One caller can no longer test phone numbers at the gateway's full rate, keep
+any number of QR codes live, or lock a whole chain's voucher redemption with
+one till's junk codes.** Bot-abuse batch 3, no ticket (owner: these batches run
+without tickets). Owner decision (2026-12-16): staging first, and **nothing may
+change for partners** (GAAP's till on POS guide v2.6, the partner voucher API /
+MWOS, the bank's support portal): every limit a partner could meet ships in
+WATCH mode (counted, refuses nothing) with a per-host switch; only our own apps
+(Super app customer tokens, Foundry portal staff tokens) are enforced by default.
+
+- **L3a, a lookup budget per caller** (`service/LookupBudget`,
+  `config/LookupLimitProperties`, `loyalty.lookups.*`). The gateway allows one
+  token 50 requests a second, about 4.3 million phone numbers a day.
+  - **Which reads:** the till's `POST /loyalty/shops/{shopId}/balance-lookup`
+    (the PHONE form only: a presence code proves the customer is there),
+    `GET /loyalty/vouchers/users/by-phone/{phoneNumber}/active` (after the
+    owner check), `GET /loyalty/reports/user/phone/{phone}`,
+    `GET /loyalty/reports/points/user/phone/{phone}` and
+    `POST /loyalty/support/customers/lookup`. A new by-phone lookup calls
+    `lookupBudget.spend(...)` (or `spendSupport`) before it reads the phone,
+    and goes in `LookupBudget.Lookup` and `LookupBudgetWiringTest`.
+  - **Who, from the verified token only:** a POS key (`CallerDetails.isPosApiKey`,
+    keyed by the KEY id: a merchant-wide key is one budget for its chain), a
+    support agent (keyed by `SupportAgent.uuid`), any other non-customer token
+    (`staff`: keyed by `userUuid`, else the subject; a cashier signed in as a
+    person is staff). A plain customer reads only their own phone and is never
+    counted.
+  - **Two FIXED windows per caller** (an hour and a day, each from the first
+    lookup in it), counted by `service/FixedWindowCounter`: ONE Lua script INCRs
+    every key and gives it its TTL in the same call (re-set on a key found
+    without one). Every call counts, a refused one included (a fixed window
+    still ends on time). Keys `loyalty:lookup:budget:<caller>:<sha256(id)>:h|d`.
+  - **Defaults:** POS key `watch`, 3000 an hour / 30000 a day (a merchant-wide
+    key serving 50 tills that each look a customer up every minute);
+    support `watch`, 300 / 2000 (every support token comes through the bank's
+    portal, a partner surface); staff `enforce`, 300 / 2000 (one lookup every
+    12 s for a whole hour, four a minute for a working day: far above a person,
+    far below a script). 0 = that window off. Env:
+    `LOYALTY_LOOKUPS_{POS_KEY,STAFF,SUPPORT}_MODE` / `_PER_HOUR` / `_PER_DAY`.
+  - **Refusal (enforced only):** `429 LOOKUP_LIMIT_EXCEEDED` "Too many customer
+    lookups from this account. Please try again later." with `Retry-After`,
+    `Cache-Control: no-store` and `data.retryAfterSeconds` (when the later of the
+    windows it is over ends); on the support surface the same with its lowercase
+    style, `lookup_limit_exceeded`. Before the lookup runs. `TooManyRequestsException`,
+    its own `GlobalExceptionHandler` method.
+  - **Redis unavailable: the lookup goes on** (fail open: a lookup is not a
+    safety key) and `loyalty.lookup.budget_unavailable{caller}` counts it.
+  - **Not covered, stated:** `POST /loyalty/redeem` by `assigneePhone` and the
+    guest checkout still answer per-phone (404 / USER_*), they are writes a till
+    needs; the staging-only `/loyalty/public/customers/{phone}/**` (off in
+    production); the by-id reports (a UUID cannot be enumerated).
+- **L3b, QR caps** (`service/QrLimits`, `config/QrLimitProperties`,
+  `loyalty.qr-limits.*`). Two caller kinds: TILL (every issuer that is not a
+  plain customer: a till's supervisor issues merchant QRs, POS guide v2.6) is
+  `watch` by default (`LOYALTY_QR_TILL_LIMITS`); CUSTOMER (a Super app transfer
+  QR) is `enforce` (`LOYALTY_QR_CUSTOMER_LIMITS`).
+  - **TTL cap** (`max-ttl-seconds`, `LOYALTY_QR_MAX_TTL_SECONDS`, 900, at least
+    30): a requested `ttlSeconds` above it is lowered to it when enforced, and
+    counted `would_clamp` when watched. Never refused: the answer's shape is
+    the same, only `expiresAt` is earlier. The configured default
+    (`loyalty.qr.ttl-seconds`, 300) is never lowered.
+  - **Live-QR cap** (`max-live-per-issuer`, `LOYALTY_QR_MAX_LIVE_PER_ISSUER`, 50;
+    0 = off): unused, unexpired QR codes per issuer. **V83** adds
+    `qr_tokens.issued_by` (the token's `userUuid`; for a transfer QR whose token
+    carries none, the sender's loyalty account; NULL on older rows, which are
+    not counted) and the partial index `idx_qr_issued_by_live (issued_by,
+    expires_at) WHERE used_at IS NULL`. Enforced: counted under a transaction
+    advisory lock `qr-issuer:<id>` (taken only when enforced, so a till's issues
+    never queue on it in watch mode), refused `429 QR_LIMIT_REACHED` "You have
+    too many QR codes waiting to be scanned. Use one or let it expire, then try
+    again." with `Retry-After` = when the first of them expires, before the row
+    is written. Watched: counted `would_refuse`, no lock.
+  - **Consume misses** (`miss-evidence-per-hour`, `LOYALTY_QR_MISS_EVIDENCE_PER_HOUR`,
+    20; 0 = no cap): a consume of an unknown token writes its QR_NOT_FOUND
+    fraud row at most 20 times an hour per caller (account, else proven phone,
+    else subject; Redis fixed window). Past it the SAME 404 is answered and no
+    row is written. Redis unavailable: written, as before. A 192-bit token
+    cannot be guessed, so a stream of misses is only rows. Counted on
+    `loyalty.qr.consume_miss{outcome=recorded|not_recorded|unchecked}`.
+- **L3c, the guess lock is per key AND shop for a POS key**
+  (`VoucherGuessGuard.callerIdentity`). A POS key's token names the KEY as its
+  `userUuid`, and a merchant-wide key serves a whole chain: five junk codes in a
+  minute from ONE till locked voucher redemption at EVERY shop on that key for
+  30 minutes, a denial of service on a partner by anyone with one till's
+  access. A POS key token naming a shop is now `staff:<key id>:shop:<shop id>`;
+  one naming none keeps `staff:<key id>`. People (cashiers, admins) and
+  customers keep their identities. It only narrows a lock: nobody gets a new
+  refusal. Manual unlock (runbook): `printf 'staff:<key id>:shop:<shop id>' |
+  sha256sum | cut -c1-32`. Locks taken under the old key-only identity end on
+  their own within 30 minutes of the deploy.
+- **L3d:** `VoucherService.baseAt`'s `BigDecimal.ZERO.setScale(4)` names
+  `RoundingMode.UNNECESSARY` (exact), like its neighbours (Qodana).
+  `SetScaleRoundingModeTest` fails on any `setScale(n)` in main code without a
+  rounding mode (it throws `ArithmeticException` the first time a value needs
+  rounding).
+- **Metrics** (every series registered at 0):
+  - `loyalty.lookup.limit{caller=pos_key|staff|support, lookup=balance_lookup|vouchers_by_phone|report_user_by_phone|report_points_by_phone|support_customer_lookup, outcome=would_refuse|refused}`
+    (Prometheus `loyalty_lookup_limit_total`; only the caller/lookup pairs
+    that can happen);
+  - `loyalty.lookup.budget_unavailable{caller}` (`loyalty_lookup_budget_unavailable_total`);
+  - `loyalty.qr.limit{check=ttl|live, caller=till|customer, outcome=would_clamp|clamped|would_refuse|refused}`
+    (`loyalty_qr_limit_total`);
+  - `loyalty.qr.consume_miss{outcome}` (`loyalty_qr_consume_miss_total`).
+  - Before enforcing a partner-facing mode on a host, read its `would_refuse`
+    / `would_clamp` there. A WARN names the check, caller kind and a ref (never a
+    phone), at most once an hour per check and subject (`LimitBreaches`).
+
+**Rules not to break:** a lookup budget, a QR cap or a guess identity is read
+from the verified token, never a request field; every Redis key gets its TTL in
+the same script, and the budgets fail OPEN; a limit a till, the partner API or
+the support portal could meet ships in watch mode and is enforced only with a
+guide update; the live-QR cap's lock is taken only when enforced; a POS key's
+guess identity keeps its shop; `setScale` always names its rounding mode.
+
+**What production sees:** tills, the partner voucher API and the support portal:
+nothing (watch mode; `PosGuideV26ShapeTest` and `PosGuideV26ContractIT` pass
+unchanged). One till's junk voucher codes now lock only that shop, never the
+key's other shops. The Foundry portal: `429 LOOKUP_LIMIT_EXCEEDED` past 300
+by-phone lookups an hour or 2000 a day per account (balance lookup, vouchers by
+phone, both reports by phone). The Super app: a transfer QR asked for with a
+`ttlSeconds` above 900 expires at 900; a 51st live transfer QR is `429
+QR_LIMIT_REACHED`. Fewer QR_NOT_FOUND fraud rows from a caller flooding consumes.
+Swagger documents each 429 (named examples, the partner-facing ones marked
+"only when enforced"). No gateway change; no cell key needed.
+
+**Deploy:** loyalty-service alone. **V83** adds one nullable column and one
+partial index on `qr_tokens` (a brief SHARE lock: QR issue and consume wait,
+none fails; the table is small and purged by retention). **Rollback:** a clean
+`set image`; the old image ignores `issued_by`, and the Redis keys expire within
+a day. Without a rollback: `LOYALTY_LOOKUPS_STAFF_MODE=watch` (or `off`) and
+`LOYALTY_QR_CUSTOMER_LIMITS=watch` stop every new refusal.
+
+Pinned by `LookupBudgetTest` (kinds, keys, modes, refusal, fail open, series at
+0), `LookupBudgetWiringTest` (the five reads spend it, the till's writes do not),
+`FixedWindowCounterRedisIT` (the script on real Redis: TTLs, a stray key healed,
+a burst of 50 lets exactly 20 through), `QrLimitsTest` (TTL, live cap, miss
+budget, and the QrService wiring: issuer stamped, refused before the save, the
+same 404 with no row), `QrLiveCapPostgresIT` (the count, V83's index by EXPLAIN,
+the 51st refused), `VoucherGuessGuardTest` (the POS key and shop identity, one
+till's lock not blocking another shop), `LookupAndQrLimitsBindingTest` (the keys
+bind through the real binder, the yaml names each), `GlobalExceptionHandlerDispatchTest`
+and `SetScaleRoundingModeTest`.
+
 ## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
 
 Four findings from the 2026-12-08 security review, each checked against master
@@ -4380,7 +4524,9 @@ wired into `VoucherController.redeem` and `.markViewed` through
   `phoneNumber` claim (else `userUuid`); staff by their ACCOUNT (`userUuid`,
   else the subject) — even when a staff token carries a phone, and a
   CUSTOMER+staff account counts as staff. One cashier's lock never blocks
-  another till (owner decision: same rule per cashier). Body fields
+  another till (owner decision: same rule per cashier). A POS key's token is
+  keyed on the key AND its token's shop since 2026-12-17 (`staff:<key>:shop:<shop>`),
+  so one till's misses never lock the key's other shops. Body fields
   (`userId`, `deviceFingerprint`, `ipAddress`) and `X-Tenant-Id` are all
   caller-chosen, so keying on any of them lets an attacker rotate past the lock
   or aim it at someone else. Pinned by `VoucherRedeemLockoutTest.theBodyCannotSteerTheKey`.

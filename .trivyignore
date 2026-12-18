@@ -31,3 +31,13 @@
 # Replace with a 'busybox>=1.37.0-r33' floor in the Dockerfile as soon as
 # 3.24 ships it. Review by 2026-12-31.
 CVE-2026-38754
+
+# @mpofuslim — CVE-2026-124747 (HIGH), busybox: heap buffer overflow in
+# wget's FTP resume. Fixed in 1.37.0-r35, which Alpine 3.24-stable does not
+# carry yet (apk policy on eclipse-temurin:25-jre-alpine and 21-jre-alpine,
+# Alpine 3.24.4, 2026-12-18: r31 and r32 only), so no floor can be met. The
+# image uses wget only for its HEALTHCHECK, plain HTTP to localhost; nothing
+# in it fetches over FTP or from an outside address. Failed the Release Trivy
+# gate on 2026-12-18. Replace with a 'busybox>=1.37.0-r35' floor in the
+# Dockerfile as soon as 3.24 ships it. Review by 2026-12-31.
+CVE-2026-124747

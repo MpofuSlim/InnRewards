@@ -91,6 +91,11 @@ class PartnerVoucherCodeReportsTest {
     void setUp() {
         when(vouchers.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(partnerVoucher, ordinaryVoucher)));
+        // The CSV export reads through the keyset exportPage (2026-12-17): the
+        // first page (offset 0) holds both; the row-cap probe finds nothing.
+        when(vouchers.exportPage(any(), any(), any(), org.mockito.ArgumentMatchers.eq(0),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(partnerVoucher, ordinaryVoucher));
         when(vouchers.findById(partnerVoucher.getId())).thenReturn(Optional.of(partnerVoucher));
         when(vouchers.findById(ordinaryVoucher.getId())).thenReturn(Optional.of(ordinaryVoucher));
     }

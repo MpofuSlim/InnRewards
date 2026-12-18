@@ -6,7 +6,10 @@ spring:
       - org.springframework.boot.data.redis.autoconfigure.RedisAutoConfiguration
       - org.springframework.boot.data.redis.autoconfigure.RedisRepositoriesAutoConfiguration
   datasource:
-    url: jdbc:tc:postgresql:16-alpine:///loyalty_test
+    # TC_DAEMON keeps the container up when every connection closes:
+    # FlywayLockTimeoutConfig soft-evicts the pool after migrating, and without
+    # it the next connection would start a fresh, empty database.
+    url: jdbc:tc:postgresql:16-alpine:///loyalty_test?TC_DAEMON=true
     driver-class-name: org.testcontainers.jdbc.ContainerDatabaseDriver
   jpa:
     hibernate:

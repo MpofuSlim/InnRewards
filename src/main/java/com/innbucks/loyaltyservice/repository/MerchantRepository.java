@@ -31,6 +31,10 @@ public interface MerchantRepository extends JpaRepository<Merchant, UUID> {
     // created (TenantContext). Index-backed by idx_merchant_organization.
     boolean existsByTenantIdAndOrganizationId(UUID tenantId, UUID organizationId);
 
+    // Merchants one organization owns, in any tenant: the create cap
+    // (MerchantService, 2026-12-17). Index-backed by idx_merchant_organization.
+    long countByOrganizationId(UUID organizationId);
+
     // Tenant membership for SHOP STAFF: a SHOP_ADMIN / SHOP_USER whose token's
     // merchantId names a merchant of this program works in it (TenantContext).
     // A primary-key probe; deliberately never cached.

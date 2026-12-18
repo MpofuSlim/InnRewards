@@ -33,4 +33,26 @@ public class VoucherReportQueriesImpl implements VoucherReportQueries {
         }
         return em.createQuery(cq).getResultList();
     }
+
+    @Override
+    public List<Voucher> exportPage(Specification<Voucher> spec, java.time.Instant beforeIssuedAt,
+                                    java.util.UUID beforeId, int offset, int limit) {
+        CriteriaBuilder cb = em.getCriteriaBuilder();
+        CriteriaQuery<Voucher> cq = cb.createQuery(Voucher.class);
+        Root<Voucher> v = cq.from(Voucher.class);
+        java.util.List<Predicate> where = new java.util.ArrayList<>();
+        Predicate filter = spec == null ? null : spec.toPredicate(v, cq, cb);
+        if (filter != null) {
+            where.add(filter);
+        }
+        if (beforeIssuedAt != null && beforeId != null) {
+            where.add(cb.or(
+                    cb.lessThan(v.<java.time.Instant>get("issuedAt"), beforeIssuedAt),
+                    cb.and(cb.equal(v.get("issuedAt"), beforeIssuedAt),
+                            cb.lessThan(v.<java.util.UUID>get("id"), beforeId))));
+        }
+        cq.select(v).where(where.toArray(Predicate[]::new))
+                .orderBy(cb.desc(v.get("issuedAt")), cb.desc(v.get("id")));
+        return em.createQuery(cq).setFirstResult(offset).setMaxResults(limit).getResultList();
+    }
 }

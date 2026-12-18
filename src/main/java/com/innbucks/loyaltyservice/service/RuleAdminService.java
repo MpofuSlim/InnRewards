@@ -50,6 +50,84 @@ public class RuleAdminService {
         this.issuanceGuard = issuanceGuard;
     }
 
+    // Create caps (2026-12-17, "Outage risks are bounded" in CLAUDE.md).
+    // Setter-injected so a RuleAdminService built by hand keeps the defaults and
+    // counts nothing.
+    private com.innbucks.loyaltyservice.config.CapacityProperties capacity =
+            com.innbucks.loyaltyservice.config.CapacityProperties.defaults();
+    private com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setCapacity(com.innbucks.loyaltyservice.config.CapacityProperties capacity) {
+        this.capacity = capacity;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMetrics(com.innbucks.loyaltyservice.config.LoyaltyMetrics metrics) {
+        this.metrics = metrics;
+    }
+
+    public static final String RULE_LIMIT_REACHED = "RULE_LIMIT_REACHED";
+    public static final String CAMPAIGN_LIMIT_REACHED = "CAMPAIGN_LIMIT_REACHED";
+
+    /**
+     * At most {@code max-active-rules} ACTIVE rules per (tenant, merchant or
+     * tenant-wide, transaction type): {@code 409 RULE_LIMIT_REACHED} past it.
+     * Only a new create is refused; existing rows never are. SUPER_ADMIN is
+     * exempt (the earn path reads a bounded number whatever is stored). A soft
+     * cap: two creates at the same instant can each see room, by one.
+     */
+    private void requireRoomForRule(UUID tenantId, UUID merchantId, com.innbucks.loyaltyservice.entity.TransactionType type) {
+        if (type == null || com.innbucks.loyaltyservice.security.CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+            return;
+        }
+        long active = merchantId == null
+                ? rules.countByTenantIdAndMerchantIdIsNullAndTransactionTypeAndActiveTrue(tenantId, type)
+                : rules.countByTenantIdAndMerchantIdAndTransactionTypeAndActiveTrue(tenantId, merchantId, type);
+        int max = capacity.maxActiveRules();
+        if (active >= max) {
+            if (metrics != null) {
+                metrics.incConfigLimitRefused(com.innbucks.loyaltyservice.config.LoyaltyMetrics.CONFIG_LIMIT_RULE);
+            }
+            throw LoyaltyException.conflict(RULE_LIMIT_REACHED, ruleLimitMessage(max, merchantId, type));
+        }
+    }
+
+    static String ruleLimitMessage(int max, UUID merchantId, com.innbucks.loyaltyservice.entity.TransactionType type) {
+        return (merchantId == null ? "This programme already has " + max + " active tenant-wide rules for "
+                : "This merchant already has " + max + " active rules for ")
+                + type.name() + ". Deactivate one before adding another.";
+    }
+
+    /**
+     * At most {@code max-active-campaigns} campaigns that are active and have
+     * not ended per (tenant, merchant or tenant-wide): {@code 409
+     * CAMPAIGN_LIMIT_REACHED} past it. An ended campaign frees its place (there
+     * is no endpoint to switch one off). SUPER_ADMIN is exempt.
+     */
+    private void requireRoomForCampaign(UUID tenantId, UUID merchantId) {
+        if (com.innbucks.loyaltyservice.security.CallerDetails.hasAnyRole("ROLE_SUPER_ADMIN")) {
+            return;
+        }
+        java.time.Instant now = java.time.Instant.now();
+        long running = merchantId == null
+                ? campaigns.countByTenantIdAndMerchantIdIsNullAndActiveTrueAndEndsAtGreaterThanEqual(tenantId, now)
+                : campaigns.countByTenantIdAndMerchantIdAndActiveTrueAndEndsAtGreaterThanEqual(tenantId, merchantId, now);
+        int max = capacity.maxActiveCampaigns();
+        if (running >= max) {
+            if (metrics != null) {
+                metrics.incConfigLimitRefused(com.innbucks.loyaltyservice.config.LoyaltyMetrics.CONFIG_LIMIT_CAMPAIGN);
+            }
+            throw LoyaltyException.conflict(CAMPAIGN_LIMIT_REACHED, campaignLimitMessage(max, merchantId));
+        }
+    }
+
+    static String campaignLimitMessage(int max, UUID merchantId) {
+        return (merchantId == null ? "This programme already has " + max + " tenant-wide campaigns"
+                : "This merchant already has " + max + " campaigns")
+                + " that have not ended. Wait for one to end before adding another.";
+    }
+
     public LoyaltyRule createRule(UUID tenantId, UUID merchantId, Dtos.RuleRequest req) {
         authorizeRuleScopeWrite(tenantId, merchantId);
         // Fees are InnBucks' to set (V67): a merchant admin writes the brand's
@@ -62,6 +140,7 @@ public class RuleAdminService {
         // After the caller is known to be allowed: counted in watch mode, 400
         // EARN_TYPE_NOT_ALLOWED before anything is saved when enforced.
         issuanceGuard.checkEarnType(req.transactionType(), tenantId, merchantId, "rule");
+        requireRoomForRule(tenantId, merchantId, req.transactionType());
         return rules.save(build(tenantId, merchantId, req,
                 props.earnRate().maxPointsPerUnit(), props.earnRate().maxMultiplier()));
     }
@@ -259,6 +338,7 @@ public class RuleAdminService {
             throw LoyaltyException.conflict("CAMPAIGN_NAME_TAKEN",
                     "A campaign with that name already exists.");
         }
+        requireRoomForCampaign(tenantId, merchantId);
         Campaign c = new Campaign();
         c.setTenantId(tenantId);
         c.setMerchantId(merchantId);

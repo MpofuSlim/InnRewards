@@ -180,6 +180,21 @@ public class VoucherPurchaseController {
                                       "message": "merchant not found",
                                       "data": null
                                     }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "This account (or this payer phone) already has 10 unpaid orders that have not "
+                            + "expired. `Retry-After` is when the first of them stops being payable. Enforced for "
+                            + "people (Foundry portal, a cashier signed in); a till's POS key is only counted "
+                            + "unless its cell enforces it.",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Too many unpaid orders", value = """
+                                    {
+                                      "code": "VOUCHER_ORDER_LIMIT_REACHED",
+                                      "message": "Too many unpaid voucher orders are waiting. Complete one or let it expire, then try again.",
+                                      "data": { "retryAfterSeconds": 1240 }
+                                    }
                                     """)))
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','SHOP_USER','SUPER_ADMIN')")

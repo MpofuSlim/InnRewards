@@ -140,4 +140,50 @@ public interface VoucherPurchaseOrderRepository extends JpaRepository<VoucherPur
             + "or (o.fundingStatus = com.innbucks.loyaltyservice.entity.VoucherPurchaseOrder.FundingStatus.CONFIRMED "
             + "and o.voucherId is null)) order by o.createdAt asc")
     List<UUID> findOpenPartnerFundingIds(Pageable page);
+
+    // ---- Bounds on staff orders (2026-12-17, "Outage risks are bounded") ----
+
+    /** Open = unpaid and not yet past its deadline; never a partner order. */
+    String OPEN = "o.status = com.innbucks.loyaltyservice.entity.VoucherPurchaseOrder.Status.PENDING_PAYMENT "
+            + "and o.expiresAt > :now and o.partnerId is null";
+
+    /** Open orders one creating account holds (V84's idx_vpo_issuer_open). */
+    @Query("select count(o) from VoucherPurchaseOrder o where o.issuerUserId = :issuer and " + OPEN)
+    long countOpenByIssuer(@Param("issuer") UUID issuer, @Param("now") Instant now);
+
+    /** When the first of them stops being payable: the refusal's Retry-After. */
+    @Query("select min(o.expiresAt) from VoucherPurchaseOrder o where o.issuerUserId = :issuer and " + OPEN)
+    Instant firstOpenExpiryByIssuer(@Param("issuer") UUID issuer, @Param("now") Instant now);
+
+    /** Open orders whose EcoCash prompt goes to one phone, as stored (V55's idx_vpo_payer_phone). */
+    @Query("select count(o) from VoucherPurchaseOrder o where o.payerPhone = :phone and " + OPEN)
+    long countOpenByPayer(@Param("phone") String phone, @Param("now") Instant now);
+
+    @Query("select min(o.expiresAt) from VoucherPurchaseOrder o where o.payerPhone = :phone and " + OPEN)
+    Instant firstOpenExpiryByPayer(@Param("phone") String phone, @Param("now") Instant now);
+
+    /**
+     * Deletes one batch of unpaid orders whose deadline (and any live
+     * electronic payment window) ended before {@code cutoff}: never one that
+     * was paid, carries a payment reference or a voucher, belongs to a partner,
+     * is paid at the redeem (a code its customer holds), or is named by a
+     * redeem payment. Oldest first (V84's idx_vpo_unpaid_expires). Returns the
+     * rows deleted; a batch shorter than {@code batch} means nothing else
+     * qualifies.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query(value = """
+        DELETE FROM voucher_purchase_orders WHERE id IN (
+            SELECT o.id FROM voucher_purchase_orders o
+             WHERE o.expires_at < :cutoff
+               AND o.paid_at IS NULL AND o.voucher_id IS NULL AND o.partner_id IS NULL
+               AND o.status IN ('PENDING_PAYMENT', 'EXPIRED', 'CANCELLED')
+               AND o.payment_ref IS NULL
+               AND o.pay_at_redeem = FALSE AND o.reserved_code IS NULL
+               AND (o.electronic_payment_until IS NULL OR o.electronic_payment_until < :cutoff)
+               AND NOT EXISTS (SELECT 1 FROM voucher_redeem_payments p WHERE p.order_id = o.id)
+             ORDER BY o.expires_at
+             LIMIT :batch)
+        """, nativeQuery = true)
+    int purgeUnpaidBefore(@Param("cutoff") Instant cutoff, @Param("batch") int batch);
 }

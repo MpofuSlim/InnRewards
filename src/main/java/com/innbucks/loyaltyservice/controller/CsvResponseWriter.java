@@ -23,7 +23,13 @@ import java.io.Writer;
  * (normally the client going away) truncates the file, which is the only thing
  * a streamed download can do.
  */
-final class CsvResponseWriter extends Writer {
+final class CsvResponseWriter extends Writer
+        implements com.innbucks.loyaltyservice.service.ReportingService.TruncationAware {
+
+    /** Set on a response whose export stopped at the row cap (2026-12-17). */
+    static final String TRUNCATED_HEADER = "X-Export-Truncated";
+    /** The row cap, sent with {@link #TRUNCATED_HEADER}. */
+    static final String ROW_LIMIT_HEADER = "X-Export-Row-Limit";
 
     private final HttpServletResponse response;
     private final String filename;
@@ -32,6 +38,24 @@ final class CsvResponseWriter extends Writer {
     CsvResponseWriter(HttpServletResponse response, String filename) {
         this.response = response;
         this.filename = filename;
+    }
+
+    /**
+     * The export will stop at the row cap: say so in a header, which is only
+     * possible before the first write (the export probes for it first). The
+     * file itself stays a plain CSV, every line a row.
+     */
+    @Override
+    public void truncatedAt(int maxRows) {
+        if (delegate == null && !response.isCommitted()) {
+            response.setHeader(TRUNCATED_HEADER, "true");
+            response.setHeader(ROW_LIMIT_HEADER, Integer.toString(maxRows));
+        }
+    }
+
+    /** True once the first byte was written: the response is committed. */
+    boolean started() {
+        return delegate != null;
     }
 
     private Writer delegate() throws IOException {

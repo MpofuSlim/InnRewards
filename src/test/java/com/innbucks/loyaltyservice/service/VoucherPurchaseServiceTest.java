@@ -1111,4 +1111,22 @@ class VoucherPurchaseServiceTest {
         assertThat(o.getPaidVia()).isEqualTo(VoucherPurchaseOrder.PaidVia.CARD_POS);
         verify(voucherService).issueFromOrder(o);
     }
+
+    // ------------------------------------------------------------------
+    // The open-order caps (2026-12-17, "Outage risks are bounded")
+    // ------------------------------------------------------------------
+
+    @Test
+    void create_asksTheOpenOrderCaps_withThePayer_beforeTheOrderIsWritten() {
+        VoucherOrderLimits limits = mock(VoucherOrderLimits.class);
+        service.setOrderLimits(limits);
+        org.mockito.Mockito.doThrow(new com.innbucks.loyaltyservice.exception.TooManyRequestsException(
+                        VoucherOrderLimits.VOUCHER_ORDER_LIMIT_REACHED, VoucherOrderLimits.VOUCHER_ORDER_LIMIT_MESSAGE, 60))
+                .when(limits).requireRoomForOrder("+263782608767");
+
+        assertThatThrownBy(() -> service.create(TENANT,
+                request(new BigDecimal("5.00"), "USD", "+263782608767", "+263786546765", null)))
+                .isInstanceOf(com.innbucks.loyaltyservice.exception.TooManyRequestsException.class);
+        verify(orders, never()).save(any());
+    }
 }

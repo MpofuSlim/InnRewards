@@ -34,6 +34,14 @@ spring:
       connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:5000}
       idle-timeout: ${DB_IDLE_TIMEOUT_MS:600000}
       max-lifetime: ${DB_MAX_LIFETIME_MS:1800000}
+      # Every app connection waits at most this long for a lock (2026-12-17,
+      # "Outage risks are bounded"): a row or advisory lock held by a stuck
+      # transaction used to hold every request behind it until the gateway gave
+      # up. Past it Postgres raises 55P03, answered 503 TRY_AGAIN with
+      # Retry-After (GlobalExceptionHandler). Flyway does NOT run under it: its
+      # init-sqls below put its connections back to 0 (unbounded, as before),
+      # and FlywayLockTimeoutConfig evicts them from the pool after migrating.
+      connection-init-sql: SET lock_timeout = '${DB_LOCK_TIMEOUT:5s}'
   jpa:
     # Off: with Open Session in View on (Boot's default) every request holds a
     # pooled DB connection until the response is written. This service has no
@@ -56,9 +64,26 @@ spring:
     enabled: ${FLYWAY_ENABLED:true}
     baseline-on-migrate: false
     locations: classpath:db/migration
+    # Migrations keep Postgres' own lock_timeout (0, unbounded), never the
+    # pool's 5 s: a migration that wants a bound sets its own SET LOCAL
+    # lock_timeout (V72, V74, V75, V78, V84). FlywayLockTimeoutConfig evicts
+    # the connections Flyway used, so none returns to the app without the bound.
+    init-sqls: SET lock_timeout = 0
 
   lifecycle:
     timeout-per-shutdown-phase: 30s
+
+  # Scheduled jobs run on a pool, not Spring's single thread (2026-12-17): a long
+  # sweep or the nightly invoice run used to delay the 15 s partner settlement
+  # job (PartnerVoucherReconciler) and the voucher-list sender. A job never
+  # overlaps itself (each tick is scheduled after the last one ends), and every
+  # job keeps its ShedLock lock.
+  task:
+    scheduling:
+      pool:
+        size: ${LOYALTY_SCHEDULER_POOL_SIZE:4}
+      thread-name-prefix: loyalty-sched-
+
 
 # The ONE pooled outbound HTTP client (OutboundHttp) every RestClient uses —
 # user-service, the InnBucks notification + client-service APIs, the WhatsApp
@@ -484,6 +509,48 @@ loyalty:
     support-mode: ${LOYALTY_LOOKUPS_SUPPORT_MODE:watch}
     support-per-hour: ${LOYALTY_LOOKUPS_SUPPORT_PER_HOUR:300}
     support-per-day: ${LOYALTY_LOOKUPS_SUPPORT_PER_DAY:2000}
+  capacity:
+    # Outage risks (2026-12-17, CapacityProperties, "Outage risks are bounded" in
+    # CLAUDE.md). Everything here is a bound one caller or one backlog cannot get
+    # past on the single pod.
+    #
+    # CSV exports (/reports/transactions/export, /reports/vouchers/export[/operator]):
+    # Foundry portal only. At most export-max-concurrent at once per replica and
+    # export-max-per-caller per account (429 EXPORT_BUSY with Retry-After), at most
+    # export-max-rows data rows (X-Export-Truncated: true when cut), each page its
+    # own short read transaction under SET LOCAL statement_timeout.
+    export-max-concurrent: ${LOYALTY_EXPORT_MAX_CONCURRENT:2}
+    export-max-per-caller: ${LOYALTY_EXPORT_MAX_PER_CALLER:1}
+    export-max-rows: ${LOYALTY_EXPORT_MAX_ROWS:100000}
+    export-page-size: ${LOYALTY_EXPORT_PAGE_SIZE:500}
+    export-statement-timeout: ${LOYALTY_EXPORT_STATEMENT_TIMEOUT:30s}
+    export-retry-after-seconds: ${LOYALTY_EXPORT_RETRY_AFTER_SECONDS:30}
+    # Creates beyond these are 409 (portal only; SUPER_ADMIN exempt). Existing
+    # rows are never refused. The earn path reads at most 100 rules and 100
+    # campaigns per scope whatever is stored, so the two caps are 1..100.
+    max-active-rules: ${LOYALTY_MAX_ACTIVE_RULES:20}
+    max-active-campaigns: ${LOYALTY_MAX_ACTIVE_CAMPAIGNS:20}
+    max-merchants-per-organization: ${LOYALTY_MAX_MERCHANTS_PER_ORGANIZATION:50}
+    # Unpaid voucher purchase orders (V47): purged voucher-order-retention-days
+    # after their deadline (never a paid, issued, partner or pay-at-redeem one),
+    # nightly, in batches. Open (unpaid, unexpired) orders per creating account
+    # and per payer phone are capped: a till's POS key is watched (partner
+    # surface), every other caller enforced (429 VOUCHER_ORDER_LIMIT_REACHED).
+    voucher-order-retention-days: ${LOYALTY_VOUCHER_ORDER_RETENTION_DAYS:30}
+    voucher-order-purge-enabled: ${LOYALTY_VOUCHER_ORDER_PURGE_ENABLED:true}
+    voucher-order-purge-batch-size: ${LOYALTY_VOUCHER_ORDER_PURGE_BATCH_SIZE:500}
+    voucher-order-purge-max-batches: ${LOYALTY_VOUCHER_ORDER_PURGE_MAX_BATCHES:200}
+    voucher-order-max-open-per-caller: ${LOYALTY_VOUCHER_ORDER_MAX_OPEN_PER_CALLER:10}
+    voucher-order-max-open-per-payer: ${LOYALTY_VOUCHER_ORDER_MAX_OPEN_PER_PAYER:10}
+    voucher-order-pos-key-mode: ${LOYALTY_VOUCHER_ORDER_POS_KEY_MODE:watch}
+    voucher-order-staff-mode: ${LOYALTY_VOUCHER_ORDER_STAFF_MODE:enforce}
+    # EXPIRED / REVOKED / ALREADY_REDEEMED voucher refusals one caller records per
+    # hour (Redis; unavailable = recorded). Same answer either way. 0 = no cap.
+    refusal-evidence-per-hour: ${LOYALTY_REFUSAL_EVIDENCE_PER_HOUR:20}
+    # The voucher and pending-user expiry sweeps: pages of sweep-page-size, each
+    # its own short transaction, at most sweep-max-pages per run.
+    sweep-page-size: ${LOYALTY_SWEEP_PAGE_SIZE:500}
+    sweep-max-pages: ${LOYALTY_SWEEP_MAX_PAGES:200}
   qr-limits:
     # Bounds on QR codes (2026-12-17, QrLimits). till-mode covers every issuer
     # that is not a plain customer (a till's supervisor issues merchant QRs: POS
@@ -716,6 +783,8 @@ loyalty:
     # entering the warning window get one notification each. 08:00 UTC =
     # mid-morning in ZW (UTC+2) — a humane send time.
     expiry-warning-cron: ${LOYALTY_EXPIRY_WARNING_CRON:0 0 8 * * *}
+    # Nightly purge of unpaid voucher purchase orders (VoucherOrderPurgeJob).
+    voucher-order-purge-cron: ${LOYALTY_VOUCHER_ORDER_PURGE_CRON:0 55 3 * * *}
   # Nightly purge of dead QR tokens and dead refresh-token CHAINS
   # (TokenRetentionPurgeJob, V60). A QR goes once it expired (and, if consumed,
   # was consumed) more than qr-tokens-days ago; a refresh chain goes only when

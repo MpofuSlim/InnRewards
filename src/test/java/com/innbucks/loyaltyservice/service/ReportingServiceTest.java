@@ -38,6 +38,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
@@ -390,8 +391,10 @@ class ReportingServiceTest {
         v.setTenantId(TENANT_A);
         v.setCode("9087876598764566");
         v.setStatus(Voucher.Status.ISSUED);
-        when(vouchers.findAll(any(Specification.class), any(PageRequest.class)))
-                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(v)));
+        // The export pages through exportPage (keyset, no COUNT, 2026-12-17):
+        // the first page is offset 0; the truncation probe (offset = the row
+        // cap) finds nothing.
+        when(vouchers.exportPage(any(), isNull(), isNull(), eq(0), anyInt())).thenReturn(List.of(v));
         when(vouchers.findById(vid)).thenReturn(Optional.of(v));
 
         String csv = reporting.voucherCsv("OPERATOR", null, null, null, null, null);

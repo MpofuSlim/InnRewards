@@ -488,6 +488,38 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
      * of rows; the export controller streams pages rather than holding
      * everything in memory at once.
      */
+    // ---- The transaction CSV export, keyset-paged (2026-12-17) ----
+    // One page = the rows after the last one written, by (createdAt, id): no
+    // OFFSET (which re-reads every earlier row) and no COUNT per page. The
+    // first page passes the range start and the all-zero UUID. The same query
+    // with an OFFSET of the row cap and a page of 1 is the truncation probe.
+
+    String EXPORT_AFTER = " AND t.createdAt >= :from AND t.createdAt < :to"
+            + " AND (t.createdAt > :afterAt OR (t.createdAt = :afterAt AND t.id > :afterId))"
+            + " ORDER BY t.createdAt ASC, t.id ASC";
+
+    @Query("SELECT t FROM LoyaltyTransaction t WHERE t.tenantId = :tenantId" + EXPORT_AFTER)
+    List<LoyaltyTransaction> exportPageForTenant(@Param("tenantId") UUID tenantId,
+                                                 @Param("from") Instant from, @Param("to") Instant to,
+                                                 @Param("afterAt") Instant afterAt, @Param("afterId") UUID afterId,
+                                                 Pageable page);
+
+    @Query("SELECT t FROM LoyaltyTransaction t WHERE t.tenantId = :tenantId AND t.merchantId = :merchantId"
+            + EXPORT_AFTER)
+    List<LoyaltyTransaction> exportPageForMerchant(@Param("tenantId") UUID tenantId,
+                                                   @Param("merchantId") UUID merchantId,
+                                                   @Param("from") Instant from, @Param("to") Instant to,
+                                                   @Param("afterAt") Instant afterAt, @Param("afterId") UUID afterId,
+                                                   Pageable page);
+
+    @Query("SELECT t FROM LoyaltyTransaction t WHERE t.tenantId = :tenantId AND t.merchantId IN :merchantIds"
+            + EXPORT_AFTER)
+    List<LoyaltyTransaction> exportPageForMerchants(@Param("tenantId") UUID tenantId,
+                                                    @Param("merchantIds") Collection<UUID> merchantIds,
+                                                    @Param("from") Instant from, @Param("to") Instant to,
+                                                    @Param("afterAt") Instant afterAt, @Param("afterId") UUID afterId,
+                                                    Pageable page);
+
     Page<LoyaltyTransaction> findByTenantIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
             UUID tenantId, Instant from, Instant to, Pageable pageable);
 

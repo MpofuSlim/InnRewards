@@ -1692,6 +1692,168 @@ till's lock not blocking another shop), `LookupAndQrLimitsBindingTest` (the keys
 bind through the real binder, the yaml names each), `GlobalExceptionHandlerDispatchTest`
 and `SetScaleRoundingModeTest`.
 
+## See who did it: the caller on every access line, staff voucher caps, top issuers (2026-12-18)
+
+**Bot-abuse batch 6b, no ticket (owner: these batches run without tickets).
+Three gaps found in the review, each checked against master (41a2fa1): the
+access log named no caller, so an abuse investigation started from a status
+column; a merchant or shop admin could revoke or re-point every customer voucher
+of their merchant in one sitting, silently, a paid one included; and nothing
+showed which merchant or shop was issuing most while under the issuance budgets.**
+Owner decision (2026-12-16) holds: nothing may change for partners (GAAP's till
+on POS guide v2.6, the partner voucher API, the bank's support portal); a new
+refusal they could meet ships in watch mode with a per-host switch.
+
+- **One access line per request, naming the caller** (`HttpAccessLogFilter`,
+  `security/CallerSummary`). The request-start `>>` line is DEBUG now (it doubled
+  the volume and said nothing the completion line does not); the INFO line is
+  `<< METHOD masked-path status=… duration=…ms caller=<kind> caller_id=<id>
+  shop=<id|-> merchant=<id|-> ip=<addr|-> [code=<CODE>] ua="<agent>"`.
+  - **Kinds:** `customer` (plain customer), `pos_key`, `support` (holds
+    `loyalty-support:read`, not SUPER_ADMIN), `staff` (every other token),
+    `partner` (the verified `PartnerRequest`, by partner id), `anonymous`.
+  - **The id is never a secret or a whole identifier:** the `userUuid` (a POS
+    key's is its key id), else a customer's MASKED phone
+    (`CallerDetails.maskedPhoneForLog`, `****4567`), else `sub#` and 12 hex of
+    the subject's SHA-256 (never the email). Never a token.
+  - **Read from what was verified:** `JwtFilter` stashes the authentication on
+    the request (`CallerSummary.AUTHENTICATION_ATTRIBUTE`) because the access log
+    runs outside the security chain and its context is gone by the time the line
+    is written.
+  - **The address is nginx's `X-Real-IP`** through `IpLiterals.realIp` (a
+    literal, never resolved; two disagreeing values = `-`), never
+    `X-Forwarded-For`, printed as is (IPv6 in full form). The user agent is
+    printable ASCII only (a quote, backslash or control character becomes `?`),
+    cut at 120.
+  - **A refusal names its code** on the line: `GlobalExceptionHandler` reports
+    every 403 (`@PreAuthorize`), domain refusal (`LoyaltyException` and
+    subclasses) and 429 to `exception/RefusalMetrics`, which sets the code on the
+    request and counts `loyalty.http.refused{status, code}`. `code` is the thrown
+    error code, never a message; anything that is not a plain token is `other`,
+    and past 300 distinct codes every new one is `other`. `{403, "403 FORBIDDEN"}`
+    is registered at 0. One line per refusal, the access line: no second line.
+- **Staff voucher revokes and transfers are capped per operator**
+  (`service/VoucherActionLimits`, `config/VoucherActionLimitProperties`,
+  `loyalty.voucher-actions.*`).
+  - **What counts:** `POST /loyalty/vouchers/{id}/revoke` and a STAFF-acting
+    `POST /loyalty/vouchers/{id}/transfer`, after every existing check (tenant,
+    partner, merchant ownership, for a transfer the holder and voucher-state
+    checks) and before anything is written. SUPER_ADMIN is never counted (as for
+    the adjustment caps); a customer moving their own voucher never is.
+  - **One FIXED window per operator** (`window`, PT24H), counted by
+    `FixedWindowCounter` (one Lua call, TTL set in it); keys
+    `loyalty:voucher-action:<revoke|transfer>:<sha256(kind:id)>`. Operator = the
+    POS key id, else the token's `userUuid`, else its subject. Every counted call
+    counts, a refused one included.
+  - **Modes per operator kind and action** (`off | watch | enforce`):
+    | kind | revoke | transfer |
+    |---|---|---|
+    | `pos_key` (a till's key) | watch | watch |
+    | `shop_staff` (a shop-pinned SHOP_ADMIN / SHOP_USER: the till's supervisor) | **watch** (POS guide v2.6 §10.2 pins the supervisor's revoke) | enforce |
+    | `staff` (the Foundry portal's merchant admins, other staff) | enforce | enforce |
+    Env: `LOYALTY_VOUCHER_{REVOKE,TRANSFER}_{POS_KEY,SHOP_STAFF,STAFF}_MODE`,
+    `LOYALTY_MAX_VOUCHER_REVOKES_PER_OPERATOR` /
+    `LOYALTY_MAX_VOUCHER_TRANSFERS_PER_OPERATOR` (50; 0 = off),
+    `LOYALTY_VOUCHER_ACTIONS_WINDOW`. A POS key's token is a SHOP_USER, which
+    neither endpoint admits today: its mode is there so a later role change
+    cannot make a till meet a refusal unannounced.
+  - **Refusal (enforced):** `429 REVOKE_LIMIT_EXCEEDED` "You've revoked the most
+    vouchers allowed in 24 hours. Ask a super admin to revoke this one." / `429
+    TRANSFER_LIMIT_EXCEEDED` "You've transferred the most customer vouchers
+    allowed in 24 hours. Ask a super admin to transfer this one." (the window in
+    the message is the cell's), with `Retry-After`, `no-store` and
+    `data.retryAfterSeconds` (`TooManyRequestsException`).
+  - **Redis unavailable: allowed** (fail open, a cap is not a safety key),
+    counted on `loyalty.voucher.action_limit_unavailable{action}`.
+  - **Not to be confused with `TRANSFER_LIMIT_REACHED`**, the customer's own
+    POINTS transfer count (FC-84).
+- **A PAID voucher's revoke is never silent.** A voucher bought through a
+  voucher purchase order whose status is PAID
+  (`VoucherPurchaseOrderRepository.existsByVoucherIdAndStatus`, V56's
+  `idx_vpo_voucher_id`), revoked while it still held value (ISSUED, VIEWED,
+  PARTIALLY_USED), is counted on `loyalty.voucher.paid_revoked{caller=pos_key|shop_staff|staff|super_admin}`,
+  logged (ids only), and its holder is told after the commit
+  (`MemberActivityNotifier.notifyVoucherRevoked`, through the customer-message
+  guard, kind `voucher_notice`, the voucher's merchant): "Your USD 10 off
+  InnBucks voucher has been cancelled by the business that issued it. If you did
+  not expect this, please contact them or InnBucks support." Never the code.
+  **Whether staff may revoke a paid voucher at all is the owner's OPEN decision:
+  it is not refused.** A spent or already-revoked one tells nobody.
+- **A staff transfer tells the previous holder who moved it**: when staff act
+  (`staffActing`), the previous holder gets `notifyVoucherMovedByStaff` ("Your
+  USD 10 off InnBucks voucher was moved to another number by the business that
+  issued it. If you did not ask for this, please contact them or InnBucks
+  support.") INSTEAD of "You sent …", which was false for them. The holder's own
+  transfer keeps "You sent". Same guard, the voucher's merchant.
+- **Top issuers, as a fixed set of series** (`scheduler/IssuanceTopJob`, every 5
+  minutes under ShedLock `issuanceTop`, `loyalty.issuance-top.*`,
+  `LOYALTY_ISSUANCE_TOP_{ENABLED,SIZE,CRON}`): four grouped queries (merchant and
+  shop, the last hour and the last 24 hours) over the budgets' own "issued"
+  (`LoyaltyTransactionRepository.TOP_ISSUING_*_SQL`: `ISSUANCE_SINCE`,
+  `IssuanceGuard.NON_EARNING_TYPE_NAMES`; `idx_txn_created_at`).
+  - `loyalty.issuance.top.points{scope=merchant|shop, window=1h|24h, rank="1".."N"}`:
+    points issued by the subject at that rank, 0 when none. 4N series, always
+    present, stable for `for:` in an alert when the leader changes.
+  - `loyalty.issuance.top.subject{scope, window, rank, id}` = 1: who holds the
+    rank (a `MultiGauge` overwritten every refresh, so at most 4N series and a
+    subject that leaves the list leaves the series). Join it onto the points with
+    `* on(scope, window, rank) group_left(id)`.
+  - `loyalty.issuance.top.refreshed`: the epoch second of the last refresh on
+    this pod. Under ShedLock one replica refreshes each tick: with several, read
+    the pod with the latest value.
+  - A refresh queries everything first, then sets every gauge: one that fails
+    half way changes nothing (WARN). `size` is 1 to 25 (default 10).
+- **Alert series registered at 0** (`LoyaltyMetrics`): `loyalty.voucher.guard.{failures,locked,refused}{kind=phone|staff|user}`
+  and `loyalty.session.rejected{reason=unknown|expired|revoked|registration_revoked|reuse_detected}`
+  appeared only on their first increment, so `increase()` missed the first lock or
+  reuse. (`loyalty.presence.code{outcome=locked}` and `loyalty.notify.rejected`
+  were already registered.)
+- **Metrics** (Prometheus names): `loyalty_http_refused_total{status,code}`,
+  `loyalty_voucher_action_limit_total{action,caller,outcome}`,
+  `loyalty_voucher_action_limit_unavailable_total{action}`,
+  `loyalty_voucher_paid_revoked_total{caller}`, `loyalty_issuance_top_points`,
+  `loyalty_issuance_top_subject`, `loyalty_issuance_top_refreshed`; the alert
+  rules live in ticketing-system's `prometheus/alerts.yaml`.
+
+**Rules not to break:** the access line never carries a token, an email or a
+whole phone, and reads the address from `X-Real-IP` only; a refusal's metric
+label is the thrown code, bounded, never free text; a voucher-action cap is read
+from the verified token and counted after the endpoint's own checks and before
+any write; the shop-staff revoke stays in watch mode until a POS guide update;
+a paid voucher's revoke always tells its holder, without the code; the top-issuer
+series stay a fixed set (never one series per merchant).
+
+**What production sees:** tills, the partner voucher API and the support portal:
+no new answer (`PosGuideV26ShapeTest` and `PosGuideV26ContractIT` unchanged; a
+supervisor's revoke is only counted). The Foundry portal: `429
+REVOKE_LIMIT_EXCEEDED` past 50 revokes, and `429 TRANSFER_LIMIT_EXCEEDED` past
+50 customer-voucher transfers, per account per 24 hours (merchant admins; a
+shop-pinned admin's transfers too). Customers: an SMS when a voucher they paid
+for is revoked, and "moved by the business" instead of "You sent" when staff
+move their voucher. Operations: one access line per request instead of two,
+with the caller, address, agent and refusal code; new metric families. Swagger
+documents both 429s.
+
+**Deploy:** loyalty-service alone, no migration, no cell key needed (defaults in
+`application.yaml`). **Rollback:** a clean `set image`; the Redis keys expire
+within a day. Without a rollback: `LOYALTY_VOUCHER_REVOKE_STAFF_MODE=watch` and
+`LOYALTY_VOUCHER_TRANSFER_{STAFF,SHOP_STAFF}_MODE=watch` stop every new refusal;
+`LOYALTY_ISSUANCE_TOP_ENABLED=false` stops the queries. Log pipelines that
+parsed the `>>` line must read the `<<` line (the request-start line is DEBUG).
+
+Pinned by `HttpAccessLogCallerTest` (one INFO line, every kind, masked ids,
+X-Real-IP over XFF and never resolved, the agent cleaned, the refusal code),
+`HttpAccessLogVoucherCodeTest`, `RefusalMetricsTest` (counted by code, bounded,
+capped, the access-line code), `VoucherActionLimitsTest` (modes per kind, the
+POS-guide watch, SUPER_ADMIN and customers exempt, fail open, the paid notice,
+binding, the yaml), `VoucherStaffActionWiringTest` (spent after the checks and
+before the write, the paid notice, the moved-by notice, the holder's own
+transfer unchanged), `IssuanceTopJobTest` (fixed series at 0, ranks and ids, a
+subject leaving, a failed refresh changing nothing), `AlertSeriesAtZeroTest`,
+`StaffVoucherActionNoticeTest` (the two notices: exact words, SMS-safe, guarded with
+the voucher's merchant) and `NotificationAfterCommitIT` (a SUPER_ADMIN transfer
+tells the holder it was moved).
+
 ## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
 
 Four findings from the 2026-12-08 security review, each checked against master

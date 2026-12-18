@@ -43,12 +43,25 @@ public class GlobalExceptionHandler {
      */
     public static final String NOT_FOUND_MESSAGE = "The requested resource was not found.";
 
+    /**
+     * Refusals counted and named on the access line (2026-12-18, "See who did
+     * it" in CLAUDE.md). Setter-injected: a handler built with {@code new} in a
+     * unit test counts nothing.
+     */
+    private RefusalMetrics refusals = RefusalMetrics.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRefusalMetrics(RefusalMetrics refusals) {
+        this.refusals = refusals == null ? RefusalMetrics.NONE : refusals;
+    }
+
     // Method-level @PreAuthorize throws AuthorizationDeniedException (a subclass
     // of AccessDeniedException in Spring Security 6). Without this handler it
     // falls through to the generic Exception handler below and returns 500
     // instead of 403, masking permission errors as server errors.
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ApiResult<Void>> handle(AccessDeniedException ex) {
+        refusals.refused(HttpStatus.FORBIDDEN, "403 FORBIDDEN");
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(ApiResult.error(HttpStatus.FORBIDDEN, "You don't have permission to do that."));
     }
@@ -68,6 +81,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(VoucherAttemptsLockedException.class)
     public ResponseEntity<ApiResult<RetryAfterDetail>> handle(VoucherAttemptsLockedException ex) {
+        refusals.refused(HttpStatus.TOO_MANY_REQUESTS, ex.getCode());
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header(HttpHeaders.RETRY_AFTER, Long.toString(ex.getRetryAfterSeconds()))
                 .cacheControl(CacheControl.noStore())
@@ -85,6 +99,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(PresenceAttemptsLockedException.class)
     public ResponseEntity<ApiResult<RetryAfterDetail>> handle(PresenceAttemptsLockedException ex) {
+        refusals.refused(HttpStatus.TOO_MANY_REQUESTS, ex.getCode());
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header(HttpHeaders.RETRY_AFTER, Long.toString(ex.getRetryAfterSeconds()))
                 .cacheControl(CacheControl.noStore())
@@ -103,6 +118,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(TooManyRequestsException.class)
     public ResponseEntity<ApiResult<RetryAfterDetail>> handle(TooManyRequestsException ex) {
+        refusals.refused(HttpStatus.TOO_MANY_REQUESTS, ex.getCode());
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header(HttpHeaders.RETRY_AFTER, Long.toString(ex.getRetryAfterSeconds()))
                 .cacheControl(CacheControl.noStore())
@@ -127,6 +143,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(LoyaltyDataException.class)
     public ResponseEntity<ApiResult<Object>> handle(LoyaltyDataException ex) {
+        refusals.refused(ex.getStatus(), ex.getCode());
         return ResponseEntity.status(ex.getStatus())
                 .cacheControl(CacheControl.noStore())
                 .body(ApiResult.<Object>builder()
@@ -138,6 +155,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(LoyaltyException.class)
     public ResponseEntity<ApiResult<Void>> handle(LoyaltyException ex) {
+        refusals.refused(ex.getStatus(), ex.getCode());
         // Preserve the intentional domain code (e.g. MERCHANT_NAME_TAKEN) — it's
         // part of the documented contract the FE switches on — in the standard
         // ApiResult envelope.

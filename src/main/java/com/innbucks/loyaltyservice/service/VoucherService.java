@@ -1216,6 +1216,17 @@ public class VoucherService {
 
     private com.innbucks.loyaltyservice.config.DataExposureMetrics dataExposureMetrics;
 
+    /**
+     * Staff revoke / transfer caps and the paid-revoke notice (2026-12-18).
+     * Setter-injected: a VoucherService built by hand in a unit test caps nothing.
+     */
+    private VoucherActionLimits actionLimits;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVoucherActionLimits(VoucherActionLimits actionLimits) {
+        this.actionLimits = actionLimits;
+    }
+
     /** Setter-injected so a VoucherService built by hand in a unit test counts nothing. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setDataExposureMetrics(com.innbucks.loyaltyservice.config.DataExposureMetrics metrics) {
@@ -2392,7 +2403,18 @@ public class VoucherService {
         if (v.getMerchantId() != null) {
             merchantAuthz.requireCallerAdministersMerchant(tenantId, v.getMerchantId());
         }
+        // Per-operator cap (2026-12-18): after every check, before the write.
+        Voucher.Status before = v.getStatus();
+        if (actionLimits != null) {
+            actionLimits.spend(VoucherActionLimits.Action.REVOKE);
+        }
         v.setStatus(Voucher.Status.REVOKED);
+        // A PAID voucher that still held value is never revoked silently: the
+        // holder is told (no code) and it is counted. Whether staff may revoke
+        // one at all is the owner's open decision, so it is not refused.
+        if (actionLimits != null && Voucher.LIVE_STATUSES.contains(before) && actionLimits.isPaid(v.getId())) {
+            actionLimits.revokedPaid(v, holderPhone(v));
+        }
     }
 
     /**
@@ -2503,6 +2525,11 @@ public class VoucherService {
         // guard uses; a staff token with no phone claim cannot be compared and
         // passes, exactly as it does there.
         if (staffActing) {
+            // Per-operator cap (2026-12-18): a staff transfer re-points a
+            // customer's voucher, so one operator may do only so many a day.
+            if (actionLimits != null) {
+                actionLimits.spend(VoucherActionLimits.Action.TRANSFER);
+            }
             // The raw claim on purpose: a match can only REFUSE, and a staff
             // member's typed phone is the one they would move it to.
             String callerKey = StaffRegistry.compareKey(CallerDetails.currentUnprovenPhoneClaim());
@@ -2579,9 +2606,16 @@ public class VoucherService {
         String recipientPhone = recipient.getPhoneNumber();
         java.math.BigDecimal value = v.getValue();
         String currency = v.getCurrency();
+        UUID voucherMerchantId = v.getMerchantId();
         AfterCommit.run(() -> {
             memberNotifier.notifyVoucherReceived(recipientPhone, value, currency, expiresOn);
-            memberNotifier.notifyVoucherSent(fromPhone, value, currency);
+            // Staff moved it (2026-12-18): the previous holder did not send it,
+            // so "You sent" would be false; they are told who did.
+            if (staffActing) {
+                memberNotifier.notifyVoucherMovedByStaff(voucherMerchantId, fromPhone, value, currency);
+            } else {
+                memberNotifier.notifyVoucherSent(fromPhone, value, currency);
+            }
 
             // Hand the ROTATED code to the new holder the same way issuance does
             // — best-effort WhatsApp/SMS. The sender's old code is now dead, so

@@ -159,6 +159,44 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
         WHERE t.merchant_id = :merchantId
         """ + ISSUANCE_SINCE;
 
+    /**
+     * The merchants that issued the most points since {@code :since}, largest
+     * first, at most {@code :limit} (2026-12-18, {@code IssuanceTopJob}): the
+     * same "issued" as the budgets ({@link #ISSUANCE_SINCE}). Rows are
+     * {@code [merchant_id, points]}. Index-backed by {@code idx_txn_created_at}
+     * (the window) — one grouped scan of the window's rows every few minutes.
+     */
+    String TOP_ISSUING_MERCHANTS_SQL = """
+        SELECT t.merchant_id, SUM(t.points_delta) AS points
+        FROM loyalty_transactions t
+        WHERE t.merchant_id IS NOT NULL
+        """ + ISSUANCE_SINCE + """
+        GROUP BY t.merchant_id
+        ORDER BY points DESC, t.merchant_id
+        LIMIT :limit
+        """;
+
+    /** {@link #TOP_ISSUING_MERCHANTS_SQL} by shop: rows are {@code [shop_id, points]}. */
+    String TOP_ISSUING_SHOPS_SQL = """
+        SELECT t.shop_id, SUM(t.points_delta) AS points
+        FROM loyalty_transactions t
+        WHERE t.shop_id IS NOT NULL
+        """ + ISSUANCE_SINCE + """
+        GROUP BY t.shop_id
+        ORDER BY points DESC, t.shop_id
+        LIMIT :limit
+        """;
+
+    @Query(value = TOP_ISSUING_MERCHANTS_SQL, nativeQuery = true)
+    List<Object[]> topIssuingMerchantsSince(@Param("since") Instant since,
+                                            @Param("excluded") Collection<String> excluded,
+                                            @Param("limit") int limit);
+
+    @Query(value = TOP_ISSUING_SHOPS_SQL, nativeQuery = true)
+    List<Object[]> topIssuingShopsSince(@Param("since") Instant since,
+                                        @Param("excluded") Collection<String> excluded,
+                                        @Param("limit") int limit);
+
     @Query(value = ISSUED_BY_POSTER_SQL, nativeQuery = true)
     BigDecimal sumIssuedByPosterSince(@Param("poster") UUID poster,
                                       @Param("since") Instant since,

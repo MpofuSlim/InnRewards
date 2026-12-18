@@ -77,6 +77,17 @@ public record CallerDetails(UUID merchantId, UUID shopId, String phoneClaim, UUI
     }
 
     /**
+     * The phone claim masked to its last four digits ({@code ****4567}), for a
+     * log line ONLY (the access log names a caller with no {@code userUuid} by
+     * it, 2026-12-18), or {@code null} without one. Masked, so it is neither a
+     * decision nor a stamp: never compare it with anything.
+     */
+    public String maskedPhoneForLog() {
+        return phoneClaim == null || phoneClaim.isBlank()
+                ? null : com.innbucks.loyaltyservice.util.MsisdnMasking.mask(phoneClaim.strip());
+    }
+
+    /**
      * The organization the caller may act for in loyalty, or {@code null}. See
      * the class doc: only an OWNER or ADMIN of an organization with the loyalty
      * product ever has one.

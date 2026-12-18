@@ -21,6 +21,13 @@ public interface VoucherPurchaseOrderRepository extends JpaRepository<VoucherPur
     Optional<VoucherPurchaseOrder> findByOrderRef(String orderRef);
 
     /**
+     * Whether the voucher was bought through an order in this status: a staff
+     * revoke of a PAID one is counted and its holder told (2026-12-18,
+     * {@code VoucherActionLimits}). Index-backed by {@code idx_vpo_voucher_id} (V56).
+     */
+    boolean existsByVoucherIdAndStatus(UUID voucherId, VoucherPurchaseOrder.Status status);
+
+    /**
      * Pessimistic lock for the two confirmation writers (S2S confirm-payment
      * and staff confirm-cash) — without it a cash confirm racing a gateway
      * confirm could both read PENDING_PAYMENT and issue two vouchers for one

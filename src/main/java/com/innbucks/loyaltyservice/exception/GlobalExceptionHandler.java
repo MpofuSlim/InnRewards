@@ -446,8 +446,134 @@ public class GlobalExceptionHandler {
                                 + "If you are retrying, the original may already have succeeded."));
     }
 
+    // ------------------------------------------------------------------
+    // Lock waits (2026-12-17, "Outage risks are bounded" in CLAUDE.md)
+    // ------------------------------------------------------------------
+
+    /** Code of the 503 a lost lock wait answers. */
+    public static final String TRY_AGAIN = "TRY_AGAIN";
+    public static final String TRY_AGAIN_MESSAGE = "We're busy right now. Please try again in a moment.";
+    /** {@code Retry-After} of {@link #TRY_AGAIN}: a lock wait is bounded at 5 s, so a short pause is enough. */
+    public static final long TRY_AGAIN_RETRY_AFTER_SECONDS = 2;
+
+    static final String LOCK_METRIC = "loyalty.db.lock_refused";
+    static final String CAUSE_LOCK_TIMEOUT = "lock_timeout";
+    static final String CAUSE_DEADLOCK = "deadlock";
+    static final String CAUSE_SERIALIZATION = "serialization";
+    static final String CAUSE_OTHER = "other";
+
+    private final Map<String, io.micrometer.core.instrument.Counter> lockCounters =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private io.micrometer.core.instrument.MeterRegistry meters;
+
+    /**
+     * Setter-injected so the many tests that build this advice with {@code new}
+     * need no change; they count nothing. Every series is registered at 0.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry meters) {
+        this.meters = meters;
+        for (String cause : java.util.List.of(CAUSE_LOCK_TIMEOUT, CAUSE_DEADLOCK, CAUSE_SERIALIZATION, CAUSE_OTHER)) {
+            lockCounter(cause);
+        }
+    }
+
+    /**
+     * A lock this request waited for was not granted: the connection's
+     * {@code lock_timeout} passed (55P03), Postgres broke a deadlock (40P01) or a
+     * serialization failure (40001). Nothing was written (the transaction rolled
+     * back), so the same request can simply be sent again: {@code 503 TRY_AGAIN}
+     * with {@code Retry-After}, never a 500. Through JPA, Hibernate and Spring
+     * turn them into a {@link org.springframework.dao.PessimisticLockingFailureException}
+     * ({@code CannotAcquireLockException} is one). Through {@code JdbcTemplate}
+     * a 55P03 arrives UNTRANSLATED (an {@code UncategorizedSQLException},
+     * measured on Postgres 16), so the generic handler's SQLState walk
+     * ({@link #lockSqlState}) is load-bearing, not a backstop.
+     */
+    @ExceptionHandler(org.springframework.dao.PessimisticLockingFailureException.class)
+    public ResponseEntity<ApiResult<RetryAfterDetail>> handle(
+            org.springframework.dao.PessimisticLockingFailureException ex) {
+        return tryAgain(ex);
+    }
+
+    /** The JPA spellings of the same, when one escapes Spring's translation. */
+    @ExceptionHandler({jakarta.persistence.PessimisticLockException.class,
+            jakarta.persistence.LockTimeoutException.class})
+    public ResponseEntity<ApiResult<RetryAfterDetail>> handleJpaLock(jakarta.persistence.PersistenceException ex) {
+        return tryAgain(ex);
+    }
+
+    private ResponseEntity<ApiResult<RetryAfterDetail>> tryAgain(Throwable ex) {
+        String cause = lockCause(ex);
+        io.micrometer.core.instrument.Counter c = lockCounter(cause);
+        if (c != null) {
+            c.increment();
+        }
+        Throwable root = ex;
+        for (int i = 0; root.getCause() != null && root.getCause() != root && i < 32; i++) {
+            root = root.getCause();
+        }
+        log.warn("A lock wait was refused ({}): answered 503 TRY_AGAIN: {}", cause, root.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(TRY_AGAIN_RETRY_AFTER_SECONDS))
+                .cacheControl(CacheControl.noStore())
+                .body(ApiResult.<RetryAfterDetail>builder()
+                        .code(TRY_AGAIN)
+                        .message(TRY_AGAIN_MESSAGE)
+                        .data(new RetryAfterDetail(TRY_AGAIN_RETRY_AFTER_SECONDS))
+                        .build());
+    }
+
+    /**
+     * The SQLSTATE of the first {@link java.sql.SQLException} in the cause chain
+     * that names a lock wait, or null: 55P03 (lock_not_available), 40P01
+     * (deadlock_detected), 40001 (serialization_failure).
+     */
+    static String lockSqlState(Throwable ex) {
+        int depth = 0;
+        for (Throwable t = ex; t != null && depth < 32; t = t.getCause(), depth++) {
+            if (t instanceof java.sql.SQLException sql) {
+                String state = sql.getSQLState();
+                if ("55P03".equals(state) || "40P01".equals(state) || "40001".equals(state)) {
+                    return state;
+                }
+            }
+        }
+        return null;
+    }
+
+    static String lockCause(Throwable ex) {
+        String state = lockSqlState(ex);
+        if ("55P03".equals(state)) return CAUSE_LOCK_TIMEOUT;
+        if ("40P01".equals(state)) return CAUSE_DEADLOCK;
+        if ("40001".equals(state)) return CAUSE_SERIALIZATION;
+        if (ex instanceof jakarta.persistence.LockTimeoutException
+                || ex instanceof org.springframework.dao.CannotAcquireLockException) {
+            return CAUSE_LOCK_TIMEOUT;
+        }
+        return CAUSE_OTHER;
+    }
+
+    private io.micrometer.core.instrument.Counter lockCounter(String cause) {
+        if (meters == null) {
+            return null;
+        }
+        return lockCounters.computeIfAbsent(cause, k -> io.micrometer.core.instrument.Counter.builder(LOCK_METRIC)
+                .description("Requests answered 503 TRY_AGAIN because a lock wait was refused "
+                        + "(lock_timeout, deadlock or serialization failure)")
+                .tag("cause", k)
+                .register(meters));
+    }
+
     @ExceptionHandler(Exception.class)
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public ResponseEntity<ApiResult<Void>> handle(Exception ex) {
+        // A lock wait refused deep inside a wrapper (a TransactionSystemException,
+        // a JpaSystemException) is still a "try again", never a 500. The body
+        // carries data.retryAfterSeconds; the declared type is kept for callers.
+        if (lockSqlState(ex) != null) {
+            return (ResponseEntity) tryAgain(ex);
+        }
         // Don't swallow the cause: a 500 with an opaque body is hard enough to
         // diagnose in prod without the stack trace also being missing from the
         // logs. The response stays generic so we don't leak internals; the log

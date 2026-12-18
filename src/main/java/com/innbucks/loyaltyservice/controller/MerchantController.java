@@ -224,17 +224,27 @@ public class MerchantController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "409",
-                    description = "A merchant with that name already exists in this tenant (case-insensitive)",
+                    description = "A merchant with that name already exists in this tenant (case-insensitive), or the "
+                            + "business already owns 50 merchants (SUPER_ADMIN is exempt)",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Name taken", value = """
+                            examples = {
+                                    @ExampleObject(name = "Name taken", value = """
                                     {
                                       "code": "MERCHANT_NAME_TAKEN",
                                       "message": "A merchant with that name already exists.",
                                       "data": null
                                     }
+                                    """),
+                                    @ExampleObject(name = "Too many merchants", value = """
+                                    {
+                                      "code": "MERCHANT_LIMIT_REACHED",
+                                      "message": "This business already has 50 merchants, the most allowed. Contact InnBucks to add more.",
+                                      "data": null
+                                    }
                                     """)
+                            }
                     )
             )
     })

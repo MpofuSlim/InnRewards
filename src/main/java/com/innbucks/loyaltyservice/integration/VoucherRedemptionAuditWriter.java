@@ -82,6 +82,9 @@ public class VoucherRedemptionAuditWriter {
 
     /** The write, in its own {@code REQUIRES_NEW} transaction. Never throws. */
     void write(VoucherRedemptionRejectedEvent e) {
+        if (!e.recordRow() && !e.markExpired()) {
+            return; // nothing to write: no transaction, no connection
+        }
         if (writeTransaction == null) {
             writeRow(e, null);
             return;
@@ -131,20 +134,9 @@ public class VoucherRedemptionAuditWriter {
      */
     private void writeRow(VoucherRedemptionRejectedEvent e, TransactionStatus status) {
         try {
-            VoucherRedemption r = new VoucherRedemption();
-            r.setTenantId(e.tenantId());
-            r.setVoucherId(e.voucherId());
-            r.setUserId(e.userId());
-            r.setMerchantId(e.merchantId());
-            r.setOutletCode(e.outletCode());
-            r.setIpAddress(e.ipAddress());
-            r.setDeviceFingerprint(e.deviceFingerprint());
-            r.setResult(VoucherRedemption.Result.REJECTED);
-            r.setReason(e.reason());
-            r.setRedeemedBy(e.redeemedBy());
-            r.setShopId(e.shopId());
-            r.setPostedByStaff(e.postedByStaff());
-            redemptions.saveAndFlush(r);
+            if (e.recordRow()) {
+                saveRow(e);
+            }
 
             if (e.markExpired()) {
                 // Guarded and idempotent: the UPDATE re-checks the deadline and
@@ -165,5 +157,23 @@ public class VoucherRedemptionAuditWriter {
                 status.setRollbackOnly();
             }
         }
+    }
+
+    /** The REJECTED row itself; skipped when the caller's evidence budget is spent ({@code recordRow}). */
+    private void saveRow(VoucherRedemptionRejectedEvent e) {
+        VoucherRedemption r = new VoucherRedemption();
+        r.setTenantId(e.tenantId());
+        r.setVoucherId(e.voucherId());
+        r.setUserId(e.userId());
+        r.setMerchantId(e.merchantId());
+        r.setOutletCode(e.outletCode());
+        r.setIpAddress(e.ipAddress());
+        r.setDeviceFingerprint(e.deviceFingerprint());
+        r.setResult(VoucherRedemption.Result.REJECTED);
+        r.setReason(e.reason());
+        r.setRedeemedBy(e.redeemedBy());
+        r.setShopId(e.shopId());
+        r.setPostedByStaff(e.postedByStaff());
+        redemptions.saveAndFlush(r);
     }
 }

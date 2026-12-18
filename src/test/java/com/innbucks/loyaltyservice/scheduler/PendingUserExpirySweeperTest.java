@@ -38,8 +38,8 @@ class PendingUserExpirySweeperTest {
         users = mock(LoyaltyUserRepository.class);
         metrics = mock(LoyaltyMetrics.class);
         sweeper = new PendingUserExpirySweeper(users, metrics, 90);
-        when(users.findPendingButRegistered()).thenReturn(List.of());
-        when(users.findStaleUnregistered(any())).thenReturn(List.of());
+        when(users.findPendingButRegisteredPage(any(), any())).thenReturn(List.of());
+        when(users.findStaleUnregisteredPage(any(), any(), any())).thenReturn(List.of());
     }
 
     private static LoyaltyUser pending() {
@@ -54,7 +54,7 @@ class PendingUserExpirySweeperTest {
     @DisplayName("heals a PENDING row whose phone is registered")
     void healArm_promotesRegisteredPendingRows() {
         LoyaltyUser stale = pending();
-        when(users.findPendingButRegistered()).thenReturn(List.of(stale));
+        when(users.findPendingButRegisteredPage(any(), any())).thenReturn(List.of(stale));
 
         sweeper.sweep();
 
@@ -67,7 +67,7 @@ class PendingUserExpirySweeperTest {
     @DisplayName("ages out an unregistered PENDING row and stamps it PENDING_EXPIRED")
     void ageOutArm_stampsTheReason() {
         LoyaltyUser stale = pending();
-        when(users.findStaleUnregistered(any())).thenReturn(List.of(stale));
+        when(users.findStaleUnregisteredPage(any(), any(), any())).thenReturn(List.of(stale));
 
         sweeper.sweep();
 
@@ -84,10 +84,10 @@ class PendingUserExpirySweeperTest {
         // status and age alone, so it would sweep a customer who HAD proven
         // their number but whose projection had not caught up — into INACTIVE,
         // a state the promote webhook deliberately refuses to recover. The
-        // NOT EXISTS in findStaleUnregistered is the whole difference.
+        // NOT EXISTS in findStaleUnregistered(Page) is the whole difference.
         sweeper.sweep();
 
-        verify(users).findStaleUnregistered(any());
+        verify(users).findStaleUnregisteredPage(any(), any(), any());
         verify(users, org.mockito.Mockito.never())
                 .findByStatusAndCreatedAtBefore(any(), any());
     }
@@ -99,7 +99,7 @@ class PendingUserExpirySweeperTest {
 
         sweeper.sweep();
 
-        verify(users).findStaleUnregistered(cutoff.capture());
+        verify(users).findStaleUnregisteredPage(cutoff.capture(), any(), any());
         Instant expected = Instant.now().minus(90, ChronoUnit.DAYS);
         assertThat(java.time.Duration.between(cutoff.getValue(), expected).abs())
                 .isLessThan(java.time.Duration.ofSeconds(5));

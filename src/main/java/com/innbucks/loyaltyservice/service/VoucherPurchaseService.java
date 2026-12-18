@@ -109,6 +109,15 @@ public class VoucherPurchaseService {
         this.cardPosCurrencies = parseCurrencies(props.voucher().cardPosCurrencies());
     }
 
+    // Open-order caps (2026-12-17, "Outage risks are bounded" in CLAUDE.md).
+    // Setter-injected so a VoucherPurchaseService built by hand checks nothing.
+    private VoucherOrderLimits orderLimits = VoucherOrderLimits.off();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setOrderLimits(VoucherOrderLimits orderLimits) {
+        this.orderLimits = orderLimits;
+    }
+
     /** Blank (or unbound, in a unit test) falls back to the ZW terminals' USD + ZWG. */
     static Set<String> parseCurrencies(String csv) {
         String source = csv == null || csv.isBlank() ? "USD,ZWG" : csv;
@@ -209,6 +218,9 @@ public class VoucherPurchaseService {
         order.setIssuerPhone(CallerDetails.currentUnprovenPhoneClaim());
         order.setIssuerEmail(CallerDetails.currentEmail());
         order.setExpiresAt(Instant.now().plus(orderTtl));
+        // Last, after every check above, so each earlier refusal answers as
+        // before; and before the write, so a refused order leaves no row.
+        orderLimits.requireRoomForOrder(payerPhone);
         orders.save(order);
 
         log.info("Voucher purchase order created orderRef={} tenantId={} merchantId={} amount={} {} payer={}",

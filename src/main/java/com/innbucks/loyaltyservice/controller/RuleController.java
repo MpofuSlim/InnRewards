@@ -176,6 +176,22 @@ public class RuleController {
                                             """)
                             }
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "409",
+                    description = "The scope (this merchant, or the tenant-wide standard) already has 20 active rules for "
+                            + "this transaction type. Deactivate one first. SUPER_ADMIN is exempt.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Too many active rules", value = """
+                                    {
+                                      "code": "RULE_LIMIT_REACHED",
+                                      "message": "This merchant already has 20 active rules for PURCHASE. Deactivate one before adding another.",
+                                      "data": null
+                                    }
+                                    """)
+                    )
             )
     })
     @PreAuthorize("hasAnyRole('MERCHANT_ADMIN','SHOP_ADMIN','TENANT_ADMIN','PLATFORM_ADMIN','SUPER_ADMIN')")
@@ -484,17 +500,27 @@ public class RuleController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "409",
-                    description = "A campaign with that name already exists for this (tenant, merchant) scope (case-insensitive)",
+                    description = "A campaign with that name already exists for this (tenant, merchant) scope (case-insensitive), "
+                            + "or the scope already has 20 campaigns that have not ended (SUPER_ADMIN is exempt)",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Name taken", value = """
+                            examples = {
+                                    @ExampleObject(name = "Name taken", value = """
                                     {
                                       "code": "CAMPAIGN_NAME_TAKEN",
                                       "message": "A campaign with that name already exists.",
                                       "data": null
                                     }
+                                    """),
+                                    @ExampleObject(name = "Too many campaigns", value = """
+                                    {
+                                      "code": "CAMPAIGN_LIMIT_REACHED",
+                                      "message": "This merchant already has 20 campaigns that have not ended. Wait for one to end before adding another.",
+                                      "data": null
+                                    }
                                     """)
+                            }
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(

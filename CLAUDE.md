@@ -1692,6 +1692,193 @@ till's lock not blocking another shop), `LookupAndQrLimitsBindingTest` (the keys
 bind through the real binder, the yaml names each), `GlobalExceptionHandlerDispatchTest`
 and `SetScaleRoundingModeTest`.
 
+## Outage risks are bounded: reports, exports, caps, lock waits, sweeps, unpaid orders (2026-12-17)
+
+**One caller, or one slow statement, can no longer take the service down for
+everyone.** Bot-abuse batch 4 ("outage risks"), no ticket (owner: these batches
+run without tickets). Owner decision (2026-12-16): staging first, and **nothing
+may change for partners** (GAAP's till on POS guide v2.6, the partner voucher
+API / MWOS, the bank's support portal): a refusal a partner could meet ships in
+WATCH mode; portal-only refusals (Foundry console) are enforced. Every new
+metric series is registered at 0.
+
+- **O1, a points time series covers at most 366 days, both days included**
+  (`ReportingService.requireSeriesRange`, `MAX_SERIES_DAYS`):
+  `GET /loyalty/reports/points/time-series` builds one row per day in Java, so a
+  `from` in year 1 built millions of rows. Over it: `400 RANGE_TOO_LONG` "from
+  and to can be at most 366 days apart, both days included. Ask for a shorter
+  range.", before any query. Only that day-by-day report: the SQL-aggregated
+  reports and every POS-guide read (`/transactions/my-shop` included) are
+  unchanged.
+- **O2, exports are bounded** (`GET /loyalty/reports/transactions/export`,
+  `/reports/vouchers/export`, `/reports/vouchers/export/operator`; Foundry
+  portal only):
+  - **Concurrency** (`service/ExportGate`): at most `export-max-concurrent`
+    (`LOYALTY_EXPORT_MAX_CONCURRENT`, 2) running per replica, and
+    `export-max-per-caller` (`LOYALTY_EXPORT_MAX_PER_CALLER`, 1) per account
+    (userId, else email). Over either: `429 EXPORT_BUSY` "An export is already
+    running. Please wait for it to finish, then try again." with `Retry-After`
+    (`LOYALTY_EXPORT_RETRY_AFTER_SECONDS`, 30). Per replica, in memory: a
+    restart forgets running exports (they died with it).
+  - **Rows:** at most `export-max-rows` (`LOYALTY_EXPORT_MAX_ROWS`, 100000). A
+    larger export is cut there and says so in two headers set BEFORE the first
+    byte: `X-Export-Truncated: true`, `X-Export-Row-Limit: <n>`
+    (`CsvResponseWriter`, a `TruncationAware`). The CSV body itself gains no
+    line, so a parser that reads it as a table still works. Truncation is
+    detected by asking for the row after the limit before writing.
+  - **No transaction is held across the export**: the write methods are
+    `NOT_SUPPORTED`; each page (`export-page-size`, `LOYALTY_EXPORT_PAGE_SIZE`,
+    500) is read in its own short read-only transaction under `SET LOCAL
+    statement_timeout` (`export-statement-timeout`,
+    `LOYALTY_EXPORT_STATEMENT_TIMEOUT`, 30s), by KEYSET (transactions by
+    `(created_at, id)`, vouchers by `(issued_at DESC, id DESC)`, never OFFSET),
+    built into a chunk and written to the client with no connection held. A
+    slow client therefore holds a gate place, never a pooled connection.
+  - Outcomes counted on `loyalty.export{export=transactions|vouchers,
+    outcome=completed|truncated|failed|busy}`.
+- **O3, configuration caps** (Foundry portal only, enforced; SUPER_ADMIN
+  exempt; existing rows are never refused, only a NEW one past the cap):
+  - active rules per (tenant, merchant, transaction type), tenant-wide rules
+    counted on their own: `max-active-rules` (`LOYALTY_MAX_ACTIVE_RULES`, 20,
+    1..100) → `409 RULE_LIMIT_REACHED` "This merchant already has 20 active
+    rules for PURCHASE. Deactivate one before adding another." (tenant-wide:
+    "This programme already has 20 active tenant-wide rules for …");
+  - campaigns that have not ended per (tenant, merchant):
+    `max-active-campaigns` (`LOYALTY_MAX_ACTIVE_CAMPAIGNS`, 20, 1..100) →
+    `409 CAMPAIGN_LIMIT_REACHED` "This merchant already has 20 campaigns that
+    have not ended. Wait for one to end before adding another.";
+  - merchants per organization: `max-merchants-per-organization`
+    (`LOYALTY_MAX_MERCHANTS_PER_ORGANIZATION`, 50; 0 = off) → `409
+    MERCHANT_LIMIT_REACHED` "This business already has 50 merchants, the most
+    allowed. Contact InnBucks to add more." (an unowned merchant is not
+    counted).
+  - Counted on `loyalty.config.limit{kind=rule|campaign|merchant}`. Soft caps:
+    two creates at the same instant can each see room (overshoot by one).
+  - **The earn path's rule and campaign reads are bounded too**:
+    `LoyaltyRuleRepository.findApplicable` reads the merchant's rules and the
+    tenant-wide rules in two queries of at most
+    `CapacityProperties.APPLICABLE_FETCH_LIMIT` (100) each, newest first, so a
+    merchant's rules can never push the tenant-wide ones out;
+    `CampaignRepository.findActive` reads at most 100, highest multiplier first.
+    With the caps at 20 and 100 the bound only matters for rows written before
+    the caps (or by SUPER_ADMIN).
+- **O4, lock waits are bounded and answered 503, never a 500 or a hang**:
+  - Every pooled connection runs `SET lock_timeout = '<DB_LOCK_TIMEOUT>'`
+    (Hikari `connection-init-sql`, default `5s`; `0` = wait for ever, as
+    before). A statement that waits longer for a row or advisory lock fails
+    with 55P03.
+  - **Flyway is exempt**: `spring.flyway.init-sqls: SET lock_timeout = 0`, so a
+    migration still waits as long as it always did (each migration that needs a
+    bound says `SET LOCAL lock_timeout` itself), and `FlywayLockTimeoutConfig`
+    soft-evicts the pool after migrating, so no connection Flyway touched is
+    handed to the app with its setting.
+  - `GlobalExceptionHandler` answers `PessimisticLockingFailureException`
+    (`CannotAcquireLockException` included), the JPA `PessimisticLockException`
+    / `LockTimeoutException`, and ANY exception whose cause chain carries
+    SQLState 55P03 (lock timeout), 40P01 (deadlock) or 40001 (serialization)
+    with `503 TRY_AGAIN` "We're busy right now. Please try again in a moment.",
+    `Retry-After: 2`, `data.retryAfterSeconds`, `no-store`. **The SQLState walk
+    is load-bearing**: through `JdbcTemplate` a 55P03 arrives UNTRANSLATED
+    (`UncategorizedSQLException`, measured on Postgres 16), only JPA makes it a
+    lock exception. Counted on `loyalty.db.lock_refused{cause=lock_timeout|deadlock|serialization|other}`.
+  - **This one is partner-visible and cannot be watched**: a till, partner or
+    support request that waited more than 5 s for a lock (it used to wait, then
+    usually succeed, or meet the gateway's timeout) is now `503 TRY_AGAIN`.
+    Normal waits are milliseconds. Read `loyalty_db_lock_refused_total` on
+    staging; raise `DB_LOCK_TIMEOUT` (or set `0`) on a host before any refusal
+    reaches a partner.
+- **O5, the expiry sweeps are paged** (`scheduler/PagedSweep`):
+  `VoucherExpirySweeper` and `PendingUserExpirySweeper` (heal and age-out) work
+  in pages of `sweep-page-size` (`LOYALTY_SWEEP_PAGE_SIZE`, 500), each its own
+  short transaction, by keyset on id, at most `sweep-max-pages`
+  (`LOYALTY_SWEEP_MAX_PAGES`, 200) a run (the rest waits for the next run). A
+  page that fails is logged, counted and stepped over; it never rolls back the
+  pages before it. ShedLock names and schedules are unchanged. Counted on
+  `loyalty.sweep.pages{sweep=voucher_expiry|pending_heal|pending_age_out,
+  outcome=done|failed|capped}`. The scheduler has its own pool:
+  `spring.task.scheduling.pool.size` (`LOYALTY_SCHEDULER_POOL_SIZE`, 4), so one
+  long job no longer delays every other job.
+- **O6a, unpaid voucher purchase orders:**
+  - **Purged** (`scheduler/VoucherOrderPurgeJob`, daily 03:55,
+    `LOYALTY_VOUCHER_ORDER_PURGE_CRON`, ShedLock `voucherOrderPurge`): orders
+    whose deadline passed more than `voucher-order-retention-days`
+    (`LOYALTY_VOUCHER_ORDER_RETENTION_DAYS`, 30, at least 7 because a late
+    payment confirm is still honoured) ago, in batches
+    (`LOYALTY_VOUCHER_ORDER_PURGE_BATCH_SIZE` 500, at most
+    `_PURGE_MAX_BATCHES` 200 a run), each its own transaction. **Never** an
+    order that was paid, issued a voucher, belongs to a partner, is pay-at-redeem
+    or holds a reserved code, carries a payment reference, still has an
+    electronic payment window open, or has a redeem-payment row
+    (`VoucherPurchaseOrderRepository.purgeUnpaidBefore`; change its predicate
+    only with its IT). `LOYALTY_VOUCHER_ORDER_PURGE_ENABLED=false` stops it.
+    Counted on `loyalty.retention.purged{table=voucher_purchase_orders}`.
+  - **Capped** (`service/VoucherOrderLimits`): at most
+    `voucher-order-max-open-per-caller` (`LOYALTY_VOUCHER_ORDER_MAX_OPEN_PER_CALLER`,
+    10) open (PENDING_PAYMENT, not past its deadline) orders per creating
+    account and `voucher-order-max-open-per-payer` (`…_PER_PAYER`, 10) per payer
+    phone, checked just before the order is written. A POS key (it holds
+    SHOP_USER, so it may call `POST /loyalty/vouchers/purchase`, though the
+    guide does not list it) is `watch` (`LOYALTY_VOUCHER_ORDER_POS_KEY_MODE`);
+    every other caller `enforce` (`LOYALTY_VOUCHER_ORDER_STAFF_MODE`): `429
+    VOUCHER_ORDER_LIMIT_REACHED` "Too many unpaid voucher orders are waiting.
+    Complete one or let it expire, then try again." with `Retry-After` = when
+    the first open order stops being payable. The partner API's orders are not
+    counted. Counted on `loyalty.voucher_order.limit{check=caller|payer,
+    caller=pos_key|staff, outcome=would_refuse|refused}`.
+  - **V84** adds two partial indexes on `voucher_purchase_orders`
+    (`idx_vpo_issuer_open` for the cap, `idx_vpo_unpaid_expires` for the purge).
+- **O6b, refusal evidence on a redeem is throttled per caller**
+  (`service/RefusalEvidenceBudget`): an EXPIRED, REVOKED or ALREADY_REDEEMED
+  voucher redeem writes its fraud row and its REJECTED audit row at most
+  `refusal-evidence-per-hour` (`LOYALTY_REFUSAL_EVIDENCE_PER_HOUR`, 20) times an
+  hour per caller (partner id, else account, else proven phone, else subject;
+  `FixedWindowCounter`, keys `loyalty:voucher:refusal:<sha256>`, TTL in the same
+  script). Past it the SAME answer is given and no row is written; the expiry
+  flip of an expired voucher still happens. Redis unavailable: written, as
+  before. These reasons are not in `FraudService.VELOCITY_REASONS`, so the
+  auto-block is unaffected. Counted on `loyalty.voucher.refusal_evidence{reason=expired|revoked|already_redeemed,
+  outcome=recorded|not_recorded|unchecked}`.
+
+**Rules not to break:** a new per-day series checks its range before it builds
+rows; an export never holds a transaction or a connection while it writes to
+the client, and pages by keyset; a new config cap refuses only a NEW row;
+Flyway keeps `lock_timeout = 0`; a lock refusal is `503 TRY_AGAIN`, never a 500,
+and the handler keeps reading the SQLState; a sweep is paged and never one
+transaction; the purge never touches a paid, partner, pay-at-redeem or
+in-window order; a limit a till or partner could meet ships in watch mode.
+
+**What production sees:** tills, the partner voucher API and the support
+portal: nothing, except that a request waiting more than 5 s for a database
+lock gets `503 TRY_AGAIN` instead of waiting (and a lock failure that used to be
+a 500 is a 503), and fewer duplicate refusal rows. `PosGuideV26ShapeTest` and
+`PosGuideV26ContractIT` pass unchanged. The Foundry portal: `400
+RANGE_TOO_LONG` on a time series over 366 days, `429 EXPORT_BUSY` on a second
+concurrent export, the truncation headers on an export over 100,000 rows, `409
+RULE_LIMIT_REACHED` / `CAMPAIGN_LIMIT_REACHED` / `MERCHANT_LIMIT_REACHED` past
+the caps, `429 VOUCHER_ORDER_LIMIT_REACHED` past 10 open unpaid orders. Unpaid
+orders older than 30 days disappear (from support's customer view too), and a
+payment confirm for one after that is a 404 into payment-service's operator
+queue. Swagger documents each.
+
+**Deploy:** loyalty-service alone. V84 builds two small partial indexes under a
+SHARE lock (`SET LOCAL lock_timeout = '10s'`: it fails rather than queue behind
+live traffic; a voucher purchase create waits for it). No cell key needed (every
+default is in `application.yaml`). **Rollback:** a clean `set image`; the old
+image ignores the indexes, and the Redis keys expire within an hour. Without a
+rollback: `DB_LOCK_TIMEOUT=0`, `LOYALTY_VOUCHER_ORDER_STAFF_MODE=watch`,
+`LOYALTY_VOUCHER_ORDER_PURGE_ENABLED=false`, `LOYALTY_REFUSAL_EVIDENCE_PER_HOUR=0`
+and higher caps switch the new behaviour off.
+
+Pinned by `ReportRangeAndExportBoundsTest`, `ExportGateTest`, `ConfigCapsTest`,
+`LockWaitTryAgainTest`, `OutageBoundsConfigTest` (the yaml lock settings, the
+Flyway evict, the scheduler pool, the binding and defaults, bad values failing
+the boot), `PagedSweepsTest`, `VoucherOrderAndRefusalBoundsTest`,
+`RefusalEvidenceWiringTest`, and against Postgres `OutageBoundsPostgresIT` (every
+pooled connection's lock timeout, a real 5 s lock wait answered 503 through the
+JdbcTemplate path, the purge deleting only abandoned orders, the open-order
+counts and V84's indexes, the export keyset reading every row once with equal
+timestamps, the bounded rule reads).
+
 ## Kill switches that act (2026-12-18)
 
 **Every switch InnBucks staff can pull now stops what it says it stops, and

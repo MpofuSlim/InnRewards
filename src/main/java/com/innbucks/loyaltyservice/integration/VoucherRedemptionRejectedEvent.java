@@ -61,5 +61,22 @@ public record VoucherRedemptionRejectedEvent(
         boolean markExpired,
         UUID redeemedBy,
         UUID shopId,
-        Boolean postedByStaff) {
+        Boolean postedByStaff,
+        boolean recordRow) {
+
+    /**
+     * Every refusal written, as before 2026-12-17.
+     *
+     * @param recordRow false when the caller's hourly refusal-evidence budget is
+     *                  spent (EXPIRED / REVOKED / ALREADY_REDEEMED only,
+     *                  {@code RefusalEvidenceBudget}): no REJECTED row is written,
+     *                  and the expiry flip still is.
+     */
+    public VoucherRedemptionRejectedEvent(UUID tenantId, UUID voucherId, UUID userId, UUID merchantId,
+                                          String outletCode, String ipAddress, String deviceFingerprint,
+                                          String reason, boolean markExpired, UUID redeemedBy, UUID shopId,
+                                          Boolean postedByStaff) {
+        this(tenantId, voucherId, userId, merchantId, outletCode, ipAddress, deviceFingerprint, reason,
+                markExpired, redeemedBy, shopId, postedByStaff, true);
+    }
 }

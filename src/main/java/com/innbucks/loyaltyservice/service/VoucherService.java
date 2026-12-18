@@ -1694,9 +1694,14 @@ public class VoucherService {
             // applied: this transaction holds a PESSIMISTIC_WRITE lock on the
             // row, so a second transaction trying to update it would block on us
             // while we waited on it.
-            rejectRedemption(v, merchantId, req, "expired", true);
-            recordAttempt(tenantId, req, merchantId, v.getCode(),
-                    FraudAttempt.Reason.EXPIRED, "redemption after expiry");
+            // Evidence of these three refusals is budgeted per caller (2026-12-17):
+            // past it the same answer, no rows; the expiry flip still happens.
+            boolean evidence = refusalEvidence.record(RefusalEvidenceBudget.EXPIRED, partnerIdOf(partner));
+            rejectRedemption(v, merchantId, req, "expired", true, evidence);
+            if (evidence) {
+                recordAttempt(tenantId, req, merchantId, v.getCode(),
+                        FraudAttempt.Reason.EXPIRED, "redemption after expiry");
+            }
             throw LoyaltyException.badRequest("EXPIRED", "This voucher has expired.");
         }
 
@@ -1708,9 +1713,11 @@ public class VoucherService {
         // fact wins. (revoke() only sets the status and never zeroes the uses, so
         // a revoked voucher with uses left answered REVOKED under either order.)
         if (v.getStatus() == Voucher.Status.REVOKED) {
-            rejectRedemption(v, merchantId, req, "revoked");
-            recordAttempt(tenantId, req, merchantId, v.getCode(),
-                    FraudAttempt.Reason.ALREADY_REDEEMED, "redemption of a revoked voucher");
+            if (refusalEvidence.record(RefusalEvidenceBudget.REVOKED, partnerIdOf(partner))) {
+                rejectRedemption(v, merchantId, req, "revoked");
+                recordAttempt(tenantId, req, merchantId, v.getCode(),
+                        FraudAttempt.Reason.ALREADY_REDEEMED, "redemption of a revoked voucher");
+            }
             throw LoyaltyException.conflict("REVOKED", "This voucher is no longer valid.");
         }
         // Exhausted = nothing left to spend (V61). Same code and message as when
@@ -1719,9 +1726,11 @@ public class VoucherService {
         BigDecimal remaining = remainingBalanceOf(v);
         if (v.getStatus() == Voucher.Status.REDEEMED || v.getUsesRemaining() <= 0
                 || (remaining != null && remaining.signum() <= 0)) {
-            rejectRedemption(v, merchantId, req, "already redeemed");
-            recordAttempt(tenantId, req, merchantId, v.getCode(),
-                    FraudAttempt.Reason.ALREADY_REDEEMED, "duplicate redemption attempt");
+            if (refusalEvidence.record(RefusalEvidenceBudget.ALREADY_REDEEMED, partnerIdOf(partner))) {
+                rejectRedemption(v, merchantId, req, "already redeemed");
+                recordAttempt(tenantId, req, merchantId, v.getCode(),
+                        FraudAttempt.Reason.ALREADY_REDEEMED, "duplicate redemption attempt");
+            }
             throw LoyaltyException.conflict("ALREADY_REDEEMED", "This voucher has already been fully redeemed.");
         }
 
@@ -2380,11 +2389,30 @@ public class VoucherService {
      */
     private void rejectRedemption(Voucher v, UUID merchantId, Dtos.RedeemVoucherRequest req,
                                   String reason, boolean markExpired) {
+        rejectRedemption(v, merchantId, req, reason, markExpired, true);
+    }
+
+    /** ... with {@code recordRow} false when the caller's refusal-evidence budget is spent. */
+    private void rejectRedemption(Voucher v, UUID merchantId, Dtos.RedeemVoucherRequest req,
+                                  String reason, boolean markExpired, boolean recordRow) {
         events.publishEvent(new com.innbucks.loyaltyservice.integration.VoucherRedemptionRejectedEvent(
                 v.getTenantId(), v.getId(), req.userId(), merchantId, req.outletCode(),
                 req.ipAddress(), req.deviceFingerprint(), reason, markExpired,
                 CallerDetails.currentUserId(), CallerDetails.currentShopId(),
-                CallerDetails.currentPosterIsStaff()));
+                CallerDetails.currentPosterIsStaff(), recordRow));
+    }
+
+    private static UUID partnerIdOf(PartnerRedeemScope partner) {
+        return partner == null ? null : partner.partnerId();
+    }
+
+    // EXPIRED / REVOKED / ALREADY_REDEEMED evidence per caller (2026-12-17).
+    // Setter-injected so a VoucherService built by hand records every refusal.
+    private RefusalEvidenceBudget refusalEvidence = RefusalEvidenceBudget.off();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRefusalEvidence(RefusalEvidenceBudget refusalEvidence) {
+        this.refusalEvidence = refusalEvidence;
     }
 
     public void revoke(UUID tenantId, UUID voucherId) {

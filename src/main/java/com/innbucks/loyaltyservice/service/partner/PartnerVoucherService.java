@@ -162,6 +162,17 @@ public class PartnerVoucherService {
     private final Duration orderTtl;
     private final Clock clock;
 
+    // The kill switches (2026-12-18). Setter-injected: a PartnerVoucherService built by hand in a
+    // unit test checks nothing, exactly as before.
+    private com.innbucks.loyaltyservice.service.KillSwitches killSwitches =
+            com.innbucks.loyaltyservice.service.KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(com.innbucks.loyaltyservice.service.KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null
+                ? com.innbucks.loyaltyservice.service.KillSwitches.allOpen() : killSwitches;
+    }
+
     public PartnerVoucherService(VoucherPartnerMerchantRepository links, MerchantRepository merchants,
                                  VoucherPurchaseOrderRepository orders, VoucherRepository vouchers,
                                  VoucherRedemptionRepository redemptions, VoucherService voucherService,
@@ -223,6 +234,13 @@ public class PartnerVoucherService {
             return replay(existing, sale, linked);
         }
 
+        // The runtime off-switch and the tenant suspension (2026-12-18, "Kill
+        // switches that act"): after the replay (a retried sale gets its voucher
+        // back), before an order exists or any funding starts. The switch refuses
+        // every caller; the suspension is watched for the partner API per
+        // loyalty.kill-switches.partner-mode.
+        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.VOUCHER_ISSUE);
+        killSwitches.requireTenantOpen(linked.merchant().getTenantId());
         List<UUID> redeemableAt = sale.payAtRedeem() ? List.of() : resolveRedeemableAt(linked, sale.redeemable());
         requireWithinLimits(linked, sale);
         if (sale.evidenceKey() != null && Boolean.TRUE.equals(readTx.execute(s -> payments
@@ -554,6 +572,11 @@ public class PartnerVoucherService {
         Routed routed = guard.attemptAs(guardIdentity(partner, merchantId, scope.endUserRef()), () -> {
             VoucherPurchaseOrder unpaid = unpaidPayAtRedeem(partner, linked, req.code(), scope);
             if (unpaid != null) {
+                // A pay-at-redeem code moves money HERE (Flow 2): a suspended
+                // tenant is asked first (2026-12-18), watched for the partner per
+                // loyalty.kill-switches.partner-mode. A paid-for voucher asks in
+                // VoucherService's redeem.
+                killSwitches.requireTenantOpen(linked.merchant().getTenantId());
                 return new Routed(claimPayment(linked, unpaid, req, channel, currency, scope, reference), null);
             }
             if (req.funding() != null) {

@@ -615,8 +615,11 @@ loyalty:
     # as a large credit — and the daily figure sums absolute values, so posting
     # +N then -N cannot present as a day of zero activity.
     #
-    # Set either to 0 to disable that half. Tune to the largest correction a
-    # shop manager should be able to make unaided.
+    # Both must be POSITIVE (2026-12-18): 0, a negative value or blank used to
+    # mean "no ceiling" and now refuse the boot (AdjustmentCeilingCheck). To lift
+    # a ceiling set a large value on purpose; to stop adjustments pull the
+    # 'adjustments' runtime switch. Tune to the largest correction a shop
+    # manager should be able to make unaided.
     max-per-adjustment: ${LOYALTY_MAX_PER_ADJUSTMENT:5000}
     max-daily-per-operator: ${LOYALTY_MAX_DAILY_ADJUSTMENT_PER_OPERATOR:20000}
     # How MANY adjustments (2026-12-16): each one texts the customer, so the
@@ -777,6 +780,27 @@ loyalty:
     support-purge-cron: ${LOYALTY_RETENTION_SUPPORT_PURGE_CRON:0 40 3 * * *}
   expiry-warning:
     days: ${LOYALTY_EXPIRY_WARNING_DAYS:7}
+  # Kill switches that act (2026-12-18, KillSwitches; CLAUDE.md "Kill switches
+  # that act"). partner-mode: how a suspended tenant, and a switched-off merchant
+  # or shop on a points earn or burn, treat a partner caller (a POS key's till,
+  # the partner voucher API, the bank's support portal): watch counts
+  # loyalty.kill_switch{outcome=would_refuse} and lets it through, enforce
+  # refuses it. Everyone else is always refused. off is refused at boot. The
+  # caches bound how long another replica takes to see a change.
+  kill-switches:
+    partner-mode: ${LOYALTY_KILL_SWITCH_PARTNER_MODE:watch}
+    tenant-status-ttl: ${LOYALTY_KILL_SWITCH_TENANT_STATUS_TTL:10s}
+    switch-ttl: ${LOYALTY_KILL_SWITCH_SWITCH_TTL:5s}
+  # Production interlocks (ProductionInterlocks): true only on a production
+  # host, in its gitignored local file. With it set, the service refuses to
+  # boot while SIMULATED partner funding, the public test surface or a retired
+  # partner-registration mode (innbucks / veengu) is on, unless that feature's
+  # own opt-in below is also true. Default false: staging boots as before.
+  production: ${LOYALTY_PRODUCTION:false}
+  production-allowed:
+    simulated-funding: ${LOYALTY_VOUCHER_PARTNER_SIMULATED_FUNDING_PRODUCTION_ALLOWED:false}
+    public-test: ${LOYALTY_PUBLIC_TEST_PRODUCTION_ALLOWED:false}
+    retired-registration-mode: ${LOYALTY_PARTNER_REGISTRATION_RETIRED_MODE_PRODUCTION_ALLOWED:false}
   public-test:
     # TEST-ONLY unauthenticated endpoints under /loyalty/public/** — no bearer
     # token, no X-Tenant-Id. They exist so a frontend can be built against real

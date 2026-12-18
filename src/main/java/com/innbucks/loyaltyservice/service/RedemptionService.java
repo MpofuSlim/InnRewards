@@ -41,6 +41,15 @@ public class RedemptionService {
     private final ExchangeRateService fx;
     private final MerchantAuthz merchantAuthz;
 
+    // Setter-injected so a RedemptionService built by hand in a unit test checks
+    // nothing, exactly as before (2026-12-18).
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public RedemptionService(UserService users, MerchantService merchants,
                              WalletService walletService,
                              LoyaltyTransactionRepository transactions,
@@ -252,6 +261,15 @@ public class RedemptionService {
                         "This reference is already used by a non-redemption transaction.");
             }
         }
+
+        // The kill switches (2026-12-18, "Kill switches that act"): a burn in a
+        // suspended tenant, at a switched-off merchant or from a switched-off
+        // shop's till moves nothing. After the replay above, so a till retrying a
+        // burn made before the switch-off gets that burn back; with the voucher
+        // redeem's codes, words and order (shop, then merchant). Nothing is
+        // written before it.
+        killSwitches.requireTenantOpen(tenantId);
+        killSwitches.requireOpenForBurn(tenantId, m, CallerDetails.currentShopId());
 
         // The redemption formula (business-model point 4): the PLATFORM decides
         // what a point is worth, not the caller's till. When the request carries a

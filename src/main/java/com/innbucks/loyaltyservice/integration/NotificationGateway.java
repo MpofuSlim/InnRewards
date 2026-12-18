@@ -524,6 +524,7 @@ public class NotificationGateway {
             case NOT_LOCAL_MOBILE -> "Not sent: messages go only to local mobile numbers.";
             case RECIPIENT_BUDGET -> "Not sent: this number has had the most messages allowed for now.";
             case MERCHANT_BUDGET -> "Not sent: this merchant has sent the most messages allowed for now.";
+            case PAUSED -> "Not sent: customer messages are paused for now.";
             case SEND -> "Sent.";
         };
     }

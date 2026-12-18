@@ -90,7 +90,9 @@ public class CustomerMessageGuard {
         SEND(null),
         NOT_LOCAL_MOBILE("not_local_mobile"),
         RECIPIENT_BUDGET("recipient_budget"),
-        MERCHANT_BUDGET("merchant_budget");
+        MERCHANT_BUDGET("merchant_budget"),
+        /** The {@code customerMessages} runtime off-switch is OFF (2026-12-18, "Kill switches that act"). */
+        PAUSED("paused");
 
         private final String reason;
 
@@ -135,6 +137,14 @@ public class CustomerMessageGuard {
     private final boolean permitAll;
     private final Map<String, Counter> counters = new ConcurrentHashMap<>();
     private final AtomicLong lastWarn = new AtomicLong(System.nanoTime() - LOG_INTERVAL_NANOS);
+
+    private volatile com.innbucks.loyaltyservice.service.KillSwitches killSwitches;
+
+    /** The runtime off-switches (2026-12-18). Unset (a guard built by hand): never paused. */
+    @Autowired(required = false)
+    public void setKillSwitches(com.innbucks.loyaltyservice.service.KillSwitches killSwitches) {
+        this.killSwitches = killSwitches;
+    }
 
     @Autowired
     public CustomerMessageGuard(MessageProperties props, ObjectProvider<StringRedisTemplate> redisProvider,
@@ -205,6 +215,13 @@ public class CustomerMessageGuard {
     }
 
     private Verdict decide(String phone, Kind kind, UUID merchantId) {
+        // The customerMessages off-switch (2026-12-18): first, so a paused cell
+        // spends no budget and asks Redis nothing. Never refuses the action.
+        com.innbucks.loyaltyservice.service.KillSwitches switches = killSwitches;
+        if (switches != null
+                && !switches.isOn(com.innbucks.loyaltyservice.service.KillSwitches.Feature.CUSTOMER_MESSAGES)) {
+            return Verdict.PAUSED;
+        }
         String e164 = phone == null ? null : MsisdnValidator.normalizeToE164(phone, country).orElse(null);
         if (Boolean.TRUE.equals(props.localMobileOnly()) && !MsisdnValidator.isLocalMobile(e164, country)) {
             return Verdict.NOT_LOCAL_MOBILE;

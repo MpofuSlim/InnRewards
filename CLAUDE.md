@@ -1879,6 +1879,165 @@ JdbcTemplate path, the purge deleting only abandoned orders, the open-order
 counts and V84's indexes, the export keyset reading every row once with equal
 timestamps, the bounded rule reads).
 
+## Kill switches that act (2026-12-18)
+
+**Every switch InnBucks staff can pull now stops what it says it stops, and
+nothing changes for anyone while no switch is pulled.** Bot-abuse batch 6a, no
+ticket (owner: these batches run without tickets). Four findings, each checked
+against master (41a2fa1) first; all four held.
+
+1. **A suspended tenant moves no value** (`service/KillSwitches.requireTenantOpen`).
+   `POST /loyalty/tenants/{id}/suspend` only ever WROTE `tenants.status`; nothing
+   read it, though its Swagger promised refusals.
+   - **Refused: `403 TENANT_SUSPENDED` "This loyalty programme is suspended.
+     Points and vouchers can't be used in it right now."** for any status but
+     ACTIVE (SUSPENDED, and INACTIVE, which no code writes). Asked at: every earn
+     (`TransactionService.post`, 5 args: the portal, the till, the guest checkout,
+     a merchant QR's consume, the ticketing S2S earn), every points burn
+     (`RedemptionService.redeemPoints`, AFTER the reference replay, so a retry of
+     a burn made before the suspension replays), every points transfer
+     (`TransferService.transfer`), every adjustment (both screens, `adjustAs`),
+     QR issue and consume, voucher issue / bulk issue / list / transfer, a
+     voucher redeem (`doRedeem`, at the place check, after the replay), a new
+     voucher purchase order, and the partner API's generate (after its replay)
+     and pay-at-redeem.
+   - **Never refused:** reads (balances, reports, the till's balance lookup,
+     support), reversals and revokes (they take value back), the confirmation of
+     an order already made (`confirm-cash` / `confirm-card` / payment-service's
+     confirm: the money may have moved), tenant and merchant configuration.
+   - **One place, read briefly cached:** the status is read with `findById` and
+     kept per replica for `loyalty.kill-switches.tenant-status-ttl`
+     (`LOYALTY_KILL_SWITCH_TENANT_STATUS_TTL`, 10s, at most 60s); suspend and
+     activate forget it after commit on the replica that answered. **A suspend
+     bites at once there and within 10 s everywhere.** The 5-minute `tenants`
+     cache that `TenantContext` uses is never consulted for this. An unknown or
+     unreadable tenant is treated as open (the request then fails on its own).
+2. **A switched-off merchant or shop stops the points burn and the earn too**
+   (`requireOpenForBurn`, `requireShopOpenForEarn`), with the voucher redeem's
+   codes, words and order (owner decision, 2026-12-14): the till's own shop (the
+   token's `shopId` pin) `400 SHOP_INACTIVE` "This shop isn't accepting
+   purchases right now.", then the burning merchant `400 MERCHANT_INACTIVE`
+   "merchant is not active; no loyalty operations will run". The burn asks after
+   the reference replay. The earn asks the shop it is attributed to (the till's
+   pin, or the shop that issued a merchant QR) AFTER its own unchanged
+   `MERCHANT_INACTIVE` ("This merchant isn't accepting points right now."), so a
+   closed merchant's earn answers as before. An unknown or other tenant's shop is
+   not asked. The till checkout and the S2S checkout already refused both.
+3. **Five runtime off-switches** (`GET /loyalty/admin/switches`, `PUT
+   /loyalty/admin/switches/{name}` `{enabled, reason}`, `GET
+   /loyalty/admin/switches/history?name=&limit=`; SUPER_ADMIN only;
+   `RuntimeSwitchController`, `RuntimeSwitchService`). Env flags restarted the
+   only pod; these act in seconds. **ON unless changed; OFF refuses everyone,
+   partners included** (pulling one is always deliberate): `503 FEATURE_PAUSED`
+   with the switch's own words, `503 feature_paused` on the support portal's
+   surface (its lowercase style):
+
+   | switch | what it stops |
+   |---|---|
+   | `transfers` | `POST /loyalty/transfer`, transfer QR issue and consume, the public test send ("Points transfers are paused right now. Please try again later.") |
+   | `adjustments` | `POST /loyalty/transactions/adjust` and the support portal's adjustment ("Points adjustments are paused…") |
+   | `exports` | the three CSV exports (`/reports/transactions/export`, `/reports/vouchers/export`, `/export/operator`) ("Report exports are paused…") |
+   | `voucherIssue` | issue, bulk issue, voucher lists (after the list's replay), new purchase orders, the partner API's generate ("Issuing vouchers is paused…"); a paid order still gets its voucher |
+   | `customerMessages` | every SMS / WhatsApp to a customer is SKIPPED and counted (`CustomerMessageGuard` verdict `PAUSED`, `loyalty.message.suppressed{reason=paused}`, checked first, no budget spent; a voucher list line retries later); the support portal's send and voucher resend REFUSE (`feature_paused`). The action that caused a message is never refused. |
+
+   - **Stored durably, append-only** (V86 `runtime_switch_changes`: one row per
+     change, `switch_name`, `enabled`, `reason` (required, 3 to 500, markup
+     stripped), `changed_by` (the token's subject), `changed_by_id`,
+     `changed_at`; the latest row is the state; `@Immutable`, a save-and-read
+     repository, a trigger refusing UPDATE and DELETE). Every change is a WARN
+     `RUNTIME SWITCH <name> turned ON|OFF by <who>: <reason>`.
+   - **Read with a short cache** (`loyalty.kill-switches.switch-ttl`,
+     `LOYALTY_KILL_SWITCH_SWITCH_TTL`, 5s, at most 10s): one query reloads all
+     five; one caller reloads while the others keep the snapshot; a change
+     reloads after commit on the replica that answered. An unreadable table keeps
+     the last known state (ON at the very first read).
+   - **The adjustment ceilings' `0 = unlimited` inversion is gone**
+     (`config/AdjustmentCeilingCheck`): `LOYALTY_MAX_PER_ADJUSTMENT` and
+     `LOYALTY_MAX_DAILY_ADJUSTMENT_PER_OPERATOR` must be positive, or the boot is
+     refused naming the key. Setting 0 in an abuse wave would have REMOVED the
+     only bound on points minted from nothing. Refusing the boot, not reading 0
+     as "no adjustments": a host that set 0 meant "unlimited", and silently
+     locking its staff out is worse than a loud stalled rollout (the old pod keeps
+     serving). Neither key is set in any committed cell file (defaults 5000 /
+     20000), so a host that never set them boots as before; **check each host's
+     local file for a 0 before deploying.** The count caps keep `0 = off`.
+4. **Production interlocks** (`config/ProductionInterlocks`). Loyalty could not
+   tell production from staging (same image, same `prod,json` profiles, same
+   committed `cell.zw.env`). **`LOYALTY_PRODUCTION=true`** (`loyalty.production`,
+   default false, set only in production's local file) now refuses the boot
+   while any of these is on, unless its own opt-in is also true (ticketing's
+   `DEVICE_SECURITY_TEST_OTP_PRODUCTION_ALLOWED` pattern):
+   - SIMULATED partner funding → `LOYALTY_VOUCHER_PARTNER_SIMULATED_FUNDING_PRODUCTION_ALLOWED`;
+   - the public test surface → `LOYALTY_PUBLIC_TEST_PRODUCTION_ALLOWED`;
+   - partner registration enabled in a RETIRED mode that mints sessions
+     (`innbucks`, `veengu`) → `LOYALTY_PARTNER_REGISTRATION_RETIRED_MODE_PRODUCTION_ALLOWED`.
+   - An opt-in in use is a WARN at every boot and 1 on
+     `loyalty.production.test_feature{feature=simulated_funding|public_test|retired_registration_mode}`.
+   - **Why a boot refusal cannot take a healthy production down by surprise:**
+     the flag is off until an operator sets it on purpose; if production then
+     runs one of the three, the new pod fails with an ERROR naming it and the
+     rolling update keeps the old pod. Staging never sets it and boots as before.
+
+**Partners (the rule for this batch): nothing changes for them while no switch
+is pulled.** A tenant, merchant or shop switched off BEFORE this release (when
+doing so changed nothing on these paths) could otherwise start refusing a till
+the moment the image rolls. So the NEW refusals of items 1 and 2 run, for a
+partner caller, in **`loyalty.kill-switches.partner-mode`
+(`LOYALTY_KILL_SWITCH_PARTNER_MODE`, default `watch`; `off` refuses the boot)**:
+counted `loyalty.kill_switch{gate=tenant_suspended|merchant_inactive|shop_inactive,
+outcome=would_refuse}`, WARNed (once an hour per subject, `LimitBreaches`), and
+let through. A partner caller is a POS key's till token (`CallerDetails.isPosApiKey`),
+a verified partner voucher API request (`PartnerRequest.ATTRIBUTE`), or a
+support-permission holder that is not SUPER_ADMIN (the bank's support portal;
+`KillSwitches.callerKind`). Everyone else (people at a till, the Foundry portal,
+the Super app, S2S) is refused. The runtime switches refuse partners too. Before
+enforcing on a host, read its `would_refuse`: it is what enforcing would refuse.
+Staging check before flipping (read-only): `SELECT id, code, status FROM tenants
+WHERE status <> 'ACTIVE'; SELECT id, name FROM merchants WHERE status <>
+'ACTIVE'; SELECT id, merchant_id, name FROM shops WHERE status <> 'ACTIVE';`.
+
+- **Metrics** (registered at 0): `loyalty.kill_switch{gate, outcome}`
+  (`loyalty_kill_switch_total`; gates `tenant_suspended`, `merchant_inactive`,
+  `shop_inactive` with `refused|would_refuse`, and each switch name with
+  `refused`), `loyalty.kill_switch.off{switch}` (gauge, 1 while OFF: alert when
+  a switch has been off for a day), `loyalty.message.suppressed{reason=paused}`,
+  `loyalty.production.test_feature{feature}`.
+- **Setter-injected everywhere** (`KillSwitches.allOpen()` by default), so a
+  service built with `new` in a unit test checks nothing, exactly as before.
+
+**Rules not to break:** a new value-moving door asks `requireTenantOpen` (and
+`KillSwitchWiringTest` lists it); a refusal that a replay could meet comes after
+the replay; reads, reversals, revokes and paid-order confirmations are never
+refused by a switch; a NEW refusal a partner could meet on existing state runs in
+partner-mode; a switch change always carries a reason and is never rewritten;
+never read a ceiling of 0 as "no ceiling" again.
+
+**What clients see while nothing is pulled:** nothing. Tills on POS guide v2.6
+(`PosGuideV26ShapeTest`, `PosGuideV26ContractIT` unchanged), the partner voucher
+API and the support portal: nothing, and on existing switched-off state only
+counted (watch). The Foundry portal and the Super app: the new refusals above,
+on a suspended tenant or a closed shop or merchant (a person at a till), and on a
+pulled switch. New SUPER_ADMIN endpoints `/loyalty/admin/switches/**` (the
+gateway's `/loyalty/**` route covers them).
+
+**Deploy:** loyalty-service alone. V86 is one new table and a trigger (no lock on
+anything live). Before deploying, check each host's local env for
+`LOYALTY_MAX_PER_ADJUSTMENT` / `LOYALTY_MAX_DAILY_ADJUSTMENT_PER_OPERATOR` of 0 or
+blank (the boot is refused). On production, set `LOYALTY_PRODUCTION=true` after
+the deploy has proved itself, on purpose. **Rollback:** a clean `set image`; the
+old image ignores the table (switches then do nothing, as before) and treats
+suspensions as before.
+
+Pinned by `KillSwitchesTest` (every gate, every caller kind, watch and enforce,
+caches, switches, series at 0), `KillSwitchWiringTest` (every door reaches the
+gates; reads, reversals and paid confirmations do not), `RuntimeSwitchServiceTest`,
+`CustomerMessagesPausedTest`, `AdjustmentCeilingCheckTest`,
+`ProductionInterlocksTest` and `KillSwitchesFlowIT` (real chain and Postgres: a
+cashier refused and a POS key watched in a suspended tenant and at a closed
+shop, a closed merchant's burn refused while a pre-switch-off burn replays,
+reads open, switches SUPER_ADMIN-only with a reason, adjustments and exports
+paused and resumed).
+
 ## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
 
 Four findings from the 2026-12-08 security review, each checked against master

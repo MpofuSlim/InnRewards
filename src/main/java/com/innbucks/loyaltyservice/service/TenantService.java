@@ -173,10 +173,27 @@ public class TenantService {
                 .toList();
     }
 
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    /** Setter-injected so a TenantService built by hand in a unit test keeps working. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
+    private void forgetStatusAfterCommit(UUID id) {
+        KillSwitches gate = killSwitches;
+        com.innbucks.loyaltyservice.util.AfterCommit.run(() -> gate.forgetTenant(id));
+    }
+
     @CacheEvict(value = CacheConfig.CACHE_TENANTS, key = "#id")
     public Dtos.TenantResponse suspend(UUID id) {
         Tenant t = tenants.findById(id).orElseThrow(() -> LoyaltyException.notFound("tenant"));
         t.setStatus(Tenant.Status.SUSPENDED);
+        // The kill switch acts (2026-12-18): value-moving writes in the tenant
+        // are refused TENANT_SUSPENDED (KillSwitches). Forget the cached status
+        // once this commits, so this replica refuses at once.
+        forgetStatusAfterCommit(id);
         return toResponse(t);
     }
 
@@ -203,6 +220,7 @@ public class TenantService {
     public Dtos.TenantResponse activate(UUID id) {
         Tenant t = tenants.findById(id).orElseThrow(() -> LoyaltyException.notFound("tenant"));
         t.setStatus(Tenant.Status.ACTIVE);
+        forgetStatusAfterCommit(id);
         return toResponse(t);
     }
 

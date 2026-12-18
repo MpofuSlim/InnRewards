@@ -276,9 +276,17 @@ public class TenantController {
 
     @PostMapping("/{id}/suspend")
     @Operation(summary = "Suspend a tenant",
-            description = "Marks the tenant as SUSPENDED. While suspended, all the tenant's customer-facing " +
-                          "loyalty operations (earn, redeem, voucher issue/redeem) will be rejected. " +
-                          "Use to halt activity during billing disputes or compliance reviews.")
+            description = "Marks the tenant as SUSPENDED. While suspended (2026-12-18), every value-moving write " +
+                          "in it is refused 403 TENANT_SUSPENDED \"This loyalty programme is suspended. Points and " +
+                          "vouchers can't be used in it right now.\": earn (every channel), points burn, points " +
+                          "transfer, adjustment (both screens), QR issue and consume, voucher issue, bulk issue, " +
+                          "list, redeem and transfer, new voucher purchase orders, and the partner API's generate " +
+                          "and redeem. Reads (balances, reports, support), reversals, revokes and the confirmation " +
+                          "of an order already made keep working. A POS key, the partner voucher API and the " +
+                          "bank's support portal are only counted (loyalty.kill_switch{outcome=would_refuse}) until " +
+                          "the host sets LOYALTY_KILL_SWITCH_PARTNER_MODE=enforce. Takes effect at once on the " +
+                          "replica that answers, within 10 seconds on the others. Use to halt activity during " +
+                          "billing disputes, compliance reviews or an abuse wave; POST /{id}/activate lifts it.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",

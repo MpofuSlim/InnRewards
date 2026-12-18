@@ -143,6 +143,15 @@ public class ReportingService {
     }
 
     /**
+     * A writer that wants to know how many data rows it has been handed so far
+     * (the export audit records what reached the client when an export fails
+     * part way, V87). Told after each page's write returns.
+     */
+    public interface RowsWrittenAware {
+        void rowsWritten(long rows);
+    }
+
+    /**
      * One export page: its own short read-only transaction (joined, when the
      * caller already has one), bounded by {@code SET LOCAL statement_timeout}.
      * The connection is back in the pool before the page is written to the
@@ -1144,6 +1153,9 @@ public class ReportingService {
             });
             write(out, chunk);
             written += rows.size();
+            if (out instanceof RowsWrittenAware counting) {
+                counting.rowsWritten(written);
+            }
             if (rows.size() < size) {
                 break;
             }
@@ -1928,6 +1940,9 @@ public class ReportingService {
             });
             write(out, chunk);
             written += rows.size();
+            if (out instanceof RowsWrittenAware counting) {
+                counting.rowsWritten(written);
+            }
             if (rows.size() < size) {
                 break;
             }

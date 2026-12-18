@@ -10,6 +10,7 @@ import com.innbucks.loyaltyservice.entity.Voucher;
 import com.innbucks.loyaltyservice.security.PartnerVoucherCodes;
 import com.innbucks.loyaltyservice.security.ReportsPermissions;
 import com.innbucks.loyaltyservice.security.TenantContext;
+import com.innbucks.loyaltyservice.service.ExportAuditService;
 import com.innbucks.loyaltyservice.service.ReportingService;
 import com.innbucks.loyaltyservice.service.SuperAppService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -82,6 +83,15 @@ public class ReportingController {
     @org.springframework.beans.factory.annotation.Autowired
     public void setExportGate(com.innbucks.loyaltyservice.service.ExportGate exportGate) {
         this.exportGate = exportGate;
+    }
+
+    // Who exported what (V87, 2026-12-18). Setter-injected like the gate above;
+    // a controller built by hand records nothing.
+    private ExportAuditService exportAudit = ExportAuditService.off();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExportAudit(ExportAuditService exportAudit) {
+        this.exportAudit = exportAudit == null ? ExportAuditService.off() : exportAudit;
     }
 
     public ReportingController(ReportingService reporting, SuperAppService superApp,
@@ -1499,17 +1509,23 @@ public class ReportingController {
                           @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                           @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                           jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
-        // The exports off-switch (2026-12-18, "Kill switches that act"): 503
-        // FEATURE_PAUSED, before the tenant is read or a header written.
-        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
-        UUID tenantId = tenantContext.requireTenantId();
-        // Streamed a page at a time; see CsvResponseWriter for why the headers
-        // wait for the first write.
-        try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
-                     exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_TRANSACTIONS)) {
-            CsvResponseWriter out = new CsvResponseWriter(response, "transactions.csv");
-            runExport(permit, out, () -> reporting.writeCsv(out, tenantId, reportScope(tenantId, merchantId), from, to));
-        }
+        // Every attempt, refusals included, is one export_audit row (V87).
+        audited(ExportAuditService.KIND_TRANSACTIONS,
+                ExportAuditService.transactionFilters(from, to, merchantId), audit -> {
+            // The exports off-switch (2026-12-18, "Kill switches that act"): 503
+            // FEATURE_PAUSED, before the tenant is read or a header written.
+            killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
+            UUID tenantId = tenantContext.requireTenantId();
+            audit.scope(merchantId == null ? "TENANT" : "MERCHANT", tenantId, merchantId, null);
+            // Streamed a page at a time; see CsvResponseWriter for why the headers
+            // wait for the first write.
+            try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
+                         exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_TRANSACTIONS)) {
+                CsvResponseWriter out = new CsvResponseWriter(response, "transactions.csv");
+                runExport(permit, audit, out,
+                        () -> reporting.writeCsv(out, tenantId, reportScope(tenantId, merchantId), from, to));
+            }
+        });
     }
 
     // ==================================================================
@@ -1923,27 +1939,32 @@ public class ReportingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
-        // The exports off-switch (2026-12-18, "Kill switches that act"): 503
-        // FEATURE_PAUSED, before the tenant is read or a header written.
-        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
-        UUID tenantId = tenantContext.requireTenantId();
-        // merchantId / shopId are two of the filters (same query names as before).
-        UUID merchantId = filters == null ? null : filters.merchantId();
-        UUID shopId = filters == null ? null : filters.shopId();
-        String level = shopId != null ? "SHOP" : merchantId != null ? "MERCHANT" : "TENANT";
-        UUID scopeId = shopId != null ? shopId : merchantId;
-        // A named shop or merchant must be the caller's; the tenant level is
-        // narrowed to the caller's merchants.
-        requireFilterOwnership(tenantId, filters);
-        java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
-        java.util.Set<UUID> scope = "TENANT".equals(level) ? readable : null;
-        try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
-                     exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
-            CsvResponseWriter out = new CsvResponseWriter(response, "vouchers.csv");
-            // A partner voucher's last 4 only for that merchant's own staff (FC-79).
-            runExport(permit, out, () -> reporting.writeVoucherCsv(out, level, tenantId, scopeId, scope, status,
-                    from, to, filters, ReportsPermissions.codesWithheld(), readable));
-        }
+        // Every attempt, refusals included, is one export_audit row (V87).
+        audited(ExportAuditService.KIND_VOUCHERS,
+                ExportAuditService.voucherFilters(status, from, to, filters), audit -> {
+            // The exports off-switch (2026-12-18, "Kill switches that act"): 503
+            // FEATURE_PAUSED, before the tenant is read or a header written.
+            killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
+            UUID tenantId = tenantContext.requireTenantId();
+            // merchantId / shopId are two of the filters (same query names as before).
+            UUID merchantId = filters == null ? null : filters.merchantId();
+            UUID shopId = filters == null ? null : filters.shopId();
+            String level = shopId != null ? "SHOP" : merchantId != null ? "MERCHANT" : "TENANT";
+            UUID scopeId = shopId != null ? shopId : merchantId;
+            audit.scope(level, tenantId, merchantId, shopId);
+            // A named shop or merchant must be the caller's; the tenant level is
+            // narrowed to the caller's merchants.
+            requireFilterOwnership(tenantId, filters);
+            java.util.Set<UUID> readable = merchantAuthz.readableMerchants(tenantId);
+            java.util.Set<UUID> scope = "TENANT".equals(level) ? readable : null;
+            try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
+                         exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
+                CsvResponseWriter out = new CsvResponseWriter(response, "vouchers.csv");
+                // A partner voucher's last 4 only for that merchant's own staff (FC-79).
+                runExport(permit, audit, out, () -> reporting.writeVoucherCsv(out, level, tenantId, scopeId, scope,
+                        status, from, to, filters, ReportsPermissions.codesWithheld(), readable));
+            }
+        });
     }
 
     @GetMapping(value = "/vouchers/export/operator", produces = "text/csv")
@@ -1985,30 +2006,67 @@ public class ReportingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
-        // The exports off-switch (2026-12-18, "Kill switches that act"): 503
-        // FEATURE_PAUSED, before the tenant is read or a header written.
-        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
-        try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
-                     exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
-            CsvResponseWriter out = new CsvResponseWriter(response, "vouchers-operator.csv");
-            runExport(permit, out, () -> reporting.writeVoucherCsv(out, "OPERATOR", null, null, null, status,
-                    from, to, filters, ReportsPermissions.codesWithheld()));
+        // Every attempt, refusals included, is one export_audit row (V87).
+        audited(ExportAuditService.KIND_VOUCHERS_OPERATOR,
+                ExportAuditService.voucherFilters(status, from, to, filters), audit -> {
+            // The exports off-switch (2026-12-18, "Kill switches that act"): 503
+            // FEATURE_PAUSED, before the tenant is read or a header written.
+            killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
+            audit.scope("OPERATOR", null, filters == null ? null : filters.merchantId(),
+                    filters == null ? null : filters.shopId());
+            try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
+                         exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
+                CsvResponseWriter out = new CsvResponseWriter(response, "vouchers-operator.csv");
+                runExport(permit, audit, out, () -> reporting.writeVoucherCsv(out, "OPERATOR", null, null, null,
+                        status, from, to, filters, ReportsPermissions.codesWithheld()));
+            }
+        });
+    }
+
+    /** One export's body, run under its audit attempt. */
+    @FunctionalInterface
+    private interface AuditedExport {
+        void run(ExportAuditService.Attempt audit) throws java.io.IOException;
+    }
+
+    /**
+     * Runs an export under one audit attempt (V87): whatever happens, exactly
+     * one export_audit row is written when it ends, after the last byte, in its
+     * own short transaction; a refusal is classified by the exception that
+     * carried it. The audit write never throws, so it can neither break nor cut
+     * short a file already sent, nor replace a refusal's answer.
+     */
+    private void audited(String kind, java.util.Map<String, Object> filters, AuditedExport body)
+            throws java.io.IOException {
+        ExportAuditService.Attempt audit = exportAudit.begin(kind, filters);
+        try {
+            body.run(audit);
+        } catch (RuntimeException | java.io.IOException | Error e) {
+            audit.thrown(e);
+            throw e;
+        } finally {
+            audit.close();
         }
     }
 
     /**
      * Runs one export under its permit: records how it ended (a refusal before
-     * the first row counts nothing), and flushes what was written.
+     * the first row counts nothing; the audit classifies it from the
+     * exception), and flushes what was written.
      */
-    private static void runExport(com.innbucks.loyaltyservice.service.ExportGate.Permit permit, CsvResponseWriter out,
+    private static void runExport(com.innbucks.loyaltyservice.service.ExportGate.Permit permit,
+                                  ExportAuditService.Attempt audit, CsvResponseWriter out,
                                   java.util.function.Supplier<ReportingService.ExportResult> export)
             throws java.io.IOException {
         try {
             ReportingService.ExportResult result = export.get();
-            permit.completed(result != null && result.truncated());
+            boolean truncated = result != null && result.truncated();
+            permit.completed(truncated);
+            audit.completed(result == null ? out.rowsWritten() : result.rows(), truncated);
         } catch (RuntimeException e) {
             if (out.started()) {
                 permit.failed();
+                audit.failed(out.rowsWritten());
             }
             throw e;
         } finally {

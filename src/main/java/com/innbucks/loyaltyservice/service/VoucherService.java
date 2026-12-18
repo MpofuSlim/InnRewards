@@ -156,6 +156,10 @@ public class VoucherService {
     }
 
     public Dtos.VoucherResponse issue(UUID tenantId, Dtos.IssueVoucherRequest req) {
+        // The runtime off-switch and the tenant suspension (2026-12-18, "Kill
+        // switches that act"), before anything is read or written.
+        killSwitches.require(KillSwitches.Feature.VOUCHER_ISSUE);
+        killSwitches.requireTenantOpen(tenantId);
         // Object-level authz replaces the retired template's tenant check, and
         // is STRICTER than what it replaces: the template was only ever
         // tenant-scoped, so a MERCHANT_ADMIN could issue from a sibling
@@ -501,6 +505,8 @@ public class VoucherService {
     }
 
     public List<Dtos.VoucherResponse> issueBulk(UUID tenantId, Dtos.BulkIssueRequest req) {
+        killSwitches.require(KillSwitches.Feature.VOUCHER_ISSUE);
+        killSwitches.requireTenantOpen(tenantId);
         Merchant merchant = merchantAuthz.requireCallerAdministersMerchant(
                 tenantId, CallerDetails.resolveMerchantId(req.merchantId()));
         requireNotEscrow(merchant);
@@ -1749,6 +1755,10 @@ public class VoucherService {
         // than that the voucher is someone else's. Answered with the till
         // checkout's own codes and words; never fraud evidence, never a counted
         // guess (it is the shop's state, not the caller's guess), nothing spent.
+        // The tenant suspension (2026-12-18, "Kill switches that act"), at the same
+        // point and for the same reasons: after every fact about the voucher and
+        // the replay. The partner API too, in loyalty.kill-switches.partner-mode.
+        killSwitches.requireTenantOpen(tenantId);
         // Not on the partner API: see requireOpenForVouchers.
         if (partner == null) {
             requireOpenForVouchers(tenantId, merchantId, staffCaller);
@@ -2168,6 +2178,15 @@ public class VoucherService {
 
     private com.innbucks.loyaltyservice.repository.ShopRepository shops;
 
+    // The kill switches (2026-12-18). Setter-injected: a VoucherService built by
+    // hand in a unit test checks nothing, exactly as before.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     /** Setter-injected so a VoucherService built by hand in a unit test runs without it (no shop pin is read). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setShops(com.innbucks.loyaltyservice.repository.ShopRepository shops) {
@@ -2465,6 +2484,8 @@ public class VoucherService {
      * between them and a voucher delivered to two different people.
      */
     public Dtos.VoucherResponse transfer(UUID tenantId, UUID voucherId, Dtos.VoucherTransferRequest req) {
+        // A suspended tenant moves no voucher (2026-12-18), before anything is read.
+        killSwitches.requireTenantOpen(tenantId);
         boolean hasToUserId = req.toUserId() != null;
         boolean hasToPhone = req.toPhone() != null && !req.toPhone().isBlank();
         if (hasToUserId == hasToPhone) {

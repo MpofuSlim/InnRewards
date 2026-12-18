@@ -68,6 +68,14 @@ public class SupportMessageService {
     private final SupportProperties props;
     private final LoyaltyMetrics metrics;
 
+    // Setter-injected: a SupportMessageService built by hand in a unit test checks nothing.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public SupportMessageService(SupportCustomerService customers, SupportMessageLedger ledger,
                                  SupportMessageRepository messages, VoucherRepository vouchers,
                                  NotificationGateway notificationGateway, SmsNotificationClient sms,
@@ -96,6 +104,10 @@ public class SupportMessageService {
 
     public SupportDtos.MessageResponse send(SupportAgent agent, UUID lookupId, SupportMessage.Channel channel,
                                             String rawBody) {
+        // The customerMessages off-switch (2026-12-18, "Kill switches that act"):
+        // the one message path that REFUSES while paused, because sending is the
+        // whole action. 503 feature_paused, before the lookup is read.
+        killSwitches.requireForSupport(KillSwitches.Feature.CUSTOMER_MESSAGES);
         SupportCustomerService.Customer customer = customers.resolve(agent, lookupId);
         requireChannelAvailable(channel);
         SupportMessageComposer.Rendered rendered = composeTyped(rawBody);
@@ -117,6 +129,10 @@ public class SupportMessageService {
      */
     public SupportDtos.MessageResponse resendVoucher(SupportAgent agent, UUID lookupId, UUID voucherId,
                                                      SupportMessage.Channel channel) {
+        // The customerMessages off-switch (2026-12-18, "Kill switches that act"):
+        // the one message path that REFUSES while paused, because sending is the
+        // whole action. 503 feature_paused, before the lookup is read.
+        killSwitches.requireForSupport(KillSwitches.Feature.CUSTOMER_MESSAGES);
         SupportCustomerService.Customer customer = customers.resolve(agent, lookupId);
         requireChannelAvailable(channel);
         Voucher voucher = vouchers.findById(voucherId)

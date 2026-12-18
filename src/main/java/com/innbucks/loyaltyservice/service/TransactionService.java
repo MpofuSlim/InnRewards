@@ -110,6 +110,15 @@ public class TransactionService {
         }
     }
 
+    // The kill switches (2026-12-18). Setter-injected so a TransactionService
+    // built by hand in a unit test checks nothing, exactly as before.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public Dtos.TransactionResponse post(UUID tenantId, UUID merchantId, Dtos.TransactionRequest req,
                                           EarnChannel channel) {
         // JWT-gated callers (SHOP_USER / SHOP_ADMIN): attribute the transaction to
@@ -154,10 +163,16 @@ public class TransactionService {
      */
     public Dtos.TransactionResponse post(UUID tenantId, UUID merchantId, Dtos.TransactionRequest req, UUID shopId,
                                           EarnChannel channel) {
+        // A suspended tenant issues nothing (2026-12-18, "Kill switches that
+        // act"): every earn door passes here, before anything is read.
+        killSwitches.requireTenantOpen(tenantId);
         Merchant m = merchants.requireMerchant(tenantId, merchantId);
         if (m.getStatus() != Merchant.Status.ACTIVE) {
             throw LoyaltyException.badRequest("MERCHANT_INACTIVE", "This merchant isn't accepting points right now.");
         }
+        // ...and a switched-off shop issues nothing either (same change). After
+        // the merchant's own refusal, so a closed merchant's answer is unchanged.
+        killSwitches.requireShopOpenForEarn(tenantId, shopId);
         // Recipient is either an existing LoyaltyUser (userId) or a phone we
         // lazily enrol as PENDING. Exactly one input is required.
         boolean hasUserId = req.userId() != null;
@@ -549,6 +564,10 @@ public class TransactionService {
     private Dtos.TransactionResponse adjustAs(UUID tenantId, UUID userId, UUID merchantId,
                                               BigDecimal points, String reason, UUID operator,
                                               boolean ceilingsForEveryRole, boolean countCaps) {
+        // The runtime off-switch and the tenant suspension (2026-12-18, "Kill
+        // switches that act"): both screens, before anything is read.
+        killSwitches.require(KillSwitches.Feature.ADJUSTMENTS);
+        killSwitches.requireTenantOpen(tenantId);
         // An adjustment of nothing writes nothing (2026-12-16). It used to return
         // early from the ceilings below, then write a row, a ledger entry and send
         // nothing worth sending. Both entry points refuse it first in their own

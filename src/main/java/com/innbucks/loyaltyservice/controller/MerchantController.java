@@ -519,7 +519,10 @@ public class MerchantController {
     @PostMapping("/{id}/deactivate")
     @Operation(summary = "Deactivate a merchant",
             description = "Sets status to INACTIVE. Inactive merchants will reject earn-points transactions " +
-                          "with MERCHANT_INACTIVE, and voucher redeems with 400 MERCHANT_INACTIVE (2026-12-14), " +
+                          "with MERCHANT_INACTIVE, voucher redeems with 400 MERCHANT_INACTIVE (2026-12-14), and " +
+                          "points burns (POST /loyalty/redeem, the till checkout) with 400 MERCHANT_INACTIVE " +
+                          "\"merchant is not active; no loyalty operations will run\" (2026-12-18; a POS key's burn " +
+                          "is only counted until the host sets LOYALTY_KILL_SWITCH_PARTNER_MODE=enforce), " +
                           "and drop out of the Super app's \"where can I spend this voucher?\" list. Existing " +
                           "wallets and unspent vouchers are preserved: a BRAND voucher it issued is still taken " +
                           "by its business's other, active merchants.")

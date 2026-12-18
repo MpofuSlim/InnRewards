@@ -83,6 +83,15 @@ public class VoucherListService {
     private final MerchantAuthz merchantAuthz;
     private final int maxRows;
 
+    // The kill switches (2026-12-18). Setter-injected: a VoucherListService built by hand in a
+    // unit test checks nothing, exactly as before.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public VoucherListService(VoucherListRepository lists,
                               VoucherListRowRepository rows,
                               VoucherService voucherService,
@@ -129,6 +138,11 @@ public class VoucherListService {
         if (existing.isPresent()) {
             return new Created(view(existing.get(), true), true);
         }
+        // The runtime off-switch and the tenant suspension (2026-12-18, "Kill
+        // switches that act"): after the replay, so a retried upload still gets
+        // its list back, and before a line is read or a voucher issued.
+        killSwitches.require(KillSwitches.Feature.VOUCHER_ISSUE);
+        killSwitches.requireTenantOpen(tenantId);
 
         String senderName = cleanSenderName(req.senderName());
         String senderPhone = cleanSenderPhone(req.senderPhone());

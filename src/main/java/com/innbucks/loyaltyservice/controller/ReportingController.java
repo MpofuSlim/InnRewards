@@ -63,6 +63,17 @@ public class ReportingController {
         this.lookupBudget = lookupBudget;
     }
 
+    // The exports off-switch (2026-12-18). Setter-injected: a controller built by
+    // hand in a unit test checks nothing.
+    private com.innbucks.loyaltyservice.service.KillSwitches killSwitches =
+            com.innbucks.loyaltyservice.service.KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(com.innbucks.loyaltyservice.service.KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null
+                ? com.innbucks.loyaltyservice.service.KillSwitches.allOpen() : killSwitches;
+    }
+
     // CSV exports at once (2026-12-17). Setter-injected like the budget above;
     // a controller built by hand lets every export through.
     private com.innbucks.loyaltyservice.service.ExportGate exportGate =
@@ -1488,6 +1499,9 @@ public class ReportingController {
                           @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                           @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                           jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        // The exports off-switch (2026-12-18, "Kill switches that act"): 503
+        // FEATURE_PAUSED, before the tenant is read or a header written.
+        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
         UUID tenantId = tenantContext.requireTenantId();
         // Streamed a page at a time; see CsvResponseWriter for why the headers
         // wait for the first write.
@@ -1909,6 +1923,9 @@ public class ReportingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        // The exports off-switch (2026-12-18, "Kill switches that act"): 503
+        // FEATURE_PAUSED, before the tenant is read or a header written.
+        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
         UUID tenantId = tenantContext.requireTenantId();
         // merchantId / shopId are two of the filters (same query names as before).
         UUID merchantId = filters == null ? null : filters.merchantId();
@@ -1968,6 +1985,9 @@ public class ReportingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @ParameterObject com.innbucks.loyaltyservice.dto.VoucherReportFilters filters,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        // The exports off-switch (2026-12-18, "Kill switches that act"): 503
+        // FEATURE_PAUSED, before the tenant is read or a header written.
+        killSwitches.require(com.innbucks.loyaltyservice.service.KillSwitches.Feature.EXPORTS);
         try (com.innbucks.loyaltyservice.service.ExportGate.Permit permit =
                      exportGate.acquire(com.innbucks.loyaltyservice.service.ExportGate.EXPORT_VOUCHERS)) {
             CsvResponseWriter out = new CsvResponseWriter(response, "vouchers-operator.csv");

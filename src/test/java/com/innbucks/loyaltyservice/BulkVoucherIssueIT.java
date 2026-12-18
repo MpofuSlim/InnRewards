@@ -82,6 +82,11 @@ class BulkVoucherIssueIT extends PostgresIntegrationTestBase {
 
     @Test
     void theQueryCountDoesNotGrowWithTheQuantity() {
+        // One issue first, unmeasured: the runtime switches are read in one query
+        // and kept for 5 s (KillSwitches, "Kill switches that act"), so the first
+        // issue in a test runs one query the next ones don't. That read is per
+        // call at most, never per voucher, so it is outside what this test pins.
+        measure(1);
         long[] small = measure(5);
         long[] large = measure(400);
 

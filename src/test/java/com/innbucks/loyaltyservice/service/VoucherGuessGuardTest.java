@@ -338,7 +338,9 @@ class VoucherGuessGuardTest {
             })).isInstanceOf(VoucherCodeGuessException.class);
         }
         assertThat(g.attempt(() -> "ok")).isEqualTo("ok");
-        assertThat(registry.find("loyalty.voucher.guard.failures").counter()).isNull();
+        // The series exist at 0 since 2026-12-18 (registered at startup); none moved.
+        assertThat(registry.find("loyalty.voucher.guard.failures").counters())
+                .allSatisfy(c -> assertThat(c.count()).isZero());
     }
 
     @Test

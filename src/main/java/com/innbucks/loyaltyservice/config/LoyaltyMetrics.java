@@ -139,6 +139,17 @@ public class LoyaltyMetrics {
                 transferValueLimit(check, outcome);
             }
         }
+        // Registered at 0 (2026-12-18) so the alerts the ticketing repo adds on
+        // them see the first lock / reuse: increase() cannot see a series' first
+        // sample. These used to appear only on their first increment.
+        for (String outcome : VOUCHER_GUARD_OUTCOMES) {
+            for (String kind : VOUCHER_GUARD_KINDS) {
+                voucherGuard(outcome, kind);
+            }
+        }
+        for (String reason : SESSION_REJECTED_REASONS) {
+            sessionRejected(reason);
+        }
         // Registered at 0, so increase() sees the first hold (V82).
         phoneHold(PHONE_HOLD_PLACED, PHONE_HOLD_AUTOMATIC);
         phoneHold(PHONE_HOLD_PLACED, PHONE_HOLD_MANUAL);
@@ -550,11 +561,18 @@ public class LoyaltyMetrics {
      * an incident, not noise. The others are ordinary lapsed sessions.
      */
     public void incLoyaltySessionRejected(String reason) {
-        Counter.builder("loyalty.session.rejected")
+        sessionRejected(reason).increment();
+    }
+
+    /** Every {@code reason} {@code LoyaltySessionService} counts, registered at 0. */
+    public static final List<String> SESSION_REJECTED_REASONS =
+            List.of("unknown", "expired", "revoked", "registration_revoked", "reuse_detected");
+
+    private Counter sessionRejected(String reason) {
+        return Counter.builder("loyalty.session.rejected")
                 .description("Loyalty session refresh attempts refused, grouped by reason")
                 .tag("reason", reason)
-                .register(registry)
-                .increment();
+                .register(registry);
     }
 
     /**
@@ -591,11 +609,19 @@ public class LoyaltyMetrics {
      * </ul>
      */
     public void incVoucherGuard(String outcome, String kind) {
-        Counter.builder("loyalty.voucher.guard." + outcome)
+        voucherGuard(outcome, kind).increment();
+    }
+
+    /** Outcomes of {@code loyalty.voucher.guard.<outcome>}, registered at 0 per kind. */
+    public static final List<String> VOUCHER_GUARD_OUTCOMES = List.of("failures", "locked", "refused");
+    /** {@code kind} values {@code VoucherGuessGuard.Identity} carries. */
+    public static final List<String> VOUCHER_GUARD_KINDS = List.of("phone", "staff", "user");
+
+    private Counter voucherGuard(String outcome, String kind) {
+        return Counter.builder("loyalty.voucher.guard." + outcome)
                 .description("Voucher redeem lockout: " + outcome)
                 .tag("kind", kind)
-                .register(registry)
-                .increment();
+                .register(registry);
     }
 
     public void incVoucherGuardDegraded(String op, String cause) {

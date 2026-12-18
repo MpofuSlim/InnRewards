@@ -165,6 +165,42 @@ public class MemberActivityNotifier {
     }
 
     /**
+     * A PAID voucher the holder still held was revoked by staff (2026-12-18).
+     * The holder bought it, so a silent revoke reads as money taken. The code is
+     * never in the message; the voucher is already unusable. No punctuation the
+     * notification API refuses ({@code ! : / ? " * ;}).
+     */
+    @Async("notificationExecutor")
+    public void notifyVoucherRevoked(java.util.UUID merchantId, String phone, BigDecimal value, String currency) {
+        if (isBlank(phone)) return;
+        dispatch(merchantId, phone, yourVoucher(value, currency)
+                + " has been cancelled by the business that issued it."
+                + " If you did not expect this, please contact them or InnBucks support.",
+                CustomerMessageGuard.Kind.VOUCHER_NOTICE);
+    }
+
+    /**
+     * Staff of the voucher's merchant moved the holder's voucher to another
+     * number (2026-12-18). Replaces the "You sent" copy for a staff transfer: the
+     * holder did not send it, and must hear that someone else did.
+     */
+    @Async("notificationExecutor")
+    public void notifyVoucherMovedByStaff(java.util.UUID merchantId, String phone, BigDecimal value,
+                                          String currency) {
+        if (isBlank(phone)) return;
+        dispatch(merchantId, phone, yourVoucher(value, currency)
+                + " was moved to another number by the business that issued it."
+                + " If you did not ask for this, please contact them or InnBucks support.",
+                CustomerMessageGuard.Kind.VOUCHER_NOTICE);
+    }
+
+    /** "Your USD 10 off InnBucks voucher", or "Your InnBucks voucher" for a row with no value. */
+    private static String yourVoucher(BigDecimal value, String currency) {
+        return value == null ? "Your InnBucks voucher"
+                : "Your " + describeVoucher(value, currency) + " InnBucks voucher";
+    }
+
+    /**
      * Human phrasing for a voucher's frozen value snapshot — always a money
      * amount since V45. A row with no value (legacy) degrades to a generic
      * noun rather than printing a bare "null" at a customer.

@@ -166,7 +166,10 @@ class NotificationAfterCommitIT extends ControllerSecurityTestBase {
 
         assertThat(committedSends.get()).isEqualTo(2);
         verify(memberNotifier).notifyVoucherReceived(eq("+263771110003"), any(), eq("USD"), any());
-        verify(memberNotifier).notifyVoucherSent(eq("+263771110001"), any(), eq("USD"));
+        // The fixture is SUPER_ADMIN acting for the holder (2026-12-18): the
+        // holder is told staff moved it, never "You sent".
+        verify(memberNotifier).notifyVoucherMovedByStaff(any(), eq("+263771110001"), any(), eq("USD"));
+        verify(memberNotifier, never()).notifyVoucherSent(any(), any(), any());
         verify(notificationGateway).deliver(any(), eq("+263771110003"));
         // Transfer never sends a sender copy (it would hand the rotation back).
         verify(notificationGateway, never()).deliverSenderCopy(any(), any());
@@ -185,6 +188,7 @@ class NotificationAfterCommitIT extends ControllerSecurityTestBase {
 
         verify(memberNotifier, never()).notifyVoucherReceived(any(), any(), any(), any());
         verify(memberNotifier, never()).notifyVoucherSent(any(), any(), any());
+        verify(memberNotifier, never()).notifyVoucherMovedByStaff(any(), any(), any(), any());
         verify(notificationGateway, never()).deliver(any(), any());
     }
 

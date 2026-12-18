@@ -336,12 +336,17 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
                                        @Param("to") Instant to);
 
     /**
-     * Per-customer (phone) points breakdown for a shop over a period. Transactions
-     * store the customer's {@code userId}, not their phone, so this theta-joins to
-     * {@code LoyaltyUser}. Row shape: [String phoneNumber, BigDecimal issued,
-     * BigDecimal redeemed, long count]. Ordering is left to the caller.
+     * Per-customer (phone) points breakdown for a shop over a period, ONE PAGE
+     * of it (2026-12-17: it was unbounded, a shop's whole customer list in one
+     * answer). Transactions store the customer's {@code userId}, not their
+     * phone, so this theta-joins to {@code LoyaltyUser}. Row shape:
+     * [String phoneNumber, BigDecimal issued, BigDecimal redeemed, long count].
+     *
+     * <p>Ordered here, so every page is a slice of one total order: points
+     * issued, highest first, then the phone ascending (a phone is unique per
+     * group). Pass an UNSORTED {@code Pageable}: the order is the query's.
      */
-    @Query("""
+    @Query(value = """
         SELECT u.phoneNumber,
                COALESCE(SUM(CASE WHEN t.pointsDelta > 0 THEN t.pointsDelta ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN t.pointsDelta < 0 THEN -t.pointsDelta ELSE 0 END), 0),
@@ -352,11 +357,22 @@ public interface LoyaltyTransactionRepository extends JpaRepository<LoyaltyTrans
           AND t.createdAt >= :from AND t.createdAt < :to
           AND t.status = com.innbucks.loyaltyservice.entity.LoyaltyTransaction.Status.POSTED
         GROUP BY u.phoneNumber
+        ORDER BY COALESCE(SUM(CASE WHEN t.pointsDelta > 0 THEN t.pointsDelta ELSE 0 END), 0) DESC,
+                 u.phoneNumber ASC
+        """,
+        countQuery = """
+        SELECT COUNT(DISTINCT u.phoneNumber)
+        FROM LoyaltyTransaction t, LoyaltyUser u
+        WHERE u.id = t.userId
+          AND t.tenantId = :tenantId AND t.shopId = :shopId
+          AND t.createdAt >= :from AND t.createdAt < :to
+          AND t.status = com.innbucks.loyaltyservice.entity.LoyaltyTransaction.Status.POSTED
         """)
-    List<Object[]> pointsByPhoneForShop(@Param("tenantId") UUID tenantId,
+    Page<Object[]> pointsByPhoneForShop(@Param("tenantId") UUID tenantId,
                                         @Param("shopId") UUID shopId,
                                         @Param("from") Instant from,
-                                        @Param("to") Instant to);
+                                        @Param("to") Instant to,
+                                        Pageable pageable);
 
     /**
      * Net points originated by a tenant (issued minus redeemed), all-time, from

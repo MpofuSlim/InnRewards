@@ -190,7 +190,9 @@ class VoucherTransferTest {
         assertThatThrownBy(() -> service.transfer(TENANT, v.getId(),
                 new Dtos.VoucherTransferRequest(null, RECIPIENT_PHONE, null)))
                 .isInstanceOf(LoyaltyException.class)
-                .hasMessageContaining("your own vouchers");
+                // The unknown voucher's answer, word for word (2026-12-17).
+                .hasMessage("voucher not found");
+        assertThat(v.getAssigneePhone()).isNotEqualTo(RECIPIENT_PHONE);
     }
 
     @Test

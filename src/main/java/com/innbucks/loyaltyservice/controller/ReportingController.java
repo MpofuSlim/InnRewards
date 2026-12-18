@@ -1040,6 +1040,19 @@ public class ReportingController {
         return ResponseEntity.ok(ApiResult.ok("Points report retrieved successfully", data));
     }
 
+    // What the per-shop report shows of customer phones (2026-12-17). Declared
+    // beside its one handler; setter-injected so a controller built by hand in
+    // a unit test still masks for a cashier (no metrics registry needed).
+    private com.innbucks.loyaltyservice.service.ShopReportPhones shopReportPhones =
+            new com.innbucks.loyaltyservice.service.ShopReportPhones(
+                    new com.innbucks.loyaltyservice.config.DataExposureMetrics(
+                            new io.micrometer.core.instrument.simple.SimpleMeterRegistry()), false);
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setShopReportPhones(com.innbucks.loyaltyservice.service.ShopReportPhones shopReportPhones) {
+        this.shopReportPhones = shopReportPhones;
+    }
+
     @GetMapping("/points/shop/{shopId}")
     @Operation(summary = "Points report (per shop) — totals, per-customer breakdown + per-transaction detail",
             description = "Points issued / redeemed at this outlet between `from` and `to`, a `byPhone` " +
@@ -1048,7 +1061,15 @@ public class ReportingController {
                           "(type/status/reference/timestamp), amount and points awarded (newest first; page " +
                           "with `page`/`size`). Only transactions stamped with `shopId` count — those from " +
                           "the shop-checkout / guest-checkout flow. Used by the per-outlet leaderboard and " +
-                          "the outlet transaction ledger on the merchant dashboard."
+                          "the outlet transaction ledger on the merchant dashboard.\n\n" +
+                          "**`byPhone` is paged (2026-12-17):** `byPhonePage` (from 0) and `byPhoneSize` " +
+                          "(1 to 100, default 100) pick one page of it, ordered by points issued (highest " +
+                          "first) then phone; `byPhoneTotal` says how many customers the whole breakdown " +
+                          "holds. Without the parameters it is the first 100.\n\n" +
+                          "**Phones:** a cashier signed in as a person (SHOP_USER) sees every phone, in " +
+                          "`byPhone` and in `transactions`, masked to its last four digits (`****4567`). " +
+                          "Shop and merchant admins, SUPER_ADMIN and read-only access see them whole. A " +
+                          "till's POS key sees them whole unless the cell masks them for POS keys."
                     + ReportsPermissions.DOC)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1057,7 +1078,7 @@ public class ReportingController {
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = ApiResult.class),
-                            examples = @ExampleObject(name = "Points report", value = """
+                            examples = {@ExampleObject(name = "Points report (admin)", value = """
                                     {
                                       "code": "200 OK",
                                       "message": "Points report retrieved successfully",
@@ -1086,6 +1107,7 @@ public class ReportingController {
                                             "transactionCount": 122
                                           }
                                         ],
+                                        "byPhoneTotal": 2,
                                         "transactions": {
                                           "content": [
                                             {
@@ -1130,6 +1152,78 @@ public class ReportingController {
                                         }
                                       }
                                     }
+                                    """),
+                                    @ExampleObject(name = "A cashier signed in as a person: phones masked", value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "Points report retrieved successfully",
+                                      "data": {
+                                        "subjectId": "c7d8e9f0-1234-5678-90ab-cdef12345678",
+                                        "shopName": "Steers Westgate",
+                                        "from": "2026-05-01",
+                                        "to": "2026-05-31",
+                                        "pointsIssued": 18240.0000,
+                                        "pointsRedeemed": 5320.0000,
+                                        "netPoints": 12920.0000,
+                                        "transactionCount": 312,
+                                        "byPhone": [
+                                          {
+                                            "phoneNumber": "****2222",
+                                            "pointsIssued": 12000.0000,
+                                            "pointsRedeemed": 3200.0000,
+                                            "netPoints": 8800.0000,
+                                            "transactionCount": 190
+                                          },
+                                          {
+                                            "phoneNumber": "****1111",
+                                            "pointsIssued": 6240.0000,
+                                            "pointsRedeemed": 2120.0000,
+                                            "netPoints": 4120.0000,
+                                            "transactionCount": 122
+                                          }
+                                        ],
+                                        "byPhoneTotal": 2,
+                                        "transactions": {
+                                          "content": [
+                                            {
+                                              "id": "22222222-3333-4444-5555-666666666666",
+                                              "createdAt": "2026-05-28T14:12:00Z",
+                                              "type": "PURCHASE",
+                                              "status": "POSTED",
+                                              "phoneNumber": "****2222",
+                                              "userId": "33333333-3333-3333-3333-333333333333",
+                                              "shopId": "c7d8e9f0-1234-5678-90ab-cdef12345678",
+                                              "shopName": "Steers Westgate",
+                                              "amount": 25.0000,
+                                              "currency": "USD",
+                                              "pointsAwarded": 125.0000,
+                                              "direction": "EARN",
+                                              "reference": "POS-8843",
+                                              "merchantId": "b4c0d2e3-2345-6789-abcd-ef0123456789",
+                                              "ruleId": "a1a1a1a1-1111-2222-3333-444444444444",
+                                              "campaignId": null
+                                            }
+                                          ],
+                                          "page": 0, "size": 1, "totalElements": 312, "totalPages": 312,
+                                          "first": true, "last": false
+                                        }
+                                      }
+                                    }
+                                    """)}
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "400",
+                    description = "Validation failed: `byPhonePage` below 0, or `byPhoneSize` outside 1 to 100",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "byPhoneSize too large", value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Validation failed",
+                                      "data": { "byPhoneSize": "must be between 1 and 100" }
+                                    }
                                     """)
                     )
             )
@@ -1139,13 +1233,33 @@ public class ReportingController {
             @PathVariable UUID shopId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @ParameterObject Pageable pageable) {
+            @ParameterObject Pageable pageable,
+            @io.swagger.v3.oas.annotations.Parameter(description = "Page of `byPhone`, from 0. Optional, default 0.")
+            @RequestParam(required = false) Integer byPhonePage,
+            @io.swagger.v3.oas.annotations.Parameter(description = "Rows in a page of `byPhone`, 1 to 100. "
+                    + "Optional, default 100.")
+            @RequestParam(required = false) Integer byPhoneSize) {
+        int phonePage = byPhonePage == null ? 0 : byPhonePage;
+        int phoneSize = byPhoneSize == null ? ReportingService.SHOP_BY_PHONE_MAX_SIZE : byPhoneSize;
+        if (phonePage < 0) {
+            throw new com.innbucks.loyaltyservice.exception.LoyaltyDataException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "400 BAD_REQUEST", "Validation failed",
+                    java.util.Map.of("byPhonePage", BY_PHONE_PAGE_MESSAGE));
+        }
+        if (phoneSize < 1 || phoneSize > ReportingService.SHOP_BY_PHONE_MAX_SIZE) {
+            throw new com.innbucks.loyaltyservice.exception.LoyaltyDataException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "400 BAD_REQUEST", "Validation failed",
+                    java.util.Map.of("byPhoneSize", BY_PHONE_SIZE_MESSAGE));
+        }
         UUID tenantId = tenantContext.requireTenantId();
         merchantAuthz.requireCallerMayReadShop(tenantId, shopId);
-        Dtos.ShopPointsReport data = reporting.pointsForShop(
-                tenantId, shopId, from, to, pageable);
+        Dtos.ShopPointsReport data = shopReportPhones.forCaller(reporting.pointsForShop(
+                tenantId, shopId, from, to, pageable, phonePage, phoneSize));
         return ResponseEntity.ok(ApiResult.ok("Points report retrieved successfully", data));
     }
+
+    static final String BY_PHONE_PAGE_MESSAGE = "must be 0 or more";
+    static final String BY_PHONE_SIZE_MESSAGE = "must be between 1 and 100";
 
     @GetMapping("/points/by-type")
     @Operation(summary = "Points by transaction type",

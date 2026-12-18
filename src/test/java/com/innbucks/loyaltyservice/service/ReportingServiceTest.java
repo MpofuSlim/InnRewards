@@ -221,11 +221,15 @@ class ReportingServiceTest {
                 .thenReturn(new BigDecimal("5"));
         when(transactions.countByTenantIdAndShopIdAndCreatedAtBetween(eq(TENANT_A), eq(shopId), any(), any()))
                 .thenReturn(3L);
-        // Smaller earner returned first to prove the service sorts by issued desc.
-        when(transactions.pointsByPhoneForShop(eq(TENANT_A), eq(shopId), any(), any()))
-                .thenReturn(List.of(
-                        new Object[]{"+263771111111", new BigDecimal("10"), new BigDecimal("0"), 1L},
-                        new Object[]{"+263772222222", new BigDecimal("20"), new BigDecimal("5"), 2L}));
+        // The query orders the breakdown (issued desc, then phone) and pages it
+        // (2026-12-17); the service keeps the order it is given and reports the
+        // whole breakdown's size. Default: the first page of 100.
+        when(transactions.pointsByPhoneForShop(eq(TENANT_A), eq(shopId), any(), any(),
+                eq(PageRequest.of(0, 100))))
+                .thenReturn(new PageImpl<>(List.<Object[]>of(
+                        new Object[]{"+263772222222", new BigDecimal("20"), new BigDecimal("5"), 2L},
+                        new Object[]{"+263771111111", new BigDecimal("10"), new BigDecimal("0"), 1L}),
+                        PageRequest.of(0, 100), 2));
         // Per-transaction detail: one earn transaction; phone is resolved from its userId.
         UUID txnUserId = UUID.fromString("33333333-3333-3333-3333-333333333333");
         LoyaltyTransaction txn = new LoyaltyTransaction();
@@ -262,6 +266,7 @@ class ReportingServiceTest {
         assertEquals(0, top.netPoints().compareTo(new BigDecimal("15")));
         assertEquals(2L, top.transactionCount());
         assertEquals("+263771111111", report.byPhone().get(1).phoneNumber());
+        assertEquals(2L, report.byPhoneTotal());
 
         // Per-transaction detail row: phone resolved from userId, direction + points awarded.
         assertEquals(1, report.transactions().getContent().size());

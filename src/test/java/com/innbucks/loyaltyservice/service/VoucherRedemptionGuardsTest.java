@@ -343,7 +343,7 @@ class VoucherRedemptionGuardsTest {
 
         assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
                 .isInstanceOf(LoyaltyException.class)
-                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("404 NOT_FOUND"));
         assertThat(v.getUsesRemaining()).isEqualTo(1);
     }
 
@@ -362,7 +362,7 @@ class VoucherRedemptionGuardsTest {
 
         assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
                 .isInstanceOf(LoyaltyException.class)
-                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("404 NOT_FOUND"));
         assertThat(v.getUsesRemaining()).isEqualTo(1);
     }
 
@@ -378,7 +378,7 @@ class VoucherRedemptionGuardsTest {
 
         assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
                 .isInstanceOf(LoyaltyException.class)
-                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+                .satisfies(e -> assertThat(((LoyaltyException) e).getCode()).isEqualTo("404 NOT_FOUND"));
     }
 
     // ------------------------------------------------------------------
@@ -790,17 +790,29 @@ class VoucherRedemptionGuardsTest {
     }
 
     @Test
-    void someoneElsesLiveCode_isACountedGuess_withTheSameWireResponseAsBefore() {
+    void someoneElsesLiveCode_isACountedGuess_answeredExactlyLikeAnUnknownCode() {
+        // 2026-12-17: it was 403 NOT_VOUCHER_OWNER, which told a customer the
+        // code exists. Now the unknown code's 404, status, code and message.
         Voucher v = voucherAssignedByPhone(HOLDER_PHONE);
         when(vouchers.lockByCode(v.getCode())).thenReturn(Optional.of(v));
         asCustomer("+263770000111");
+        com.innbucks.loyaltyservice.exception.LoyaltyException unknown =
+                com.innbucks.loyaltyservice.exception.VoucherCodeGuessException.unknownCode();
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        service.setDataExposureMetrics(new com.innbucks.loyaltyservice.config.DataExposureMetrics(registry));
 
         assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
                 .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.VoucherCodeGuessException.class, e -> {
-                    assertThat(e.getStatus()).isEqualTo(org.springframework.http.HttpStatus.FORBIDDEN);
-                    assertThat(e.getCode()).isEqualTo("NOT_VOUCHER_OWNER");
-                    assertThat(e.getMessage()).isEqualTo("This voucher isn't assigned to you.");
+                    assertThat(e.getStatus()).isEqualTo(unknown.getStatus());
+                    assertThat(e.getCode()).isEqualTo(unknown.getCode());
+                    assertThat(e.getMessage()).isEqualTo(unknown.getMessage());
                 });
+        // The evidence still says what really happened.
+        verify(fraud).record(eq(TENANT), any(), eq(MERCHANT), eq(v.getCode()),
+                eq(FraudAttempt.Reason.NOT_ASSIGNEE), anyString(), any(), any());
+        // And a probing customer shows up on the metric.
+        assertThat(registry.get(com.innbucks.loyaltyservice.config.DataExposureMetrics.VOUCHER_NOT_OWNER_HIDDEN)
+                .tag("endpoint", "redeem").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -838,20 +850,20 @@ class VoucherRedemptionGuardsTest {
 
         assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
                 .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.VoucherCodeGuessException.class,
-                        e -> assertThat(e.getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+                        e -> assertThat(e.getCode()).isEqualTo("404 NOT_FOUND"));
     }
 
     @Test
-    void markViewed_byANonHolder_isACountedGuess_withTheSameWireResponse() {
+    void markViewed_byANonHolder_isAnsweredLikeAnUnknownCode_andNothingIsWritten() {
+        // 2026-12-17: "not found" (false) is what an unknown code returns; the
+        // controller answers the silent 200 and counts it as a miss.
         Voucher v = voucherAssignedByPhone(HOLDER_PHONE);
         when(vouchers.findByCode(v.getCode())).thenReturn(Optional.of(v));
         asCustomer("+263770000111");
 
-        assertThatThrownBy(() -> service.markViewed(v.getCode()))
-                .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.VoucherCodeGuessException.class, e -> {
-                    assertThat(e.getCode()).isEqualTo("NOT_VOUCHER_OWNER");
-                    assertThat(e.getMessage()).isEqualTo("you can only act on your own vouchers");
-                });
+        assertThat(service.markViewed(v.getCode())).isFalse();
+        assertThat(v.getViewedAt()).isNull();
+        assertThat(v.getStatus()).isEqualTo(Voucher.Status.ISSUED);
     }
 
     @Test
@@ -874,7 +886,7 @@ class VoucherRedemptionGuardsTest {
             when(vouchers.lockByCode(v.getCode())).thenReturn(Optional.of(v));
             assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT, request(v, null)))
                     .isInstanceOfSatisfying(com.innbucks.loyaltyservice.exception.VoucherCodeGuessException.class,
-                            e -> assertThat(e.getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+                            e -> assertThat(e.getCode()).isEqualTo("404 NOT_FOUND"));
         }
         // A non-holder's refusal must not act on someone else's voucher either:
         // no EXPIRED flip is requested for it.

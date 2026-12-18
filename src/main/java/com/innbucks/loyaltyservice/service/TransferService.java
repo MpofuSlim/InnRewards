@@ -64,6 +64,15 @@ public class TransferService {
     static final String PER_TRANSFER = "per_transfer";
     static final String PER_WINDOW = "per_window";
 
+    // The kill switches (2026-12-18). Setter-injected: a TransferService built by
+    // hand in a unit test checks nothing, exactly as before.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public TransferService(UserService users, WalletService walletService,
                            LoyaltyTransactionRepository transactions,
                            MerchantRepository merchants,
@@ -106,6 +115,11 @@ public class TransferService {
      *        is not a sanctioned tool.
      */
     public BigDecimal transfer(UUID tenantId, Dtos.TransferRequest req, boolean enforceCallerOwnership) {
+        // The runtime off-switch and the tenant suspension (2026-12-18, "Kill
+        // switches that act"), before anything is read: the direct transfer, a
+        // transfer QR's consume and the public test send all pass here.
+        killSwitches.require(KillSwitches.Feature.TRANSFERS);
+        killSwitches.requireTenantOpen(tenantId);
         if (req.points() == null || req.points().signum() <= 0) {
             throw LoyaltyException.badRequest("BAD_AMOUNT", "Please enter an amount greater than zero.");
         }

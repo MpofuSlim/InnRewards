@@ -81,6 +81,15 @@ public class VoucherPurchaseService {
     private final Duration orderTtl;
     private final Set<String> cardPosCurrencies;
 
+    // The kill switches (2026-12-18). Setter-injected: a VoucherPurchaseService built by hand in a
+    // unit test checks nothing, exactly as before.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public VoucherPurchaseService(VoucherPurchaseOrderRepository orders,
                                   VoucherRepository vouchers,
                                   VoucherService voucherService,
@@ -110,6 +119,11 @@ public class VoucherPurchaseService {
     }
 
     public Dtos.VoucherPurchaseOrderResponse create(UUID tenantId, Dtos.PurchaseVoucherRequest req) {
+        // No new voucher order while voucher issue is paused or the tenant is
+        // suspended (2026-12-18, "Kill switches that act"). Confirming an order
+        // already made is never refused here: its money may have moved.
+        killSwitches.require(KillSwitches.Feature.VOUCHER_ISSUE);
+        killSwitches.requireTenantOpen(tenantId);
         // Same object-level authz as a direct issue: the caller must
         // administer the merchant the voucher (and the money) belongs to.
         Merchant merchant = merchantAuthz.requireCallerAdministersMerchant(

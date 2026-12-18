@@ -63,6 +63,15 @@ public class QrService {
         this.qrLimits = qrLimits;
     }
 
+    // The kill switches (2026-12-18). Setter-injected: a QrService built by hand
+    // in a unit test checks nothing, exactly as before.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public QrService(QrTokenRepository qrs, TransactionService transactionService,
                      TransferService transferService, FraudService fraud,
                      UserService userService, MerchantAuthz merchantAuthz,
@@ -84,6 +93,12 @@ public class QrService {
     }
 
     public Dtos.QrPayload issue(UUID tenantId, Dtos.QrIssueRequest req) {
+        // The tenant suspension, and for a transfer QR the transfers switch
+        // (2026-12-18, "Kill switches that act"), before anything is read.
+        if (req.sourceType() == QrToken.SourceType.USER) {
+            killSwitches.require(KillSwitches.Feature.TRANSFERS);
+        }
+        killSwitches.requireTenantOpen(tenantId);
         // --- Authorization: who may mint THIS token? ---
         // Without this a CUSTOMER could self-issue a MERCHANT-sourced QR for any
         // merchant + arbitrary amount and then /consume it to mint points from
@@ -298,6 +313,10 @@ public class QrService {
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.SUPPORTS)
     public Dtos.TransactionResponse consume(UUID tenantId, Dtos.QrConsumeRequest req) {
+        // A suspended tenant consumes nothing (2026-12-18), before the token is
+        // read, so a refusal writes no evidence. The earn or transfer the consume
+        // makes asks again, with the transfers switch.
+        killSwitches.requireTenantOpen(tenantId);
         java.util.List<Evidence> evidence = new java.util.ArrayList<>();
         try {
             return consumeTransaction == null

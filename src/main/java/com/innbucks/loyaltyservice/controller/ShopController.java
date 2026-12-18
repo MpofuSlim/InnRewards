@@ -554,7 +554,10 @@ public class ShopController {
     @PostMapping("/{id}/deactivate")
     @Operation(summary = "Deactivate a shop",
             description = "Sets status to INACTIVE. The parent merchant and any issued vouchers are " +
-                          "unaffected; only the shop outlet is taken offline.")
+                          "unaffected; only the shop outlet is taken offline: its tills' earns, points burns and " +
+                          "voucher redeems are refused 400 SHOP_INACTIVE \"This shop isn't accepting purchases " +
+                          "right now.\" (2026-12-18; a POS key is only counted until the host sets " +
+                          "LOYALTY_KILL_SWITCH_PARTNER_MODE=enforce).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",

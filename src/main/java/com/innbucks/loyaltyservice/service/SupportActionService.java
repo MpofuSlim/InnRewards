@@ -62,6 +62,14 @@ public class SupportActionService {
     private final MerchantRepository merchants;
     private final TenantRepository tenants;
 
+    // Setter-injected: a SupportActionService built by hand in a unit test checks nothing.
+    private KillSwitches killSwitches = KillSwitches.allOpen();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKillSwitches(KillSwitches killSwitches) {
+        this.killSwitches = killSwitches == null ? KillSwitches.allOpen() : killSwitches;
+    }
+
     public SupportActionService(SupportCustomerService customers, SupportNoteService notes,
                                 SupportActivityService activity, TransactionService transactionService,
                                 PhoneHoldService phoneHolds, LoyaltySessionService sessions,
@@ -111,6 +119,9 @@ public class SupportActionService {
      */
     @Transactional
     public Dtos.TransactionResponse adjust(SupportAgent agent, UUID lookupId, SupportDtos.AdjustRequest req) {
+        // The adjustments off-switch (2026-12-18, "Kill switches that act"), in the
+        // support surface's lowercase style, before the lookup is read.
+        killSwitches.requireForSupport(KillSwitches.Feature.ADJUSTMENTS);
         UUID operator = agent.requireUserUuid();
         SupportCustomerService.Customer customer = customers.resolve(agent, lookupId);
         LoyaltyUser membership = customers.requireMembership(customer, req.userId());

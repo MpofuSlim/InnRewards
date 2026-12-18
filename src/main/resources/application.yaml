@@ -399,6 +399,12 @@ loyalty:
     # How long a POS API key may refund (reverse) a sale it posted itself.
     # Older sales, and anything another key or person posted, need a supervisor.
     reversal-window-days: ${LOYALTY_POS_REVERSAL_WINDOW_DAYS:30}
+    # The per-shop points report (GET /loyalty/reports/points/shop/{shopId})
+    # masks customer phones for a cashier signed in as a person, always. For a
+    # till's POS key it keeps them whole unless this is true (2026-12-17): a
+    # partner till may read it. Read loyalty.report.shop_points.phones
+    # {caller=pos_key} on a cell before switching it on there.
+    shop-report-mask-for-pos-keys: ${LOYALTY_SHOP_REPORT_MASK_FOR_POS_KEYS:false}
   till:
     # Customer presence codes (2026-12-09): the Super app shows a short-lived code,
     # the till presents it instead of typing the phone (TillPresence).

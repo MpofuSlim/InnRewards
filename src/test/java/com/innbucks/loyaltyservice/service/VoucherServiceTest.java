@@ -301,7 +301,8 @@ class VoucherServiceTest {
 
         assertThatThrownBy(() -> service.redeem(TENANT, MERCHANT_A, req))
                 .isInstanceOf(LoyaltyException.class)
-                .satisfies(ex -> assertThat(((LoyaltyException) ex).getCode()).isEqualTo("NOT_VOUCHER_OWNER"));
+                // Answered like an unknown code to a customer (2026-12-17).
+                .satisfies(ex -> assertThat(((LoyaltyException) ex).getCode()).isEqualTo("404 NOT_FOUND"));
 
         // Refused before any consumption — the voucher is untouched.
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.ISSUED);

@@ -1169,31 +1169,64 @@ public class VoucherService {
      */
     public boolean markViewed(String code) {
         Optional<Voucher> found = findByTypedCode(code);
-        found.ifPresent(v -> {
-            // The refusal is a counted guess for the redeem lockout, and so is
-            // an unknown code (counted by the controller from the return value):
-            // a real code answers 403 here where an unknown one answers 200, so
-            // this endpoint is an oracle for which codes exist unless BOTH count.
-            boolean mayMark;
-            try {
-                mayMark = callerMayMarkViewed(v);
-            } catch (LoyaltyException notTheHolder) {
-                throw VoucherCodeGuessException.from(notTheHolder);
+        if (found.isEmpty()) {
+            return false;
+        }
+        Voucher v = found.get();
+        // A customer who is not the holder gets exactly what an unknown code
+        // gets (2026-12-17): the silent 200, nothing written, and the controller
+        // counts it as a miss from the `false` returned here. It used to be 403
+        // NOT_VOUCHER_OWNER, which answered "this code exists" to anyone with a
+        // customer token. Checked before the policy below, whose refusal only a
+        // customer could reach anyway (every other role it admits is staff).
+        if (AccessPolicy.customerNamesAnotherHoldersVoucher(() -> holderPhone(v), VIEW_MARK_STAFF_ROLES)) {
+            countHiddenFromCustomer(com.innbucks.loyaltyservice.config.DataExposureMetrics.ENDPOINT_VIEWED);
+            return false;
+        }
+        // Any refusal left is a counted guess for the redeem lockout, and so is
+        // an unknown code (counted by the controller from the return value).
+        boolean mayMark;
+        try {
+            mayMark = callerMayMarkViewed(v);
+        } catch (LoyaltyException notTheHolder) {
+            throw VoucherCodeGuessException.from(notTheHolder);
+        }
+        if (!mayMark) {
+            return true;
+        }
+        if (v.getViewedAt() == null) {
+            v.setViewedAt(Instant.now());
+            // Reads like a tautology since V48 left ISSUED as the only
+            // pre-view status, and is not: it stops a PARTIALLY_USED
+            // voucher being DOWNGRADED to VIEWED by a later view event.
+            if (v.getStatus() == Voucher.Status.ISSUED) {
+                v.setStatus(Voucher.Status.VIEWED);
             }
-            if (!mayMark) {
-                return;
-            }
-            if (v.getViewedAt() == null) {
-                v.setViewedAt(Instant.now());
-                // Reads like a tautology since V48 left ISSUED as the only
-                // pre-view status, and is not: it stops a PARTIALLY_USED
-                // voucher being DOWNGRADED to VIEWED by a later view event.
-                if (v.getStatus() == Voucher.Status.ISSUED) {
-                    v.setStatus(Voucher.Status.VIEWED);
-                }
-            }
-        });
-        return found.isPresent();
+        }
+        return true;
+    }
+
+    /** The staff of a view mark: every role {@link AccessPolicy#mayMarkVoucherViewed} answers without a 403. */
+    private static final String[] VIEW_MARK_STAFF_ROLES =
+            {"ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN", "ROLE_SHOP_USER"};
+
+    /** The staff of a voucher transfer: the roles {@link AccessPolicy#voucherTransferIsByStaff} lets act for a holder. */
+    private static final String[] TRANSFER_STAFF_ROLES =
+            {"ROLE_SUPER_ADMIN", "ROLE_MERCHANT_ADMIN", "ROLE_SHOP_ADMIN"};
+
+    private com.innbucks.loyaltyservice.config.DataExposureMetrics dataExposureMetrics;
+
+    /** Setter-injected so a VoucherService built by hand in a unit test counts nothing. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDataExposureMetrics(com.innbucks.loyaltyservice.config.DataExposureMetrics metrics) {
+        this.dataExposureMetrics = metrics;
+    }
+
+    /** A customer named someone else's voucher and was answered as for an unknown one. */
+    private void countHiddenFromCustomer(String endpoint) {
+        if (dataExposureMetrics != null) {
+            dataExposureMetrics.incVoucherNotOwnerHidden(endpoint);
+        }
     }
 
     /**
@@ -1570,10 +1603,14 @@ public class VoucherService {
             rejectRedemption(v, merchantId, req, "not voucher assignee");
             recordAttempt(tenantId, req, merchantId, v.getCode(),
                     FraudAttempt.Reason.NOT_ASSIGNEE, "customer redeem of unassigned voucher");
-            // Someone else's code: a counted guess for the redeem lockout.
-            // Same status, code and message as before.
-            throw VoucherCodeGuessException.from(LoyaltyException.forbidden("NOT_VOUCHER_OWNER",
-                    "This voucher isn't assigned to you."));
+            // Someone else's code: a counted guess for the redeem lockout,
+            // answered exactly like an unknown code (2026-12-17). It used to be
+            // 403 NOT_VOUCHER_OWNER, which told a customer the code exists. Only
+            // a customer reaches this branch (AccessPolicy), so staff, tills and
+            // the partner API keep every answer they had. The REJECTED row and
+            // the NOT_ASSIGNEE evidence still say what really happened.
+            countHiddenFromCustomer(com.innbucks.loyaltyservice.config.DataExposureMetrics.ENDPOINT_REDEEM);
+            throw VoucherCodeGuessException.unknownCode();
         }
 
         // A partner binds the use to the verified phone of the customer's
@@ -2393,6 +2430,15 @@ public class VoucherService {
 
         Voucher v = vouchers.lockById(voucherId)
                 .orElseThrow(() -> LoyaltyException.notFound("voucher"));
+        // A customer naming a voucher that is not theirs gets the unknown
+        // voucher's 404, word for word (2026-12-17), and before the tenant and
+        // partner checks: their 403 CROSS_TENANT and 409 VOUCHER_NOT_TRANSFERABLE
+        // also told a customer the id exists. The holder, and staff acting for
+        // one, get every answer they had.
+        if (AccessPolicy.customerNamesAnotherHoldersVoucher(() -> holderPhone(v), TRANSFER_STAFF_ROLES)) {
+            countHiddenFromCustomer(com.innbucks.loyaltyservice.config.DataExposureMetrics.ENDPOINT_TRANSFER);
+            throw LoyaltyException.notFound("voucher");
+        }
         if (!v.getTenantId().equals(tenantId)) {
             throw LoyaltyException.forbidden("CROSS_TENANT", "wrong tenant");
         }

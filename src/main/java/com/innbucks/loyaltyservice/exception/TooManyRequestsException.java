@@ -23,6 +23,17 @@ public class TooManyRequestsException extends LoyaltyException {
     public static final String QR_LIMIT_MESSAGE =
             "You have too many QR codes waiting to be scanned. Use one or let it expire, then try again.";
 
+    /** Staff voucher revokes over the per-operator cap (2026-12-18, VoucherActionLimits). */
+    public static final String REVOKE_LIMIT_EXCEEDED = "REVOKE_LIMIT_EXCEEDED";
+    public static final String REVOKE_LIMIT_MESSAGE =
+            "You've revoked the most vouchers allowed in 24 hours. Ask a super admin to revoke this one.";
+
+    /** Staff transfers of customers' vouchers over the per-operator cap (2026-12-18). */
+    public static final String TRANSFER_LIMIT_EXCEEDED = "TRANSFER_LIMIT_EXCEEDED";
+    public static final String TRANSFER_LIMIT_MESSAGE =
+            "You've transferred the most customer vouchers allowed in 24 hours. "
+                    + "Ask a super admin to transfer this one.";
+
     private final long retryAfterSeconds;
 
     public TooManyRequestsException(String code, String message, long retryAfterSeconds) {

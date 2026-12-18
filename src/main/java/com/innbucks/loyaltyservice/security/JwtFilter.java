@@ -349,6 +349,9 @@ public class JwtFilter extends OncePerRequestFilter {
             auth.setDetails(new CallerDetails(merchantId, shopId, phoneNumber, userId, loyaltyOrganizationId,
                     phoneProven));
             SecurityContextHolder.getContext().setAuthentication(auth);
+            // For the access log line (CallerSummary): it runs outside the
+            // security chain, whose context is gone by the time it writes.
+            request.setAttribute(CallerSummary.AUTHENTICATION_ATTRIBUTE, auth);
             // TRACE, not DEBUG: this line carries the subject (email = PII) plus
             // the caller's roles on every authenticated request. Keep it off by
             // default in every environment (prod log level is INFO; even a DEBUG

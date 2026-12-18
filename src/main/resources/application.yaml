@@ -606,6 +606,38 @@ loyalty:
     poster-budget: ${LOYALTY_ISSUANCE_POSTER_BUDGET:2000000}
     shop-budget: ${LOYALTY_ISSUANCE_SHOP_BUDGET:2000000}
     merchant-budget: ${LOYALTY_ISSUANCE_MERCHANT_BUDGET:20000000}
+  issuance-top:
+    # Who issued the most points (2026-12-18, IssuanceTopJob): every 5 minutes
+    # (ShedLock issuanceTop) four grouped queries refresh
+    # loyalty.issuance.top.points{scope=merchant|shop,window=1h|24h,rank} and
+    # loyalty.issuance.top.subject{...,id} for the top `size` merchants and
+    # shops. A fixed set of series whatever the number of merchants. size 1-25.
+    enabled: ${LOYALTY_ISSUANCE_TOP_ENABLED:true}
+    size: ${LOYALTY_ISSUANCE_TOP_SIZE:10}
+    cron: ${LOYALTY_ISSUANCE_TOP_CRON:0 */5 * * * *}
+  voucher-actions:
+    # Per-operator caps on staff voucher REVOKES and staff TRANSFERS of a
+    # customer's voucher (2026-12-18, VoucherActionLimits), a FIXED window from
+    # the first one, counted in Redis by one Lua call that sets the key's TTL.
+    # Mode off | watch | enforce per operator kind: watch counts
+    # loyalty.voucher.action_limit{outcome=would_refuse} and lets it through;
+    # enforce answers 429 REVOKE_LIMIT_EXCEEDED / TRANSFER_LIMIT_EXCEEDED with
+    # Retry-After. SUPER_ADMIN and customers are never counted. Redis
+    # unavailable: allowed, counted on loyalty.voucher.action_limit_unavailable.
+    # 0 = that cap off.
+    window: ${LOYALTY_VOUCHER_ACTIONS_WINDOW:PT24H}
+    max-revokes-per-operator: ${LOYALTY_MAX_VOUCHER_REVOKES_PER_OPERATOR:50}
+    max-transfers-per-operator: ${LOYALTY_MAX_VOUCHER_TRANSFERS_PER_OPERATOR:50}
+    # POS keys: watch (a key's token cannot revoke or transfer today).
+    revoke-pos-key-mode: ${LOYALTY_VOUCHER_REVOKE_POS_KEY_MODE:watch}
+    transfer-pos-key-mode: ${LOYALTY_VOUCHER_TRANSFER_POS_KEY_MODE:watch}
+    # Shop staff (a shop-pinned SHOP_ADMIN / SHOP_USER token): revoke is POS
+    # guide v2.6 §10.2 (a till's supervisor), so watch until a guide update.
+    revoke-shop-staff-mode: ${LOYALTY_VOUCHER_REVOKE_SHOP_STAFF_MODE:watch}
+    transfer-shop-staff-mode: ${LOYALTY_VOUCHER_TRANSFER_SHOP_STAFF_MODE:enforce}
+    # Every other staff token (the Foundry portal's merchant admins).
+    revoke-staff-mode: ${LOYALTY_VOUCHER_REVOKE_STAFF_MODE:enforce}
+    transfer-staff-mode: ${LOYALTY_VOUCHER_TRANSFER_STAFF_MODE:enforce}
   adjustment:
     # Ceilings on manual point adjustments (POST /loyalty/transactions/adjust).
     # Adjustment is the ONLY path that mints points from nothing — earning is

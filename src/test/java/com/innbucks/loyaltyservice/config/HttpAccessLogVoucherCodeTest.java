@@ -48,9 +48,10 @@ class HttpAccessLogVoucherCodeTest {
     void theViewedReceipt_isLoggedWithoutItsCode() throws Exception {
         List<String> lines = run("POST", "/loyalty/vouchers/codes/" + CODE + "/viewed", null);
 
-        assertThat(lines).hasSize(2);
+        // One line per request since 2026-12-18 (the start line is DEBUG).
+        assertThat(lines).hasSize(1);
         assertThat(lines).allSatisfy(line -> assertThat(line).doesNotContain(CODE));
-        assertThat(lines.get(0)).isEqualTo(">> POST /loyalty/vouchers/codes/****/viewed");
+        assertThat(lines.get(0)).startsWith("<< POST /loyalty/vouchers/codes/****/viewed status=");
     }
 
     @Test
@@ -59,15 +60,15 @@ class HttpAccessLogVoucherCodeTest {
                 .allSatisfy(line -> assertThat(line).doesNotContain(CODE));
         List<String> search = run("GET", "/loyalty/reports/vouchers/tenant", "status=ISSUED&q=" + CODE);
         assertThat(search).allSatisfy(line -> assertThat(line).doesNotContain(CODE));
-        assertThat(search.get(0)).isEqualTo(">> GET /loyalty/reports/vouchers/tenant?status=ISSUED&q=***");
+        assertThat(search.get(0)).startsWith("<< GET /loyalty/reports/vouchers/tenant?status=ISSUED&q=*** status=");
     }
 
     @Test
     void anOrdinaryCall_isLoggedAsBefore() throws Exception {
         assertThat(run("GET", "/loyalty/reports/vouchers/tenant", "status=ISSUED&page=0").get(0))
-                .isEqualTo(">> GET /loyalty/reports/vouchers/tenant?status=ISSUED&page=0");
+                .startsWith("<< GET /loyalty/reports/vouchers/tenant?status=ISSUED&page=0 status=");
         assertThat(run("GET", "/loyalty/reports/user/phone/%2B263771234567", "phone=0771234567").get(0))
-                .isEqualTo(">> GET /loyalty/reports/user/phone/%2B263771234567?phone=***");
+                .startsWith("<< GET /loyalty/reports/user/phone/%2B263771234567?phone=*** status=");
     }
 
     private List<String> run(String method, String uri, String query) throws Exception {
@@ -75,6 +76,9 @@ class HttpAccessLogVoucherCodeTest {
         MockHttpServletRequest request = new MockHttpServletRequest(method, uri);
         request.setQueryString(query);
         filter.doFilter(request, new MockHttpServletResponse(), new MockFilterChain());
-        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        // INFO and above: what production logs.
+        return appender.list.stream()
+                .filter(e -> e.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.INFO))
+                .map(ILoggingEvent::getFormattedMessage).toList();
     }
 }

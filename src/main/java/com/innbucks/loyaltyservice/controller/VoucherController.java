@@ -945,6 +945,25 @@ public class VoucherController {
                                     }
                                     """)
                     )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "Staff only (never a customer moving their own voucher, never SUPER_ADMIN): "
+                            + "the caller has transferred the most customer vouchers allowed in the cell's "
+                            + "window (24 hours, 50 by default, counted per account). `Retry-After` and "
+                            + "`data.retryAfterSeconds` say when the window ends. Enforced for the Foundry "
+                            + "portal's staff and shop-pinned staff.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Too many staff transfers", value = """
+                                    {
+                                      "code": "TRANSFER_LIMIT_EXCEEDED",
+                                      "message": "You've transferred the most customer vouchers allowed in 24 hours. Ask a super admin to transfer this one.",
+                                      "data": { "retryAfterSeconds": 3600 }
+                                    }
+                                    """)
+                    )
             )
     })
     // No SHOP_USER, deliberately: transfer re-points a voucher's code at whoever
@@ -968,7 +987,9 @@ public class VoucherController {
             description = "Marks the voucher REVOKED so it can no longer be redeemed. Use for fraud, " +
                           "support refunds, or when a customer reports their code stolen. Revoke does NOT " +
                           "inspect the current status — an already-redeemed voucher is simply set to " +
-                          "REVOKED.")
+                          "REVOKED. A voucher the customer PAID for (a paid purchase order) that still " +
+                          "held value is revoked as asked, and its holder is told by SMS (without the " +
+                          "code) to contact the business or InnBucks support.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -1015,6 +1036,26 @@ public class VoucherController {
                                       "code": "NOT_MERCHANT_OWNER",
                                       "message": "You can only act on merchants you administer.",
                                       "data": null
+                                    }
+                                    """)
+                    )
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "429",
+                    description = "The caller has revoked the most vouchers allowed in the cell's window (24 "
+                            + "hours, 50 by default, counted per account; SUPER_ADMIN is never counted). "
+                            + "`Retry-After` and `data.retryAfterSeconds` say when the window ends. Enforced "
+                            + "for the Foundry portal's merchant admins. **A shop-pinned SHOP_ADMIN (a till's "
+                            + "supervisor, POS guide v2.6 §10.2) only gets it once the host enforces it with a "
+                            + "guide update**: by default it is counted, never refused.",
+                    content = @Content(
+                            mediaType = "application/json",
+                            schema = @Schema(implementation = ApiResult.class),
+                            examples = @ExampleObject(name = "Too many revokes", value = """
+                                    {
+                                      "code": "REVOKE_LIMIT_EXCEEDED",
+                                      "message": "You've revoked the most vouchers allowed in 24 hours. Ask a super admin to revoke this one.",
+                                      "data": { "retryAfterSeconds": 3600 }
                                     }
                                     """)
                     )

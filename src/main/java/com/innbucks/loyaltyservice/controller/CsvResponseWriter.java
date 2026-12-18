@@ -24,7 +24,8 @@ import java.io.Writer;
  * a streamed download can do.
  */
 final class CsvResponseWriter extends Writer
-        implements com.innbucks.loyaltyservice.service.ReportingService.TruncationAware {
+        implements com.innbucks.loyaltyservice.service.ReportingService.TruncationAware,
+        com.innbucks.loyaltyservice.service.ReportingService.RowsWrittenAware {
 
     /** Set on a response whose export stopped at the row cap (2026-12-17). */
     static final String TRUNCATED_HEADER = "X-Export-Truncated";
@@ -34,6 +35,7 @@ final class CsvResponseWriter extends Writer
     private final HttpServletResponse response;
     private final String filename;
     private Writer delegate;
+    private long rows;
 
     CsvResponseWriter(HttpServletResponse response, String filename) {
         this.response = response;
@@ -51,6 +53,17 @@ final class CsvResponseWriter extends Writer
             response.setHeader(TRUNCATED_HEADER, "true");
             response.setHeader(ROW_LIMIT_HEADER, Integer.toString(maxRows));
         }
+    }
+
+    /** The export says how many data rows it has handed over so far (V87's audit). */
+    @Override
+    public void rowsWritten(long rows) {
+        this.rows = rows;
+    }
+
+    /** Data rows written and flushed so far: what reached the client if the export then fails. */
+    long rowsWritten() {
+        return rows;
     }
 
     /** True once the first byte was written: the response is committed. */

@@ -2038,6 +2038,128 @@ shop, a closed merchant's burn refused while a pre-switch-off burn replays,
 reads open, switches SUPER_ADMIN-only with a reason, adjustments and exports
 paused and resumed).
 
+## Every export is on the record (V87, 2026-12-18)
+
+**Every attempt at one of the three CSV exports
+(`/loyalty/reports/transactions/export`, `/reports/vouchers/export`,
+`/reports/vouchers/export/operator`) is one `export_audit` row: who, which
+export, which scope and filters, from where, when it started and ended, how it
+ended and how many rows reached the client.** Bot-abuse review, last item, no
+ticket (owner: these batches run without tickets). The exports hand out
+customer phones and names and issuer emails, and nothing recorded who took
+them.
+
+- **One row, written when the attempt ends** (`service/ExportAuditService`,
+  `ReportingController.audited`). The outcome and the row count are only known
+  then, so a start row would need either an UPDATE of an append-only table or a
+  second "completion" row to join; one row at the end needs neither. The cost,
+  stated: an export killed with the pod (no `finally`) leaves no row.
+  - **Never during the download, never in the way of the file.** The row is
+    written after the last chunk has been flushed (every page is flushed as it
+    is written), or after a refusal is decided and before its error is
+    rendered, in its own `REQUIRES_NEW` transaction (5 s timeout) on a fresh
+    pooled connection. Nothing is held while a client downloads.
+  - **A failed write never throws**: a WARN and
+    `loyalty.export.audit_write_failed`. The CSV is byte for byte what it would
+    have been, and a refusal keeps its own answer.
+- **Outcomes** (`outcome`, CHECKed): `completed`, `truncated` (stopped at the
+  row cap; `rows_written` = the cap), `failed` (cut short after its first byte,
+  `rows_written` = rows whose page was flushed, told by the export through
+  `ReportingService.RowsWrittenAware`; or a server error before it), `refused`
+  (a 4xx before the first byte: a merchant or shop not the caller's, a bad range
+  or scope), `refused_busy` (`429 EXPORT_BUSY`), `paused` (`503 FEATURE_PAUSED`,
+  recorded before the tenant is read, so its scope is empty). Refusals have
+  `rows_written` 0. A request Spring Security refuses (no token, a role that may
+  not export) never reaches the controller and is not recorded.
+- **Who** (from the verified token, never a request field): `caller_kind`
+  (`SUPER_ADMIN` first, because its wildcard also holds the read permission,
+  then `REPORTS_READER` for `loyalty-reports:read`, `MERCHANT_ADMIN`,
+  `SHOP_ADMIN`, `OTHER`), `caller_user_id` (the `userUuid` claim) and
+  `caller_subject` (the token's subject, the login: the way
+  `runtime_switch_changes.changed_by` records a person; a phone-shaped subject is
+  stored masked). Never a token.
+- **What is never stored:** a whole customer phone. `filters` is compact JSON of
+  the filters the caller set: dates, status, merchant and shop ids, currency,
+  payment method, campaign, value bounds; `phone` and the free-text `q` (a
+  phone, a name or part of a code can be typed there) as `****` + their last
+  four (`MsisdnMasking`), `issuedBy` masked when it reads as a phone; each text
+  at most 64 characters.
+- **From where:** `client_ip` = nginx's `X-Real-IP` through `IpLiterals.realIp`
+  (a literal, never resolved; two different values or none = null). Never
+  `X-Forwarded-For`.
+- **Append-only three ways, like V86:** `@Immutable` entity
+  (`ExportAuditRecord`), a save-and-read repository (`ExportAuditRepository`,
+  its paged read a criteria fragment, `ExportAuditSearchImpl`, with no write),
+  and a trigger refusing UPDATE and DELETE, whoever asks.
+- **Refusal rows are budgeted per caller** (`loyalty.export-audit.refusals-per-hour`,
+  `LOYALTY_EXPORT_AUDIT_REFUSALS_PER_HOUR`, 60; 0 = every refusal recorded): a
+  refusal costs the caller nothing, so a script holding an export role could
+  otherwise write a row per request at the gateway's rate while one export runs
+  or the switch is pulled. Past it the refusal is answered the same and counted
+  on `loyalty.export.audit_refusal_skipped{outcome}`. Keyed like the refusal
+  evidence budget (account, else proven phone, else subject), one Redis fixed
+  window an hour with its TTL in the same script; Redis unavailable = recorded.
+  **Completed, truncated and failed exports are never skipped**: each is a file
+  someone took.
+- **The read: `GET /loyalty/reports/exports/audit`, SUPER_ADMIN only**
+  (`ExportAuditController`, `@NoResourceCheck(PLATFORM_ONLY)`, no
+  `X-Tenant-Id`, `no-store`). Newest first (`started_at`, then id), paged
+  (`page` default 0; `size` default 20, at most 100, larger lowered); every
+  filter Optional, combined with AND: `from` / `to` (UTC days, both whole),
+  `callerId` (the account), `kind`, `tenantId`, `outcome`. `400 RANGE_INVERTED`,
+  `UNKNOWN_EXPORT_KIND`, `UNKNOWN_EXPORT_OUTCOME`. **Not `loyalty-reports:read`,
+  decided:** the record is oversight OF the people who hold export access,
+  read-only holders included (they can export), with their logins and
+  addresses; it is not a loyalty report. Not for organization or merchant admins
+  either: the simplest correct reach is platform-only.
+- **Partners never reach an export or the record:** the exports'
+  `@PreAuthorize` admits MERCHANT_ADMIN, SHOP_ADMIN, SUPER_ADMIN and the read
+  permission only; a POS key's token (SHOP_USER), a cashier and a support-portal
+  token are 403 before the controller (so nothing is recorded); the partner
+  voucher API's filter covers `/loyalty/partner/vouchers/*` only.
+- **Metrics** (registered at 0): `loyalty.export.audited{kind=transactions|vouchers|vouchers_operator,
+  outcome=completed|truncated|failed|refused|refused_busy|paused}` (rows
+  written), `loyalty.export.audit_write_failed` (rows lost),
+  `loyalty.export.audit_refusal_skipped{outcome=refused|refused_busy|paused}`.
+  `audited + audit_write_failed + audit_refusal_skipped` = every attempt that
+  reached a controller. Alert on any `audit_write_failed`.
+- **Retention: nothing purges these rows; they are the record.** Growth is
+  small: a row is about 0.5 KB with its indexes; exports run at most 2 at once
+  per replica and 1 per account, and refusal rows are capped at 60 an hour per
+  caller. A thousand exports a day is about 0.5 MB a day, under 200 MB a year.
+  A purge, if ever wanted, is a deliberate migration that drops the trigger's
+  DELETE refusal for rows older than a stated age.
+
+**Rules not to break:** the row is written after the file, never while a
+connection or a transaction is held during the download; an audit failure is
+caught and counted, never thrown into the response; no token, whole customer
+phone or voucher code in a row; the client address is `X-Real-IP` as a literal;
+a new export goes through `ReportingController.audited` with its own `KIND_*`
+(and V87's CHECK widened in a new migration); never UPDATE or DELETE a row.
+
+**What clients see:** nothing new on the exports: the same files, headers and
+refusals (`ExportAuditWiringTest` compares the CSV with the audit write failing).
+Tills on POS guide v2.6 (`PosGuideV26ShapeTest`, `PosGuideV26ContractIT`
+unchanged), the partner voucher API and the support portal: nothing. The Foundry
+portal (SUPER_ADMIN): one new read, `GET /loyalty/reports/exports/audit` (the
+gateway's `/loyalty/**` route covers it).
+
+**Deploy:** loyalty-service alone. V87 is one new table, three indexes and a
+trigger (no lock on anything live). No cell key needed. **Rollback:** a clean
+`set image`; the old image ignores the table, and exports simply stop being
+recorded.
+
+Pinned by `ExportAuditServiceTest` (one row per attempt, the caller, masking,
+`X-Real-IP` only, classification, the refusal budget, a failed write never
+throwing, series at 0, the read's paging and refusals), `ExportAuditWiringTest`
+(MVC and the real exception handler: completed, truncated, failed mid-stream,
+paused, busy, refused, and the CSV unchanged when the audit write fails) and
+`ExportAuditFlowIT` (real chain and Postgres: the trigger refuses UPDATE and
+DELETE, a completed and a truncated export each write exactly one row with the
+right count, a failed audit write leaves the CSV byte for byte the same, a
+reader is recorded as one, no POS key, cashier or support-portal token reaches
+an export or the record, the read is SUPER_ADMIN's).
+
 ## Review follow-ups: viewed marks, shop list, future-dated proofs, evidence after the transaction (FC-96, 2026-12-09)
 
 Four findings from the 2026-12-08 security review, each checked against master
@@ -2902,8 +3024,9 @@ Loyalty maps timestamps as `Instant`, which is always UTC. Containers also pass
 ## Schema changes (Flyway)
 
 New schema goes in `src/main/resources/db/migration/V<N>__*.sql` (PostgreSQL +
-Flyway, `ddl-auto: validate`). Current head is **V82**; never edit an applied
-migration — add the next version.
+Flyway, `ddl-auto: validate`). Current head is **V87** (V85 is unused on
+purpose: V86 landed first, and Flyway refuses an out-of-order version); never
+edit an applied migration — add the next version.
 
 > [!IMPORTANT]
 > **Removing a value from a `@Enumerated(EnumType.STRING)` enum is a DATA

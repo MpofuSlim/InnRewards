@@ -509,6 +509,13 @@ loyalty:
     support-mode: ${LOYALTY_LOOKUPS_SUPPORT_MODE:watch}
     support-per-hour: ${LOYALTY_LOOKUPS_SUPPORT_PER_HOUR:300}
     support-per-day: ${LOYALTY_LOOKUPS_SUPPORT_PER_DAY:2000}
+  export-audit:
+    # Who exported what (V87, "Every export is on the record" in CLAUDE.md). Every
+    # CSV export attempt is one export_audit row; completed, truncated and failed
+    # exports always. Refusals (EXPORT_BUSY, FEATURE_PAUSED, a scope not the
+    # caller's) are recorded at most this many per caller per hour (Redis;
+    # unavailable = recorded). 0 = every refusal recorded.
+    refusals-per-hour: ${LOYALTY_EXPORT_AUDIT_REFUSALS_PER_HOUR:60}
   capacity:
     # Outage risks (2026-12-17, CapacityProperties, "Outage risks are bounded" in
     # CLAUDE.md). Everything here is a bound one caller or one backlog cannot get
